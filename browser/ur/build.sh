@@ -6,8 +6,9 @@ STRATA_MARCH_HOME="${STRATA_UR_MARCH_HOME:-${STRATA_MARCH_HOME:-$HOME/code/march
 march_runtime="$STRATA_MARCH_HOME/runtime"
 if [[ ! -x "$STRATA_MARCH_HOME/_build/default/bin/main.exe" ||
       ! -f "$march_runtime/march_wasm_heap.c" ||
-      ! -f "$march_runtime/march_wasm_heap.h" ]]; then
-    echo 'Ur needs a built upstream March browser checkout. Set STRATA_UR_MARCH_HOME to its path.' >&2
+      ! -f "$march_runtime/march_wasm_heap.h" ]] ||
+      ! grep -Fq 'march_wasm_heap_alloc_atomic(' "$march_runtime/march_wasm_heap.h"; then
+    echo 'Ur needs a built March browser checkout with pointer-free tracing heap allocations. Set STRATA_UR_MARCH_HOME to its path.' >&2
     exit 1
 fi
 source scripts/env.sh
