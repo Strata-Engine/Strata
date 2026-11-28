@@ -821,7 +821,11 @@ EXPORT(ur_scene_emission_ptr) uintptr_t ur_scene_emission_ptr(void) { return (ui
 EXPORT(ur_initial_clock) int ur_initial_clock(void) { return initial_clock; }
 EXPORT(ur_scene_lamps) uintptr_t ur_scene_lamps(void) { return (uintptr_t)lamps; }
 
-/* The freestanding March runtime lowers its atan2 wrapper to libm. */
+/* The freestanding March runtime lowers these operations to libm. */
 __attribute__((import_module("math"), import_name("atan2")))
 double ur_host_atan2(double y, double x);
 double atan2(double y, double x) { return ur_host_atan2(y, x); }
+
+__attribute__((import_module("math"), import_name("exp")))
+double ur_host_exp(double x);
+double exp(double x) { return ur_host_exp(x); }

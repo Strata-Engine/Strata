@@ -3,7 +3,7 @@ export async function instantiateUr(source) {
   const encoder = new TextEncoder();
   let memory;
   const imports = {
-    math: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2 },
+    math: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2, exp: Math.exp },
     numbers: {
       parse(pointer, length) {
         if (length === 0) return NaN;
