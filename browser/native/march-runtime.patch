@@ -1,0 +1,105 @@
+--- a/runtime/march_runtime_wasm.c
++++ b/runtime/march_runtime_wasm.c
+@@ -91,14 +91,39 @@
+ 
+ #endif
+ 
+-/* RC ops are no-ops in single-threaded WASM */
+-void  march_incrc(void *p) { (void)p; }
+-void  march_decrc(void *p) { (void)p; }
++#ifdef MARCH_WASM_ARRAY_RC
++/* Native arrays rely on RC for copy-on-write. Other objects continue to
++ * use the bump allocator without reclamation. */
++static int64_t *array_refs(void *p) {
++    uintptr_t addr = (uintptr_t)p;
++    if (addr < 4096 || (addr & 7) != 0) return NULL;
++    if (*(int32_t *)((char *)p + 8) != -6) return NULL;
++    return p;
++}
++
++void march_incrc(void *p) {
++    int64_t *refs = array_refs(p);
++    if (refs && *refs > 0 && *refs < (INT64_C(1) << 40)) ++*refs;
++}
++
++int64_t march_decrc_freed(void *p) {
++    int64_t *refs = array_refs(p);
++    if (!refs || *refs <= 0 || *refs >= (INT64_C(1) << 40)) return 0;
++    return --*refs == 0;
++}
++
++void march_decrc(void *p) { (void)march_decrc_freed(p); }
++void march_incrc_local(void *p) { march_incrc(p); }
++void march_decrc_local(void *p) { march_decrc(p); }
++#else
++void march_incrc(void *p) { (void)p; }
++void march_decrc(void *p) { (void)p; }
+ int64_t march_decrc_freed(void *p) { (void)p; return 0; }
++void march_incrc_local(void *p) { (void)p; }
++void march_decrc_local(void *p) { (void)p; }
++#endif
+ int64_t march_decrc_last(void *p) { (void)p; return 0; }
+ void    march_free_last(void *p) { (void)p; }
+-void  march_incrc_local(void *p) { (void)p; }
+-void  march_decrc_local(void *p) { (void)p; }
+ void  march_clo_param_own(void *p) { (void)p; }
+ void  march_clo_release(void *p) { (void)p; }
+ void  march_clo_register_drops(void **pairs, int64_t n) { (void)pairs; (void)n; }
+@@ -534,7 +559,39 @@
+     return (int64_t)h;
+ }
+ int64_t march_hash_bool(int64_t b) { return b ? 1 : 0; }
++
++/* The browser runtime traps on arithmetic errors. */
++int64_t march_checked_div_op(int64_t a, int64_t b) {
++    if (b == 0 || (a == INT64_MIN && b == -1)) __builtin_trap();
++    return a / b;
++}
+ 
++int64_t march_checked_mod_op(int64_t a, int64_t b) {
++    if (b == 0) __builtin_trap();
++    return b == -1 ? 0 : a % b;
++}
++
++int64_t march_checked_ediv(int64_t a, int64_t b) {
++    int64_t quotient = march_checked_div_op(a, b);
++    return a % b < 0 ? quotient + (b < 0 ? 1 : -1) : quotient;
++}
++
++double march_checked_fdiv(double a, double b) {
++    if (b == 0.0) __builtin_trap();
++    return a / b;
++}
++
++int64_t march_checked_emod(int64_t a, int64_t b) {
++    int64_t remainder = march_checked_mod_op(a, b);
++    if (remainder >= 0) return remainder;
++    return b > 0 ? remainder + b : remainder - b;
++}
++
++int64_t march_checked_shl(int64_t a, int64_t count) {
++    if (count < 0 || count >= 63) __builtin_trap();
++    return (int64_t)((uint64_t)a << count);
++}
++
+ /* ── Float builtins ─────────────────────────────────────────────────── */
+ 
+ /* WASM has native f64 instructions for most of these */
+@@ -559,8 +616,15 @@
+ 
+ /* ── Math builtins ──────────────────────────────────────────────────── */
+ 
+-double march_math_sin(double f)  { return __builtin_sin(f); }
+-double march_math_cos(double f)  { return __builtin_cos(f); }
++/* Scalar trig has no WebAssembly instruction. The browser host supplies
++ * Math.sin and Math.cos for modules that reach these functions. */
++__attribute__((import_module("math"), import_name("sin")))
++extern double march_host_sin(double);
++__attribute__((import_module("math"), import_name("cos")))
++extern double march_host_cos(double);
++
++double march_math_sin(double f) { return march_host_sin(f); }
++double march_math_cos(double f) { return march_host_cos(f); }
+ double march_math_tan(double f)  { return __builtin_tan(f); }
+ double march_math_asin(double f) { return __builtin_asin(f); }
+ double march_math_acos(double f) { return __builtin_acos(f); }

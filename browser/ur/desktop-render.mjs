@@ -4,7 +4,6 @@ import { buildDeckGrid } from './sun-volumes.mjs';
 // Desktop Ur emits two Strata quad words and a chunk origin in quarter metres.
 const wordsPerQuad = 8;
 const atlasSide = 16;
-const atlasLayers = 32;
 const mipLevels = 1 + Math.log2(atlasSide);
 const maxQuads = 1 << 20;
 
@@ -14,7 +13,7 @@ const linearByte = Float64Array.from({ length: 256 }, (_, byte) => {
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 });
 
-function downsampleAtlas(bytes, side) {
+function downsampleAtlas(bytes, side, atlasLayers) {
   const smaller = side / 2;
   const result = new Uint8Array(smaller * smaller * atlasLayers * 4);
   for (let layer = 0; layer < atlasLayers; layer++) {
@@ -39,7 +38,7 @@ function downsampleAtlas(bytes, side) {
   return result;
 }
 
-export async function desktopRenderer(device, format, viewBuffer, width, depth, rasterSun, canvas) {
+export async function desktopRenderer(device, format, viewBuffer, width, depth, rasterSun, canvas, atlasLayers) {
   const atlas = device.createTexture({
     size: [atlasSide, atlasSide, atlasLayers], format: 'rgba8unorm-srgb', mipLevelCount: mipLevels,
     usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
@@ -97,12 +96,16 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   const deckWords = 132;
   const volumeBuffer = rasterSun ? null : makeBuffer(width * depth * 4 * volumeWords * 4, GPUBufferUsage.STORAGE);
   const deckBuffer = rasterSun ? null : makeBuffer(width * depth * (8 + 64 + deckWords) * 4, GPUBufferUsage.STORAGE);
-  const emission = makeBuffer(32 * 4 * 4, GPUBufferUsage.STORAGE);
+  const emission = makeBuffer(atlasLayers * 4 * 4, GPUBufferUsage.STORAGE);
+  const planning = device.createTexture({
+    size: [width, depth], format: 'r8uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  const planningBinding = { binding: 16, resource: planning.createView() };
   const bufferAt = (binding, buffer) => ({ binding, resource: { buffer } });
   const bind = (pipeline, entries) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });
   const tiles = [{ binding: 2, resource: atlasView }, { binding: 3, resource: nearest },
     { binding: 12, resource: filtered }];
-  const sea = bind(seaPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), ...tiles]);
+  const sea = bind(seaPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), ...tiles, planningBinding]);
   const sky = bind(skyPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light)]);
   function bindings(quads) {
     const geometry = [bufferAt(0, quads), bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light)];
@@ -110,7 +113,7 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       shadow: rasterSun ? bind(shadowPipeline, geometry) : null,
       color: (rasterSun ? [null] : history).map(previous => {
         const color = [bufferAt(0, quads), bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light),
-          ...tiles, bufferAt(8, lamps), bufferAt(9, emission), bufferAt(10, lampCells), bufferAt(11, lampList)];
+          ...tiles, bufferAt(8, lamps), bufferAt(9, emission), bufferAt(10, lampCells), bufferAt(11, lampList), planningBinding];
         if (rasterSun) {
           color.push({ binding: 6, resource: shadow }, { binding: 7, resource: shadowSampler });
         } else {
@@ -126,8 +129,31 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   let historyIndex = 0, historyValid = false, movingSun = false;
   let lastSun;
   const parcels = new Map();
+  const pickState = { minY: 0, maxY: 6, cutMask: null };
   let staticPoses;
+  const marks = new Uint8Array(width * depth);
+  const cutawayBit = 8;
+  const uploadMarks = () => device.queue.writeTexture({ texture: planning }, marks, { bytesPerRow: width }, [width, depth]);
+  let previousPreview = null, previousInspection = -1;
   return {
+    preview(report, inspectedLot) {
+      report ??= null;
+      if (report === previousPreview && inspectedLot === previousInspection) return;
+      previousPreview = report;
+      previousInspection = inspectedLot;
+      for (let i = 0; i < marks.length; i++) marks[i] &= cutawayBit;
+      if (report) {
+        for (let i = 0; i < marks.length; i++) if (report.tiles[i]) marks[i] |= report.valid ? 1 : 2;
+        if (report.blocked >= 0 && report.blocked < marks.length) marks[report.blocked] = (marks[report.blocked] & cutawayBit) | 3;
+      }
+      if (inspectedLot >= 0) marks[inspectedLot] = (marks[inspectedLot] & cutawayBit) | 4;
+      uploadMarks();
+    },
+    cutaway(mask) {
+      pickState.cutMask = mask;
+      for (let i = 0; i < marks.length; i++) marks[i] = (marks[i] & ~cutawayBit) | (mask?.[i] ? cutawayBit : 0);
+      uploadMarks();
+    },
     configureSun(volumeStride, deckStride) {
       if (volumeStride !== volumeWords || deckStride !== deckWords) throw new Error('Incompatible Ur sunlight volume layout.');
     },
@@ -145,7 +171,7 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       for (let level = 0, side = atlasSide; level < mipLevels; level++, side /= 2) {
         device.queue.writeTexture({ texture: atlas, mipLevel: level }, bytes,
           { bytesPerRow: side * 4, rowsPerImage: side }, [side, side, atlasLayers]);
-        if (side > 1) bytes = downsampleAtlas(bytes, side);
+        if (side > 1) bytes = downsampleAtlas(bytes, side, atlasLayers);
       }
       device.queue.writeBuffer(emission, 0, palette);
     },
@@ -225,6 +251,8 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       const instances = new Uint32Array(wordCount);
       let offset = 0;
       parcels.clear();
+      pickState.minY = 0;
+      pickState.maxY = 6;
       for (const words of batches) {
         // Keep each parcel's range for geometry-based mouse picking.
         let start = 0;
@@ -232,8 +260,13 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
           const lot = words[start + 4] / 32 + width * words[start + 6] / 32;
           let end = start + wordsPerQuad;
           while (end < words.length && words[end + 4] / 32 + width * words[end + 6] / 32 === lot) end += wordsPerQuad;
-          if (landingLots) {
-            for (let i = start; i < end; i += wordsPerQuad) words[i + 2] = landingLots[lot];
+          for (let i = start; i < end; i += wordsPerQuad) {
+            if (landingLots) words[i + 2] = landingLots[lot];
+            if (words[i + 3]) continue;
+            const base = (words[i + 5] | 0) / 32;
+            pickState.minY = Math.min(pickState.minY, base);
+            // A packed quad starts in a 32-voxel layer and can extend by 32 more voxels.
+            pickState.maxY = Math.max(pickState.maxY, base + 2);
           }
           parcels.set(lot, words.subarray(start, end));
           start = end;
@@ -267,18 +300,23 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
         historyValid = true;
       }
     },
-    pick(u, v, camera, aspect) { return pickScene(parcels, width, depth, u, v, camera, staticPoses, aspect); },
+    pick(u, v, camera, aspect) { return pickScene(parcels, width, depth, u, v, camera, staticPoses, aspect, pickState); },
   };
 }
 
-export function pickScene(parcels, width, depth, u, v, camera, staticPoses, aspect) {
+export function pickScene(parcels, width, depth, u, v, camera, staticPoses, aspect, { minY = 0, maxY = 6, cutMask } = {}) {
   const [ox, oz, dx, dz] = parcelRay(camera, u, v, aspect);
-  let best = -1, height = -1;
+  const seaX = Math.floor(ox), seaZ = Math.floor(oz);
+  const seaOpen = seaX >= 0 && seaX < width && seaZ >= 0 && seaZ < depth && cutMask?.[seaZ * width + seaX];
+  const bottom = seaOpen ? minY : 0;
+  let best = -1, height = -Infinity;
   const within = (value, low, span) => value >= low - 1e-6 && value <= low + span + 1e-6;
-  const minZ = Math.max(0, Math.floor(Math.min(oz, oz + 4 * dz)) - 1);
-  const maxZ = Math.min(depth - 1, Math.floor(Math.max(oz, oz + 4 * dz)) + 1);
-  const minX = Math.max(0, Math.floor(Math.min(ox, ox + 4 * dx)) - 1);
-  const maxX = Math.min(width - 1, Math.floor(Math.max(ox, ox + 4 * dx)) + 1);
+  const lowerX = ox + bottom * dx, lowerZ = oz + bottom * dz;
+  const upperX = ox + maxY * dx, upperZ = oz + maxY * dz;
+  const minZ = Math.max(0, Math.floor(Math.min(lowerZ, upperZ)) - 1);
+  const maxZ = Math.min(depth - 1, Math.floor(Math.max(lowerZ, upperZ)) + 1);
+  const minX = Math.max(0, Math.floor(Math.min(lowerX, upperX)) - 1);
+  const maxX = Math.min(width - 1, Math.floor(Math.max(lowerX, upperX)) + 1);
   for (let z = minZ; z <= maxZ; z++) {
     for (let x = minX; x <= maxX; x++) {
       const lot = z * width + x;
@@ -297,7 +335,7 @@ export function pickScene(parcels, width, depth, u, v, camera, staticPoses, aspe
         const word = words[i], face = (word >>> 25) & 7;
         const [rx, ry, rz] = origin, [vx, vy, vz] = direction;
         const qx = (word & 31) / 32, qz = ((word >>> 10) & 31) / 32;
-        const qy = ((pose ? 0 : words[i + 5]) + ((word >>> 5) & 31)) / 32;
+        const qy = ((pose ? 0 : words[i + 5] | 0) + ((word >>> 5) & 31)) / 32;
         const w = (1 + ((word >>> 15) & 31)) / 32;
         const h = (1 + ((word >>> 20) & 31)) / 32;
         const drop = ((word >>> 28) & 7) / 8;
@@ -312,7 +350,7 @@ export function pickScene(parcels, width, depth, u, v, camera, staticPoses, aspe
           y = (qz + (face === 4 ? 1 / 32 : 0) - rz) / vz;
           hit = within(ry + vy * y, qy, h) && within(rx + vx * y, qx, w);
         }
-        if (hit && y >= 0 && y > height) { height = y; best = lot; }
+        if (hit && y >= bottom && y > height) { height = y; best = lot; }
       }
     }
   }

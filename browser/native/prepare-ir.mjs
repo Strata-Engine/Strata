@@ -9,7 +9,7 @@ assert.match(ir, /^target triple = "wasm32-unknown-unknown"$/m);
 // Replace the pointer-only declarations with the types used at the calls.
 for (const name of externs.length ? externs : ['sn_sample2', 'strata_browser_publish']) {
   const declaration = new RegExp(`^declare [^\\n@]+@${name}\\([^\\n]*\\)\\n`, 'm');
-  assert.match(ir, declaration);
+  assert.ok(declaration.test(ir), `Missing LLVM declaration for ${name}`);
   ir = ir.replace(declaration, '');
 }
 
@@ -37,4 +37,9 @@ ir = ir.replace(/^define [^\n]+\n[\s\S]*?^}/gm, (fn) => {
   });
 });
 assert.ok(decoded > 0);
-writeFileSync(output, `${ir}\n${readFileSync(declarations, 'utf8')}`);
+const emitted = new Set(Array.from(ir.matchAll(/^(?:declare|define) [^\n@]+@([^\s(]+)\(/gm), match => match[1]));
+const supplemental = readFileSync(declarations, 'utf8').split('\n').filter(line => {
+  const declaration = line.match(/^declare [^@]+@([^\s(]+)\(/);
+  return !declaration || !emitted.has(declaration[1]);
+});
+writeFileSync(output, `${ir}\n${supplemental.join('\n')}`);

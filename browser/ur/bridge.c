@@ -1,34 +1,114 @@
 extern void *memset(void *dst, int value, __SIZE_TYPE__ size);
+#include <stddef.h>
 #include <stdint.h>
 
 extern void march_entry(void) __asm__("_start");
+extern void *march_string_lit(const char *text, int64_t size);
+extern int64_t march_string_byte_length(void *text);
+extern const char *march_string_data_ptr(void *text);
+extern void *memcpy(void *dst, const void *src, __SIZE_TYPE__ size);
 
-extern void ur_collect(void *city, void *motion);
+#include "march_wasm_heap.h"
+
+int64_t march_checked_shr(int64_t value, int64_t count) {
+    if (count < 0 || count >= 63) __builtin_trap();
+    return value >> count;
+}
+
+/* The erased comparison reachable here is Map.int_cmp. Decode its signed
+ * tagged immediates at wasm32 pointer width. */
+int64_t march_poly_compare(void *left, void *right) {
+    if (left == right) return 0;
+    uintptr_t a = (uintptr_t)left, b = (uintptr_t)right;
+    if (!(a & 1) || !(b & 1)) __builtin_trap();
+    int32_t x = (int32_t)a >> 1, y = (int32_t)b >> 1;
+    return (x > y) - (x < y);
+}
 
 /* Roots retained between commands. */
-static void *city, *motion;
+static void *city, *motion, *day_work, *fish_habitat, *fish_survey;
+enum { DAY_ADVANCE = 0, REFRESH_SETTLED_CITY = 8 };
+enum { UNDO_LIMIT = 16 };
+static void *undo_cities[UNDO_LIMIT];
+static double undo_clocks[UNDO_LIMIT];
+static unsigned undo_count;
 static int mesh_tick, prior_mesh_tick;
-static double clock_phase, prior_phase, traffic_time, traffic_dt;
+static int cut_side;
+static double clock_phase, prior_phase, street_clock, traffic_time, traffic_dt;
 void *ur_load_motion(void) { return motion; }
 void ur_save_motion(void *value) { motion = value; }
 int64_t ur_scene_tick(void) { return mesh_tick; }
 int64_t ur_prior_scene_tick(void) { return prior_mesh_tick; }
+int64_t ur_scene_cut_side(void) { return cut_side; }
 double ur_prior_phase(void) { return prior_phase; }
 double ur_phase(void) { return clock_phase; }
+double ur_street_clock(void) { return street_clock; }
 double ur_motion_time(void) { return traffic_time; }
 double ur_motion_dt(void) { return traffic_dt; }
 static int tool, selected, end_parcel, crossing_built;
 static int32_t info[3];
+static int settling;
+static int32_t pending_month;
 static int initial_clock;
 static int32_t parcels[2640 * 3], buildings[2640];
+static uint8_t landings[2640];
+static uint32_t snapshot_revision;
+static void collect_city(void) {
+    void *roots[5 + UNDO_LIMIT] = { city, motion, day_work, fish_habitat, fish_survey };
+    for (unsigned i = 0; i < undo_count; i++) roots[5 + i] = undo_cities[i];
+    march_wasm_heap_collect(roots, 5 + undo_count);
+}
+
+__attribute__((export_name("ur_live_bytes")))
+uint32_t ur_live_bytes(void) { return march_wasm_heap_live_bytes(); }
+
+static void remember_city(void) {
+    if (undo_count < UNDO_LIMIT) undo_count++;
+    for (unsigned i = undo_count - 1; i > 0; i--) {
+        undo_cities[i] = undo_cities[i - 1];
+        undo_clocks[i] = undo_clocks[i - 1];
+    }
+    undo_cities[0] = city;
+    undo_clocks[0] = street_clock;
+}
 int64_t ur_command(void) { return tool; }
 int64_t ur_parcel(void) { return selected; }
 int64_t ur_end_parcel(void) { return end_parcel; }
 void ur_crossing_built(int64_t built) { crossing_built = built != 0; }
 void *ur_load(void) { return city; }
+int64_t ur_has_fish_habitat(void) { return fish_habitat != NULL; }
+void *ur_load_fish_habitat(void) { return fish_habitat; }
+void ur_save_fish_habitat(void *habitat) {
+    fish_habitat = habitat;
+    fish_survey = NULL;
+}
+int64_t ur_has_fish_survey(void) { return fish_survey != NULL; }
+void *ur_load_fish_survey(void) { return fish_survey; }
+void ur_save_fish_survey(void *work) { fish_survey = work; }
+
+int64_t ur_day_pending(void) { return day_work != NULL; }
+void *ur_day_work(void) { return day_work; }
+void ur_store_day_work(void *next) {
+    day_work = next;
+    city = NULL;
+}
+
+void ur_publish_day(void *next, int64_t month) {
+    city = next;
+    day_work = NULL;
+    pending_month = (int32_t)month;
+}
+
+void ur_publish_landings(const void *array) {
+    const uint8_t *bytes = (const uint8_t *)array + 32;
+    for (unsigned i = 0; i < sizeof(landings); i++) landings[i] = bytes[i];
+}
 
 void ur_publish(void *next, const void *heights, const void *roads, const void *zones, const void *levels,
                 int64_t harbour, int64_t month, int64_t cash, int64_t clock) {
+    if (tool >= 1 && tool <= 3 && city && info[0] < 0 && harbour >= 0) remember_city();
+    /* Edits, undo and loaded cities can change the coast. */
+    if (tool != REFRESH_SETTLED_CITY) fish_habitat = NULL;
     city = next;
     initial_clock = (int)clock;
     info[0] = (int32_t)harbour;
@@ -44,35 +124,422 @@ void ur_publish(void *next, const void *heights, const void *roads, const void *
         parcels[3*i+2] = (int32_t)zone[i];
         buildings[i] = (int32_t)floors[i];
     }
+    snapshot_revision++;
 }
 
 #define EXPORT(name) __attribute__((export_name(#name)))
-EXPORT(ur_step) int ur_step(int action, int parcel) {
-    if ((!city && (action < -3 || action >= 0)) || (city && action < 0) || action > 3 ||
-        (action > 0 && (parcel < 0 || parcel >= 2640))) return 0;
-    tool = action;
-    selected = parcel;
+static void run_command(int command) {
+    tool = command;
     march_entry();
-    ur_collect(city, motion);
+    collect_city();
+}
+
+static int has_idle_city(void) { return city && !settling; }
+
+static int begin_month(void) {
+    if (!has_idle_city() || info[0] < 0) return 0;
+    pending_month = info[1];
+    selected = 0;
+    settling = 1;
+    return 1;
+}
+
+enum { MONTH_PENDING = 1, MONTH_SETTLED = 2 };
+static int step_month(void) {
+    if (!settling) return 0;
+    /* Return to the collector between phases and publish the snapshot once. */
+    run_command(DAY_ADVANCE);
+    if (pending_month == info[1]) return MONTH_PENDING;
+    run_command(REFRESH_SETTLED_CITY);
+    street_clock = initial_clock / 1000.0;
+    settling = 0;
+    return MONTH_SETTLED;
+}
+
+EXPORT(ur_step) int ur_step(int action, int parcel) {
+    if (settling || (!city && (action < -4 || action >= 0)) || (city && action < 0) || action > 3 ||
+        (action > 0 && (parcel < 0 || parcel >= 2640))) return 0;
+    if (action == 0) {
+        if (!begin_month()) return 0;
+        while (step_month() == MONTH_PENDING) {}
+        return 1;
+    }
+    int founding = !city || info[0] < 0;
+    selected = parcel;
+    run_command(action);
+    if (founding) street_clock = initial_clock / 1000.0;
     return 1;
 }
 EXPORT(ur_overpass) int ur_overpass(int start, int end) {
-    if (!city || info[0] < 0 || start < 0 || start >= 2640 || end < 0 || end >= 2640) return 0;
+    if (!has_idle_city() || info[0] < 0 || start < 0 || start >= 2640 || end < 0 || end >= 2640) return 0;
     tool = 6;
     selected = start;
     end_parcel = end;
     crossing_built = 0;
     march_entry();
-    ur_collect(city, motion);
+    collect_city();
     return crossing_built;
 }
 
 EXPORT(ur_info) uintptr_t ur_info(void) { return (uintptr_t)info; }
 EXPORT(ur_parcels) uintptr_t ur_parcels(void) { return (uintptr_t)parcels; }
 EXPORT(ur_buildings) uintptr_t ur_buildings(void) { return (uintptr_t)buildings; }
-/* Each batch covers four parcels, four layers of at most 4096 quads each.
+EXPORT(ur_landings) uintptr_t ur_landings(void) { return (uintptr_t)landings; }
+
+enum { TOOLBAR_COMMAND = 9, BUILD_COMMAND = 10, LAYER_COMMAND = 11, REFRESH_COMMAND = 12,
+       SAVE_COMMAND = 13, LOAD_COMMAND = 14, RESTORE_COMMAND = 15, INSPECT_COMMAND = 16, FACILITY_EDIT_COMMAND = 17 };
+enum { TOOLBAR_ROWS = 256, PIN_LIMIT = 24 };
+static int32_t toolbar_rows[TOOLBAR_ROWS][12];
+static char toolbar_text[32768];
+static unsigned toolbar_count, toolbar_text_used;
+
+static unsigned copy_text(char *out, unsigned size, void *text) {
+    int64_t length = march_string_byte_length(text);
+    if (length < 0 || (uint64_t)length >= size) __builtin_trap();
+    memcpy(out, march_string_data_ptr(text), (unsigned)length);
+    out[length] = '\0';
+    return (unsigned)length + 1;
+}
+
+static int32_t overview[10];
+static char overview_text[384];
+
+void ur_publish_overview(int64_t step, int64_t residents, int64_t employed, int64_t jobs,
+                         int64_t housing, int64_t shops, int64_t work,
+                         void *title, void *instruction, void *detail) {
+    const int32_t values[] = { step, residents, employed, jobs, housing, shops, work };
+    memcpy(overview, values, sizeof values);
+    void *texts[] = { title, instruction, detail };
+    unsigned used = 0;
+    for (unsigned i = 0; i < sizeof texts / sizeof texts[0]; i++) {
+        overview[7 + i] = (int32_t)(uintptr_t)(overview_text + used);
+        used += copy_text(overview_text + used, sizeof overview_text - used, texts[i]);
+    }
+}
+
+EXPORT(ur_overview) uintptr_t ur_overview(void) { return (uintptr_t)overview; }
+
+enum { INSPECTOR_ROWS = 24 };
+static uintptr_t inspector_rows[INSPECTOR_ROWS][2];
+static char inspector_text[8192];
+static uint32_t inspector_controls[3]; /* Operation button text, staffing target and capacity. */
+static unsigned inspector_count, inspector_text_used;
+static int inspector_hour;
+
+int64_t ur_inspection_hour(void) { return inspector_hour; }
+
+static uintptr_t inspector_string(void *text) {
+    char *start = inspector_text + inspector_text_used;
+    inspector_text_used += copy_text(start, sizeof inspector_text - inspector_text_used, text);
+    return (uintptr_t)start;
+}
+
+void ur_inspector_field(void *label, void *value) {
+    if (march_string_byte_length(value) == 0) return;
+    if (inspector_count == INSPECTOR_ROWS) __builtin_trap();
+    inspector_rows[inspector_count][0] = inspector_string(label);
+    inspector_rows[inspector_count++][1] = inspector_string(value);
+}
+
+void ur_inspector_publish_controls(void *operation, int64_t target, int64_t capacity) {
+    inspector_controls[0] = march_string_byte_length(operation) > 0 ? inspector_string(operation) : 0;
+    inspector_controls[1] = (uint32_t)target;
+    inspector_controls[2] = (uint32_t)capacity;
+}
+
+EXPORT(ur_inspect) unsigned ur_inspect(int lot, int hour) {
+    inspector_count = inspector_text_used = 0;
+    memset(inspector_controls, 0, sizeof inspector_controls);
+    if (!has_idle_city() || info[0] < 0 || lot < 0 || lot >= 2640 || hour < 0 || hour > 23) return 0;
+    selected = lot;
+    inspector_hour = hour;
+    run_command(INSPECT_COMMAND);
+    return inspector_count;
+}
+
+EXPORT(ur_inspector_rows) uintptr_t ur_inspector_rows(void) { return (uintptr_t)inspector_rows; }
+EXPORT(ur_inspector_controls) uintptr_t ur_inspector_controls(void) { return (uintptr_t)inspector_controls; }
+
+static int32_t toolbar_string(void *text) {
+    char *start = toolbar_text + toolbar_text_used;
+    toolbar_text_used += copy_text(start, sizeof(toolbar_text) - toolbar_text_used, text);
+    return (int32_t)(uintptr_t)start;
+}
+
+void ur_toolbar_row(int64_t group, int64_t page, int64_t id, void *name, void *icon, void *lock,
+                    int64_t cost, int64_t upkeep, int64_t kind, int64_t rise, int64_t low, int64_t high) {
+    if (toolbar_count >= TOOLBAR_ROWS) __builtin_trap();
+    int32_t row[12] = { (int32_t)group, (int32_t)page, (int32_t)id, toolbar_string(name),
+        toolbar_string(icon), toolbar_string(lock), (int32_t)cost, (int32_t)upkeep,
+        (int32_t)kind, (int32_t)rise, (int32_t)low, (int32_t)high };
+    memcpy(toolbar_rows[toolbar_count++], row, sizeof row);
+}
+
+EXPORT(ur_read_toolbar) unsigned ur_read_toolbar(void) {
+    toolbar_count = toolbar_text_used = 0;
+    if (has_idle_city()) run_command(TOOLBAR_COMMAND);
+    return toolbar_count;
+}
+EXPORT(ur_toolbar_ptr) uintptr_t ur_toolbar_ptr(void) { return (uintptr_t)toolbar_rows; }
+
+static struct { int tool, start, target, mode, spacing, rise, spot, flags, commit; } plan;
+static struct { int lot, flip; } pins[PIN_LIMIT];
+static int pin_count;
+static int32_t plan_result[6];
+static uint8_t plan_tiles[2640];
+static char plan_message[1024];
+
+int64_t ur_plan_tool(void) { return plan.tool; }
+int64_t ur_plan_start(void) { return plan.start; }
+int64_t ur_plan_target(void) { return plan.target; }
+int64_t ur_plan_mode(void) { return plan.mode; }
+int64_t ur_plan_spacing(void) { return plan.spacing; }
+int64_t ur_plan_rise(void) { return plan.rise; }
+int64_t ur_plan_spot(void) { return plan.spot; }
+int64_t ur_plan_flags(void) { return plan.flags; }
+int64_t ur_plan_commit(void) { return plan.commit; }
+int64_t ur_plan_pin_count(void) { return pin_count; }
+int64_t ur_plan_pin(int64_t i) { return pins[i].lot; }
+int64_t ur_plan_flip(int64_t i) { return pins[i].flip; }
+
+void ur_plan_report(int64_t valid, int64_t changed, int64_t committed, int64_t cost, int64_t blocked,
+                    int64_t upkeep, void *message) {
+    int32_t result[] = { (int32_t)valid, (int32_t)changed, (int32_t)committed,
+        (int32_t)cost, (int32_t)blocked, (int32_t)upkeep };
+    memcpy(plan_result, result, sizeof result);
+    copy_text(plan_message, sizeof plan_message, message);
+}
+void ur_plan_tile(int64_t lot) { if (lot >= 0 && lot < 2640) plan_tiles[lot] = 1; }
+void ur_plan_store(void *next) {
+    remember_city();
+    city = next;
+}
+
+enum { TOGGLE_FACILITY = 1, DECREASE_STAFFING = 2, INCREASE_STAFFING = 3 };
+static int facility_action, facility_changed;
+static char facility_message[1024];
+
+int64_t ur_facility_action_code(void) { return facility_action; }
+
+void ur_inspector_commit(void *next, void *message) {
+    ur_plan_store(next);
+    copy_text(facility_message, sizeof facility_message, message);
+    facility_changed = 1;
+}
+
+EXPORT(ur_facility_action) int ur_facility_action(int lot, int action) {
+    facility_changed = 0;
+    facility_message[0] = '\0';
+    if (!has_idle_city() || info[0] < 0 || lot < 0 || lot >= 2640 ||
+        action < TOGGLE_FACILITY || action > INCREASE_STAFFING) return 0;
+    selected = lot;
+    facility_action = action;
+    run_command(FACILITY_EDIT_COMMAND);
+    if (facility_changed) run_command(REFRESH_COMMAND);
+    return facility_changed;
+}
+
+EXPORT(ur_facility_message) uintptr_t ur_facility_message(void) { return (uintptr_t)facility_message; }
+
+EXPORT(ur_clear_pins) void ur_clear_pins(void) { pin_count = 0; }
+EXPORT(ur_add_pin) int ur_add_pin(int lot, int flip) {
+    if (lot < 0 || lot >= 2640 || pin_count == PIN_LIMIT) return 0;
+    pins[pin_count].lot = lot;
+    pins[pin_count++].flip = flip != 0;
+    return 1;
+}
+static int plan_allowed(int id, int start, int target, int mode, int spacing, int rise, int spot, int flags, int commit) {
+    return has_idle_city() && info[0] >= 0 && id >= 1 && id <= 156 && start >= -1 && start < 2640 &&
+           target >= -1 && target < 2640 && mode >= 0 && mode <= 8 && spacing >= 2 && spacing <= 16 &&
+           rise >= 2 && rise <= 32 && spot >= 0 && spot <= 3 && flags >= 0 && flags <= 7 && commit >= 0 && commit <= 2;
+}
+
+EXPORT(ur_plan) int ur_plan(int id, int start, int target, int mode, int spacing, int rise, int spot, int flags, int commit) {
+    if (!plan_allowed(id, start, target, mode, spacing, rise, spot, flags, commit)) return 0;
+    plan.tool = id;
+    plan.start = start;
+    plan.target = target;
+    plan.mode = mode;
+    plan.spacing = spacing;
+    plan.rise = rise;
+    plan.spot = spot;
+    plan.flags = flags;
+    plan.commit = commit;
+    memset(plan_tiles, 0, sizeof plan_tiles);
+    run_command(BUILD_COMMAND);
+    if (plan_result[2]) run_command(REFRESH_COMMAND);
+    return 1;
+}
+EXPORT(ur_plan_result) uintptr_t ur_plan_result(void) { return (uintptr_t)plan_result; }
+EXPORT(ur_plan_tiles) uintptr_t ur_plan_tiles(void) { return (uintptr_t)plan_tiles; }
+EXPORT(ur_plan_message) uintptr_t ur_plan_message(void) { return (uintptr_t)plan_message; }
+
+static int layer, overlay_count;
+static uint8_t layer_colors[2640][4];
+static char layer_legend[512];
+int64_t ur_overlay_layer(void) { return layer; }
+int64_t ur_overlay_count(void) { return overlay_count; }
+void ur_layer_caption(void *caption) { copy_text(layer_legend, sizeof layer_legend, caption); }
+EXPORT(ur_read_layer) int ur_read_layer(int id) {
+    if (!has_idle_city() || id < 0 || id > 41 || id == 35) return 0;
+    layer = id;
+    memset(layer_colors, 0, sizeof layer_colors);
+    layer_legend[0] = '\0';
+    if (id == 0) return 1;
+    overlay_count = id == 38 ? 2640 : 60;
+    for (selected = 0; selected < 2640; selected += overlay_count) run_command(LAYER_COMMAND);
+    return 1;
+}
+EXPORT(ur_layer_colors) uintptr_t ur_layer_colors(void) { return (uintptr_t)layer_colors; }
+EXPORT(ur_layer_legend) uintptr_t ur_layer_legend(void) { return (uintptr_t)layer_legend; }
+
+EXPORT(ur_undo_count) unsigned ur_undo_count(void) { return undo_count; }
+EXPORT(ur_undo) int ur_undo(void) {
+    if (!has_idle_city() || !undo_count) return 0;
+    city = undo_cities[0];
+    street_clock = undo_clocks[0];
+    undo_count--;
+    for (unsigned i = 0; i < undo_count; i++) {
+        undo_cities[i] = undo_cities[i + 1];
+        undo_clocks[i] = undo_clocks[i + 1];
+    }
+    run_command(RESTORE_COMMAND);
+    return 1;
+}
+
+enum { UR_ABI_VERSION = 1, COMMAND_HEADER_WORDS = 2, PLAN_WORDS = 10 };
+enum { START_CITY = 1, FOUND_HARBOUR, ADVANCE_MONTH, PLAN_BUILD, EDIT_FACILITY, UNDO_EDIT,
+       BEGIN_MONTH, STEP_MONTH };
+static int32_t command_buffer[COMMAND_HEADER_WORDS + PLAN_WORDS + PIN_LIMIT * 2];
+
+EXPORT(ur_abi_version) unsigned ur_abi_version(void) { return UR_ABI_VERSION; }
+EXPORT(ur_snapshot_ptr) uintptr_t ur_snapshot_ptr(void) {
+    static const uint32_t layout[] = { 60, 44, 3, 3, (uintptr_t)info, (uintptr_t)parcels,
+                                      (uintptr_t)buildings, (uintptr_t)landings };
+    return (uintptr_t)layout;
+}
+EXPORT(ur_snapshot_revision) uint32_t ur_snapshot_revision(void) { return snapshot_revision; }
+EXPORT(ur_command_buffer) uintptr_t ur_command_buffer(void) { return (uintptr_t)command_buffer; }
+EXPORT(ur_command_capacity) unsigned ur_command_capacity(void) {
+    return sizeof command_buffer / sizeof command_buffer[0];
+}
+
+static int apply_plan_command(const int32_t *args, unsigned words) {
+    if (words < PLAN_WORDS) return 0;
+    int count = args[9];
+    if (count < 0 || count > PIN_LIMIT || words != PLAN_WORDS + (unsigned)count * 2) return 0;
+    if (!plan_allowed(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8])) return 0;
+    const int32_t *points = args + PLAN_WORDS;
+    for (int i = 0; i < count; ++i) {
+        int lot = points[i * 2], flip = points[i * 2 + 1];
+        if (lot < 0 || lot >= 2640 || (flip != 0 && flip != 1)) return 0;
+    }
+    ur_clear_pins();
+    for (int i = 0; i < count; ++i) ur_add_pin(points[i * 2], points[i * 2 + 1]);
+    return ur_plan(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8]);
+}
+
+EXPORT(ur_apply_command) int ur_apply_command(unsigned words) {
+    if (words < COMMAND_HEADER_WORDS || words > ur_command_capacity() || command_buffer[0] != UR_ABI_VERSION) return 0;
+    const int32_t *args = command_buffer + COMMAND_HEADER_WORDS;
+    unsigned length = words - COMMAND_HEADER_WORDS;
+    switch (command_buffer[1]) {
+      case START_CITY: return length == 1 && args[0] >= 0 && args[0] <= 2 && ur_step(-1 - args[0], 0);
+      case FOUND_HARBOUR:
+        return length == 1 && has_idle_city() && info[0] < 0 && args[0] >= 0 && args[0] < 2640 &&
+               landings[args[0]] && ur_step(1, args[0]) && info[0] >= 0;
+      case ADVANCE_MONTH: return length == 0 && ur_step(0, 0);
+      case PLAN_BUILD: return apply_plan_command(args, length);
+      case EDIT_FACILITY: return length == 2 && ur_facility_action(args[0], args[1]);
+      case UNDO_EDIT: return length == 0 && ur_undo();
+      case BEGIN_MONTH: return length == 0 && begin_month();
+      case STEP_MONTH: return length == 0 ? step_month() : 0;
+      default: return 0;
+    }
+}
+
+enum { MAX_SAVE_BYTES = 8 * 1024 * 1024 };
+static char save_data[MAX_SAVE_BYTES + 1];
+static char save_error[1024];
+static double saved_camera[4];
+static int desktop_paused = 1, desktop_speed = 1;
+static unsigned save_length;
+static int load_pending, load_ok;
+
+void *ur_browser_save_input(void) { return march_string_lit(save_data, save_length); }
+void ur_browser_save_output(void *text) {
+    int64_t length = march_string_byte_length(text);
+    if (length <= 0 || length > MAX_SAVE_BYTES) {
+        memcpy(save_error, "This city exceeds the browser save size limit.", sizeof "This city exceeds the browser save size limit.");
+        return;
+    }
+    copy_text(save_data, sizeof save_data, text);
+    save_length = (unsigned)length;
+}
+void ur_browser_save_error(void *message) { copy_text(save_error, sizeof save_error, message); }
+double ur_saved_cx(void) { return saved_camera[0]; }
+double ur_saved_cz(void) { return saved_camera[1]; }
+double ur_saved_zoom(void) { return saved_camera[2]; }
+double ur_saved_yaw(void) { return saved_camera[3]; }
+int64_t ur_saved_paused(void) { return desktop_paused; }
+int64_t ur_saved_speed(void) { return desktop_speed; }
+void ur_browser_load_time_controls(int64_t paused, int64_t speed) {
+    desktop_paused = paused;
+    desktop_speed = speed;
+}
+void ur_browser_load_camera(double cx, double cz, double zoom, double yaw) {
+    saved_camera[0] = cx;
+    saved_camera[1] = cz;
+    saved_camera[2] = zoom;
+    saved_camera[3] = yaw;
+}
+void ur_browser_restore_city(void *next, int64_t clock) {
+    city = next;
+    street_clock = clock / 1000.0;
+    undo_count = 0;
+    load_ok = 1;
+}
+
+EXPORT(ur_save_city) unsigned ur_save_city(double cx, double cz, double zoom, double yaw) {
+    save_length = 0;
+    save_error[0] = '\0';
+    load_pending = 0;
+    if (!has_idle_city() || info[0] < 0) return 0;
+    ur_browser_load_camera(cx, cz, zoom, yaw);
+    run_command(SAVE_COMMAND);
+    return save_length;
+}
+EXPORT(ur_save_bytes) uintptr_t ur_save_bytes(void) { return (uintptr_t)save_data; }
+EXPORT(ur_save_error) uintptr_t ur_save_error(void) { return (uintptr_t)save_error; }
+EXPORT(ur_saved_camera) uintptr_t ur_saved_camera(void) { return (uintptr_t)saved_camera; }
+EXPORT(ur_load_buffer) uintptr_t ur_load_buffer(unsigned length) {
+    load_pending = 0;
+    save_error[0] = '\0';
+    if (!has_idle_city() || !length || length > MAX_SAVE_BYTES) {
+        memcpy(save_error, "Invalid browser save size.", sizeof "Invalid browser save size.");
+        return 0;
+    }
+    load_pending = 1;
+    save_length = length;
+    save_data[length] = '\0';
+    return (uintptr_t)save_data;
+}
+EXPORT(ur_load_city) int ur_load_city(void) {
+    if (!has_idle_city() || !load_pending) return 0;
+    load_pending = load_ok = 0;
+    run_command(LOAD_COMMAND);
+    if (load_ok) run_command(RESTORE_COMMAND);
+    return load_ok;
+}
+/* Each batch covers four parcels, six layers of at most 4096 quads each.
  * A GPU instance carries the original two words plus its chunk origin. */
-enum { BATCH_SIZE = 4, SCENE_LIMIT = BATCH_SIZE * 4 * 4096 };
+enum { BATCH_SIZE = 4, SCENE_LIMIT = BATCH_SIZE * 6 * 4096 };
+static uint8_t cut_mask[BATCH_SIZE];
+
+void ur_scene_cut_lot(int64_t lot) {
+    if (lot < selected || lot >= selected + BATCH_SIZE) __builtin_trap();
+    cut_mask[lot - selected] = 1;
+}
 /* One bit per shadow voxel. Each column stores 32 vertical bits.
  * Each 8³ block and the layer publish their highest occupied voxel. */
 enum { VOLUME_HEADER = 68, VOLUME_WORDS = VOLUME_HEADER + 1024,
@@ -140,7 +607,7 @@ void ur_scene_deck(int64_t slot, const void *shape, int64_t x, int64_t y, int64_
 static uint8_t changed[(2640 + BATCH_SIZE - 1) / BATCH_SIZE];
 static uint32_t scene_words[SCENE_LIMIT][8];
 static uint32_t scene_count;
-enum { POSE_LIMIT = 17000, DYNAMIC_FIRST = 10600, LAMP_LIMIT = 128 };
+enum { POSE_LIMIT = 17000, DYNAMIC_FIRST = 10600, LAMP_LIMIT = 128, MATERIAL_LIMIT = 256 };
 static float poses[POSE_LIMIT + 1][8];
 static float light[12], lamps[LAMP_LIMIT][8];
 static uint32_t lamp_count, static_lamp_count;
@@ -155,8 +622,16 @@ static Footprint footprints[2][FOOTPRINT_LIMIT];
 static unsigned footprint_frame, footprint_count[2];
 static uint32_t capture_slot, capture_pose;
 static int capture_origin[3];
-static float emission[32][4];
-static uint8_t scene_textures[32][1024];
+static float emission[MATERIAL_LIMIT][4];
+static uint8_t scene_textures[MATERIAL_LIMIT][1024];
+static uint32_t material_count;
+
+void ur_layer_cell(int64_t lot, int64_t material) {
+    if (lot < 0 || lot >= 2640 || material < 0 || material >= material_count) return;
+    const uint8_t *texel = scene_textures[material] + 4 * (8 * 16 + 8);
+    for (unsigned i = 0; i < 3; i++) layer_colors[lot][i] = texel[i];
+    layer_colors[lot][3] = 210;
+}
 
 void ur_scene_mesh(int64_t x, int64_t y, int64_t z, const void *mesh, int64_t count) {
     if (count < 0 || count > SCENE_LIMIT - scene_count) __builtin_trap();
@@ -263,43 +738,48 @@ int64_t ur_scene_night(void) { return clock_phase < 0.45 || clock_phase >= 1.35;
 void ur_scene_failed(void) { __builtin_trap(); }
 
 void ur_scene_emission(int64_t id, int64_t r, int64_t g, int64_t b, int64_t strength) {
-    if (id < 0 || id >= 32) __builtin_trap();
+    if (id < 0 || id >= MATERIAL_LIMIT) __builtin_trap();
     float scale = (float)strength / (255.0f * 255.0f);
     emission[id][0] = (float)r * scale;
     emission[id][1] = (float)g * scale;
     emission[id][2] = (float)b * scale;
 }
 void ur_scene_texture(int64_t id, const void *array) {
-    if (id < 0 || id >= 32) __builtin_trap();
+    if (id < 0 || id >= MATERIAL_LIMIT) __builtin_trap();
+    if ((uint32_t)id >= material_count) material_count = (uint32_t)id + 1;
     const uint8_t *bytes = (const uint8_t *)array + 32;
     for (int i = 0; i < 1024; ++i) scene_textures[id][i] = bytes[i];
 }
-EXPORT(ur_scene_batch) uint32_t ur_scene_batch(int first, double phase, int tick) {
-    if (!city || first < 0 || first >= 2640) return 0;
+EXPORT(ur_scene_batch) uint32_t ur_scene_batch(int first, double phase, int tick, int side) {
+    if (!has_idle_city() || first < 0 || first >= 2640 || side < 0 || side > 4) return 0;
     tool = 4;
     mesh_tick = tick;
+    cut_side = side;
     clock_phase = __builtin_isfinite(phase) ? phase : initial_clock / 1000.0;
     selected = first;
     scene_count = static_lamp_count = 0;
     volume_layer = 0;
     memset(scene_volume, 0, sizeof(scene_volume));
     memset(scene_decks, 0, sizeof(scene_decks));
+    memset(cut_mask, 0, sizeof(cut_mask));
     march_entry();
-    ur_collect(city, motion);
+    collect_city();
     return scene_count;
 }
+EXPORT(ur_scene_cut_mask) uintptr_t ur_scene_cut_mask(void) { return (uintptr_t)cut_mask; }
 EXPORT(ur_scene_volume_ptr) uintptr_t ur_scene_volume_ptr(void) { return (uintptr_t)scene_volume; }
 EXPORT(ur_scene_volume_words) uint32_t ur_scene_volume_words(void) { return VOLUME_WORDS; }
 EXPORT(ur_scene_decks_ptr) uintptr_t ur_scene_decks_ptr(void) { return (uintptr_t)scene_decks; }
 EXPORT(ur_scene_deck_words) uint32_t ur_scene_deck_words(void) { return DECK_WORDS; }
 EXPORT(ur_scene_ptr) uintptr_t ur_scene_ptr(void) { return (uintptr_t)scene_words; }
 EXPORT(ur_scene_textures) uintptr_t ur_scene_textures(void) { return (uintptr_t)scene_textures; }
+EXPORT(ur_scene_material_count) uint32_t ur_scene_material_count(void) { return material_count; }
 EXPORT(ur_scene_batch_size) uint32_t ur_scene_batch_size(void) { return BATCH_SIZE; }
 
 void ur_scene_changed_lot(int64_t lot) { changed[lot / BATCH_SIZE] = 1; }
 
 EXPORT(ur_scene_changes) uintptr_t ur_scene_changes(double before, double after, int before_tick, int after_tick) {
-    if (!city) return 0;
+    if (!has_idle_city()) return 0;
     tool = 7;
     prior_mesh_tick = before_tick;
     mesh_tick = after_tick;
@@ -307,22 +787,28 @@ EXPORT(ur_scene_changes) uintptr_t ur_scene_changes(double before, double after,
     clock_phase = after;
     for (unsigned i = 0; i < sizeof(changed); i++) changed[i] = 0;
     march_entry();
-    ur_collect(city, motion);
+    collect_city();
     return (uintptr_t)changed;
 }
 
-EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double phase) {
-    if (!city) return 0;
+EXPORT(ur_set_street_clock) void ur_set_street_clock(double phase) {
+    if (has_idle_city() && __builtin_isfinite(phase)) street_clock = phase;
+}
+
+EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double phase, int side) {
+    if (!has_idle_city() || side < 0 || side > 4) return 0;
     tool = 5;
+    cut_side = side;
     scene_count = lamp_count = 0;
     footprint_frame ^= 1;
     footprint_count[footprint_frame] = 0;
     traffic_time = time;
     traffic_dt = dt;
-    clock_phase = phase;
+    street_clock = phase;
+    clock_phase = phase - __builtin_floor(phase / 1.8) * 1.8;
     march_entry();
     light[10] = (float)lamp_count;
-    ur_collect(city, motion);
+    collect_city();
     return scene_count;
 }
 EXPORT(ur_scene_poses) uintptr_t ur_scene_poses(void) { return (uintptr_t)poses; }

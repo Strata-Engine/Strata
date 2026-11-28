@@ -24,6 +24,7 @@ struct Light { sun: vec4f, color: vec4f, fog: vec4f }
 @group(0) @binding(13) var<storage, read> solidVoxels: array<u32>;
 @group(0) @binding(14) var<storage, read> deckVoxels: array<u32>;
 @group(0) @binding(15) var priorSun: texture_2d<u32>;
+@group(0) @binding(16) var planning: texture_2d<u32>;
 
 struct Surface { world: vec3f, normal: vec3f, uv: vec2f, material: u32, landing: u32 }
 fn rotate(q: vec4f, p: vec3f) -> vec3f {
@@ -382,11 +383,28 @@ struct SkyVertex {
   return vec4f(displayColor(skyColor(normalize(ray))), 1);
 }
 
+fn parcelMarks(world: vec3f) -> u32 {
+  let parcel = vec2i(floor(world.xz / 8));
+  if any(parcel < vec2i(0)) || any(parcel >= vec2i(view.map.xy)) { return 0u; }
+  return textureLoad(planning, parcel, 0).x;
+}
+
+fn tintPlan(color: vec3f, marks: u32) -> vec3f {
+  let mark = marks & 7u;
+  if mark == 1u { return mix(color, vec3f(0.27, 0.77, 0.66), 0.50); }
+  if mark == 2u { return mix(color, vec3f(0.85, 0.44, 0.18), 0.48); }
+  if mark == 3u { return mix(color, vec3f(0.92, 0.29, 0.20), 0.70); }
+  if mark == 4u { return mix(color, vec3f(1.0, 0.80, 0.45), 0.55); }
+  return color;
+}
+
 @fragment fn seaFragment(v: SeaVertex) -> @location(0) vec4f {
+  let marks = parcelMarks(v.world);
+  if (marks & 8u) != 0u { discard; }
   let n = vec3f(0, 1, 0);
   let direct = light.color.rgb * max(light.sun.y, 0);
   let lit = tile(v.world.xz * 4, 3u) * (direct + skyFlat(n));
-  return vec4f(displayColor(fogged(lit, v.world - view.eye.xyz)), 1);
+  return vec4f(tintPlan(displayColor(fogged(lit, v.world - view.eye.xyz)), marks), 1);
 }
 
 fn shade(v: Vertex, n: vec3f, visibility: f32) -> vec4f {
@@ -395,8 +413,8 @@ fn shade(v: Vertex, n: vec3f, visibility: f32) -> vec4f {
   let delta = v.world - view.eye.xyz;
   let lit = albedo * (direct + skyFlat(n) + headlight(v.world, n) + streetLight(v.world, n) + emission[v.material].rgb * 5)
     + sunHighlight(n, normalize(-delta), v.material, visibility);
-  let color = displayColor(fogged(lit, delta));
-  return vec4f(mix(color, vec3f(0.35, 0.75, 0.71), f32(v.landing) * 0.62), 1);
+  let color = mix(displayColor(fogged(lit, delta)), vec3f(0.35, 0.75, 0.71), f32(v.landing) * 0.62);
+  return vec4f(select(color, tintPlan(color, parcelMarks(v.world)), v.surfaceId == 1u), 1);
 }
 
 @fragment fn rasterFragment(v: Vertex) -> @location(0) vec4f {

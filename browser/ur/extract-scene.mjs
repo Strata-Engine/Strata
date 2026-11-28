@@ -4,140 +4,174 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const [input, output] = process.argv.slice(2);
 const scene = readFileSync(input, 'utf8');
-function definition(name) {
-  const start = scene.search(new RegExp(`^  p?fn ${name}\\(`, 'm'));
-  if (start < 0) throw new Error(`Ur.Scene is missing ${name}`);
-  const rest = scene.slice(start + 1);
-  const end = rest.search(/^  (?:p?fn |type |--)/m);
-  return rest.slice(0, end < 0 ? undefined : end).trimEnd();
+function definition(name, kind = 'p?fn') {
+  const source = scene.match(new RegExp(`^  ${kind} ${name}\\b[\\s\\S]*?(?=^  (?:p?fn |type |doc |--)|^end$)`, 'm'));
+  if (!source) throw new Error(`Ur.Scene is missing ${name}`);
+  return source[0].trimEnd();
 }
-const shared = ['empty', 'face', 'box', 'colour', 'pixels', 'heights', 'wall', 'surface', 'occupied', 'high_ground'];
 const names = [...scene.matchAll(/^  p?fn (\w+)\(/gm)].map(match => match[1]);
+const local = {
+  citizen_chunk_slots: '  fn citizen_chunk_slots() : Int do 17000 end',
+  citizen_walker_slot: '  pfn citizen_walker_slot(slot : Int) : Int do 16120 + slot * 2 end',
+};
 const functions = new Set();
 function include(name) {
   if (functions.has(name)) return;
   functions.add(name);
+  if (Object.hasOwn(local, name)) return;
   const source = definition(name);
   for (const called of source.matchAll(/(?<![.\w])(\w+)\(/g)) {
     if (names.includes(called[1])) include(called[1]);
   }
 }
-for (const name of [...shared, 'overpass', 'lighting_on', 'sign_parts', 'daylight', 'vehicles',
-  'fleet', 'food_vehicles', 'citizen_vehicles', 'yield_to_vehicles']) include(name);
+for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 'occupied', 'high_ground',
+  'bridge_deck', 'deck_mesh', 'deck_rotation', 'deck_shadow', 'lighting_on', 'sign_parts', 'new_weather',
+  'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh',
+  'section_heights', 'section_tunnel']) include(name);
+// Distinct names keep the transpiled FFI calls from resolving to other modules' helpers.
 const adapters = {
-  set_fog: 'fog', set_sun: 'publish_sun', headlight: 'headlight',
-  body_begin: 'body_begin', chunk_begin: 'chunk_begin', chunk_part: 'chunk_part',
-  chunk_commit: 'chunk_commit', slot_voxel: 'voxel', slot_pose: 'pose',
-  body_shape: 'body_shape', body_voxel: 'body_voxel', body_place: 'body_place',
-  chunk_free: 'chunk_free', footprint: 'footprint', footprint_blocked: 'footprint_blocked',
+  set_fog: 'browser_fog', set_sun: 'browser_sun', headlight: 'browser_headlight',
+  body_begin: 'browser_body_begin', chunk_begin: 'browser_chunk_begin', chunk_part: 'browser_chunk_part',
+  chunk_commit: 'browser_chunk_commit', slot_voxel: 'browser_voxel', slot_pose: 'browser_pose',
+  chunk_free: 'browser_chunk_free', footprint: 'browser_footprint',
 };
 const emissive = [...definition('palette').matchAll(
   /^(?: +)(\d+) -> Strata\.Blocks\.with_emission\(d, (\d+), (\d+), (\d+), (\d+)\)/gm)];
 assert.ok(emissive.length, 'Ur.Scene has no emissive materials');
-const adapted = names.filter(name => functions.has(name)).map(name =>
-  definition(name).replace(/Vk\.(\w+)/g, (_, call) => {
+const adapted = names.filter(name => functions.has(name)).map(name => {
+  if (Object.hasOwn(local, name)) return local[name];
+  let source = definition(name);
+  if (name === 'citizen_walker') {
+    const instance = /    let prototype = [\s\S]+?(?=\n  end)/;
+    assert.match(source, instance, 'Ur.Scene.citizen_walker no longer uploads a template instance');
+    source = source.replace(instance, `    let m = walker_mesh(kind, coat, skin, hair, gait)
+    if browser_chunk_begin(slot, x - 1, y, z - 1, 0) && browser_chunk_part(0, m.words, m.quads) && browser_chunk_commit() do ()
+    else browser_failed() end`);
+  }
+  // The WebGPU renderer consumes sun and fog. Strata.Weather.apply calls the native rain renderer.
+  if (name === 'daylight') source = source.replace('\n    Strata.Weather.apply(w)', '');
+  if (name === 'section_tunnel' || name === 'section_band') {
+    source = source.replace(/Ur\.AppError\.stop\("Tunnel cutaway [^"]*"\)/g, 'browser_failed()');
+  }
+  return source.replace(/Vk\.(\w+)/g, (_, call) => {
     assert.ok(adapters[call], `Ur.Scene.${name} uses unsupported Vk.${call}`);
     return adapters[call];
-  }));
+  });
+});
 writeFileSync(output, `mod Ur.BrowserScene do
   needs IO.Foreign
   alias Strata.Quad as Q
   alias Ur.Sim as S
   alias Ur.Landscape as L
-  type Lighting = { hour : Int, electric : Ur.Sim.UtilityDelivery }
-  type CarPose = { x : Float, y : Float, z : Float, dx : Float, dz : Float }
-  type Mesh = { words : NativeI32Arr, quads : Int }
+  alias Ur.Architecture as A
+  import Ur.SceneMesh.{empty, face, box, vehicle_body}
+${['Lighting', 'CarPose', 'RaisedDeck'].map(name => definition(name, 'type')).join('\n')}
   extern "browser_scene" : Cap(IO.Foreign) do
-    fn mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
-    fn emission(id : Int, r : Int, g : Int, b : Int, strength : Int) : Unit = "ur_scene_emission"
-    fn texture(id : Int, bytes : NativeU8Arr) : Unit = "ur_scene_texture"
-    fn begin(slot : Int, x : Int, y : Int, z : Int, posed : Int) : Unit = "ur_scene_begin"
-    fn part(words : NativeI32Arr, count : Int) : Unit = "ur_scene_part"
-    fn voxel(slot : Int, scale : Float) : Unit = "ur_scene_voxel"
-    fn pose(slot : Int, x : Float, y : Float, z : Float, qx : Float, qy : Float, qz : Float, qw : Float) : Unit = "ur_scene_pose"
-    fn fog(near : Float, far : Float) : Unit = "ur_scene_fog"
-    fn publish_sun(x : Float, y : Float, z : Float, r : Float, g : Float, b : Float) : Unit = "ur_scene_sun"
-    fn lamp(x : Float, y : Float, z : Float, dx : Float, dz : Float, material : Int) : Unit = "ur_scene_lamp"
-    fn volume_begin(x : Int, y : Int, z : Int, hs : NativeIntArr) : Unit = "ur_scene_volume_begin"
-    fn volume_box(x : Int, low : Int, z : Int, w : Int, high : Int, d : Int) : Unit = "ur_scene_volume_box"
-    fn capture_deck(slot : Int, shape : NativeU8Arr, x : Int, y : Int, z : Int) : Unit = "ur_scene_deck"
-    fn changed_lot(lot : Int) : Unit = "ur_scene_changed_lot"
-    fn static_lamp(x : Int, y : Int, z : Int, material : Int) : Unit = "ur_scene_static_lamp"
-    fn footprint(slot : Int, x : Float, y : Float, z : Float, dx : Float, dz : Float, length : Float, width : Float) : Unit = "ur_scene_footprint"
-    fn vehicle_footprint_hit(x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float, ignore : Int) : Int = "ur_scene_blocked"
-    fn night() : Int = "ur_scene_night"
-    fn failed() : Unit = "ur_scene_failed"
+    fn browser_mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
+    fn browser_emission(id : Int, r : Int, g : Int, b : Int, strength : Int) : Unit = "ur_scene_emission"
+    fn browser_texture(id : Int, bytes : NativeU8Arr) : Unit = "ur_scene_texture"
+    fn browser_begin(slot : Int, x : Int, y : Int, z : Int, posed : Int) : Unit = "ur_scene_begin"
+    fn browser_part(words : NativeI32Arr, count : Int) : Unit = "ur_scene_part"
+    fn browser_voxel(slot : Int, scale : Float) : Unit = "ur_scene_voxel"
+    fn browser_pose(slot : Int, x : Float, y : Float, z : Float, qx : Float, qy : Float, qz : Float, qw : Float) : Unit = "ur_scene_pose"
+    fn browser_fog(near : Float, far : Float) : Unit = "ur_scene_fog"
+    fn browser_sun(x : Float, y : Float, z : Float, r : Float, g : Float, b : Float) : Unit = "ur_scene_sun"
+    fn browser_lamp(x : Float, y : Float, z : Float, dx : Float, dz : Float, material : Int) : Unit = "ur_scene_lamp"
+    fn browser_volume_begin(x : Int, y : Int, z : Int, hs : NativeIntArr) : Unit = "ur_scene_volume_begin"
+    fn browser_volume_box(x : Int, low : Int, z : Int, w : Int, high : Int, d : Int) : Unit = "ur_scene_volume_box"
+    fn browser_deck(slot : Int, shape : NativeU8Arr, x : Int, y : Int, z : Int) : Unit = "ur_scene_deck"
+    fn browser_changed_lot(lot : Int) : Unit = "ur_scene_changed_lot"
+    fn browser_cut_lot(lot : Int) : Unit = "ur_scene_cut_lot"
+    fn browser_static_lamp(x : Int, y : Int, z : Int, material : Int) : Unit = "ur_scene_static_lamp"
+    fn browser_footprint(slot : Int, x : Float, y : Float, z : Float, dx : Float, dz : Float, length : Float, width : Float) : Unit = "ur_scene_footprint"
+    fn browser_night() : Int = "ur_scene_night"
+    fn browser_failed() : Unit = "ur_scene_failed"
   end
-  fn chunk_begin(slot : Int, x : Int, y : Int, z : Int, level : Int) : Bool do
-    begin(slot, x, y, z, 0)
+  fn browser_chunk_begin(slot : Int, x : Int, y : Int, z : Int, level : Int) : Bool do
+    browser_begin(slot, x, y, z, 0)
     true
   end
-  fn body_begin(slot : Int) : Bool do
-    begin(slot, 0, 0, 0, 1)
+  fn browser_body_begin(slot : Int) : Bool do
+    browser_begin(slot, 0, 0, 0, 1)
     true
   end
-  fn chunk_part(partition : Int, words : NativeI32Arr, count : Int) : Bool do
-    part(words, count)
+  fn browser_chunk_part(partition : Int, words : NativeI32Arr, count : Int) : Bool do
+    browser_part(words, count)
     true
   end
-  fn chunk_commit() : Bool do true end
-  fn body_shape(slot : Int, shape : NativeU8Arr, x : Int, y : Int, z : Int) : Bool do
-    capture_deck(slot, shape, x, y, z)
-    true
-  end
-  fn body_voxel(slot : Int, scale : Float) : Unit do () end
-  fn body_place(slot : Int, x : Float, y : Float, z : Float, qx : Float, qy : Float, qz : Float, qw : Float) : Unit do () end
-  fn footprint_blocked(x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float, ignore : Int) : Bool do
-    vehicle_footprint_hit(x0, y0, z0, x1, y1, z1, ignore) == 1
-  end
-  fn chunk_free(slot : Int) : Unit do () end
-  fn headlight(x : Float, y : Float, z : Float, dx : Float, dz : Float, material : Int) : Bool do
-    if night() == 0 do false else
-      lamp(x, y, z, dx, dz, material)
+  fn browser_chunk_commit() : Bool do true end
+  fn browser_chunk_free(slot : Int) : Unit do () end
+  fn browser_headlight(x : Float, y : Float, z : Float, dx : Float, dz : Float, material : Int) : Bool do
+    if browser_night() == 0 do false else
+      browser_lamp(x, y, z, dx, dz, material)
       true
     end
   end
-${adapted.join('\n').replaceAll(/Ur\.AppError\.stop\("[^"]+"\)/g, 'failed()')}
+${adapted.join('\n').replaceAll(/Ur\.AppError\.stop\("[^"]+"\)/g, 'browser_failed()')}
+  fn scheduled_walkers(c : Ur.Sim.City, map : Ur.Citizens.WalkMap, roster : Ur.Citizens.Roster) : Unit do
+    Ur.Citizens.each_walk(roster, fn (slot, person) ->
+      if citizen_car_slot(slot) < citizen_chunk_slots() do
+        citizen_vehicle(c, map, person, person.progress, citizen_walker_slot(slot), false)
+      else () end)
+  end
+
   fn palette() : Unit do
-${emissive.map(([, id, r, g, b, strength]) => `    emission(${id}, ${r}, ${g}, ${b}, ${strength})`).join('\n')}
+${emissive.map(([, id, r, g, b, strength]) => `    browser_emission(${id}, ${r}, ${g}, ${b}, ${strength})`).join('\n')}
   end
 
   fn textures(id : Int) : Unit do
-    if id >= 32 do () else
+    if id >= material_count() do () else
       let (r, g, b) = colour(id)
-      texture(id, pixels(NativeArray.make_u8(1024, 255), id, 0, r, g, b))
+      browser_texture(id, pixels(NativeArray.make_u8(1024, 255), id, 0, r, g, b))
       textures(id + 1)
     end
   end
 
-  fn add_pieces(m : Mesh, parts : List(Ur.Architecture.Piece), x : Int, y : Int, z : Int, window : Bool, shop : Bool) : Mesh do
+  fn add_pieces(m : Ur.SceneMesh.Mesh, parts : List(Ur.Architecture.Piece), x : Int, y : Int, z : Int, window : Bool, shop : Bool) : Ur.SceneMesh.Mesh do
     match parts do
       Nil -> m
       Cons(p, rest) ->
         let low = S.clamp(p.y - y, 0, 32)
         let high = S.clamp(p.y + p.h - y, 0, 32)
         let m = if low < high do
-          volume_box(p.x, low, p.z, p.w, high, p.d)
+          if y < 128 do browser_volume_box(p.x, low, p.z, p.w, high, p.d) else () end
           box(m, p.x, low, p.z, p.w, high - low, p.d, p.material)
         else m end
         let use_window = low < high && p.material == 26 && !window
         let use_shop = low < high && p.material == 27 && !shop
         if low < high && (use_window || use_shop || p.material == 28) do
-          static_lamp(x + p.x + p.w / 2, y + low + (high - low) / 2, z + p.z + p.d / 2, p.material)
+          browser_static_lamp(x + p.x + p.w / 2, y + low + (high - low) / 2, z + p.z + p.d / 2, p.material)
         else () end
         add_pieces(m, rest, x, y, z, window || use_window, shop || use_shop)
     end
   end
 
-  fn layers(x : Int, z : Int, hs : NativeIntArr, peak : Int, parts : List(Ur.Architecture.Piece), layer : Int) : Unit do
-    if layer >= 4 do () else
+  fn layers(c : Ur.Sim.City, x : Int, z : Int, hs : NativeIntArr, peak : Int, parts : List(Ur.Architecture.Piece), layer : Int) : Unit do
+    if layer >= 6 do () else
       let y = layer * 32
       if peak > y || occupied(parts, y) do
-        volume_begin(x, y, z, hs)
-        let m = add_pieces(surface(empty(), hs, x, z, y, 0), parts, x, y, z, false, false)
-        mesh(x, y, z, m.words, m.quads)
+        if layer < 4 do browser_volume_begin(x, y, z, hs) else () end
+        let volcanic = S.volcanic_highland(c, x / 32, z / 32)
+        let m = add_pieces(surface(c, empty(), hs, x, z, volcanic, y, 0), parts, x, y, z, false, false)
+        browser_mesh(x, y, z, m.words, m.quads)
       else () end
-      layers(x, z, hs, peak, parts, layer + 1)
+      layers(c, x, z, hs, peak, parts, layer + 1)
+    end
+  end
+
+  fn overpass(c : Ur.Sim.City, lot : Int) : Unit do
+    match bridge_deck(c, lot, S.bridge_opening(c, lot)) do
+      None -> ()
+      Some(deck) ->
+        let slot = lot * 4 + 3
+        let m = deck_mesh(deck, S.bridge_style(c, S.grade_source(c, lot)) == 2)
+        let shadow = deck_shadow(NativeArray.make_u8(deck.cells * deck.width * 4, 0), deck.cells, deck.width, 0)
+        browser_begin(slot, 0, 0, 0, 1)
+        browser_part(m.words, m.quads)
+        browser_deck(slot, shadow, deck.cells, 4, deck.width)
+        browser_voxel(slot, deck.scale *. 0.25)
+        let (qx, qy, qz, qw) = deck_rotation(deck)
+        browser_pose(slot, deck.x *. 0.25, deck.y *. 0.25, deck.z *. 0.25, qx, qy, qz, qw)
     end
   end
 
@@ -148,22 +182,32 @@ ${emissive.map(([, id, r, g, b, strength]) => `    emission(${id}, ${r}, ${g}, $
       let signal_changed = before_tick != after_tick && S.get(controls, lot) == 2 &&
         (S.signal_green(lot, 0, before_tick) != S.signal_green(lot, 0, after_tick) ||
          S.signal_green(lot, 2, before_tick) != S.signal_green(lot, 2, after_tick))
-      if old != now || signal_changed do changed_lot(lot) else () end
+      if old != now || signal_changed do browser_changed_lot(lot) else () end
       relight(c, power, controls, before, after, before_tick, after_tick, lot + 1)
     end
   end
 
-  fn batch(c : Ur.Sim.City, power : Ur.Sim.UtilityDelivery, controls : NativeIntArr, hour : Int, tick : Int, i : Int, remaining : Int) : Unit do
+  fn batch(c : Ur.Sim.City, power : Ur.Sim.UtilityDelivery, controls : NativeIntArr, hour : Int, tick : Int, i : Int, remaining : Int, side : Int) : Unit do
     if remaining <= 0 || !S.valid(i) do () else
       let x = i % S.width() * 32
       let z = i / S.width() * 32
-      let hs = heights(c, x, z, NativeArray.make_int(100, 0), 0)
-      let lighting = lighting_on(c, i, { hour: hour, electric: power })
-      let parts = sign_parts(c, i, S.get(controls, i), tick, 0, L.structures(c, i, lighting))
-      layers(x, z, hs, high_ground(hs, 0, 0), parts, 0)
+      if section_cut(c, i % S.width(), i / S.width(), side) do
+        browser_cut_lot(i)
+        if tunnel_lot(c, i) do section_tunnel(c, i, i * 4, x, z)
+        else
+          let rock = face({ words: NativeArray.make_i32(2, 0), quads: 0 }, 0, 0, 0, 32, 32, 0, 13)
+          browser_mesh(x, -34, z, rock.words, rock.quads)
+        end
+      else
+        let hs = heights(c, x, z, NativeArray.make_int(100, 0), 0)
+        let hs = if side > 0 do section_heights(c, x, z, hs, 0, side) else hs end
+        let lighting = lighting_on(c, i, { hour: hour, electric: power })
+        let parts = sign_parts(c, i, S.get(controls, i), tick, 0, L.structures(c, i, lighting))
+        layers(c, x, z, hs, high_ground(hs, 0, 0), parts, 0)
+      end
       let source = S.grade_source(c, i)
-      if S.grade_kind(c, source) == 1 && S.grade_link(c, source, S.grade_peer(c, source)) do overpass(c, i, x, z) else () end
-      batch(c, power, controls, hour, tick, i + 1, remaining - 1)
+      if S.grade_kind(c, source) == 1 && S.grade_link(c, source, S.grade_peer(c, source)) do overpass(c, i) else () end
+      batch(c, power, controls, hour, tick, i + 1, remaining - 1, side)
     end
   end
 end

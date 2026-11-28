@@ -1,13 +1,78 @@
-import { desktopRenderer } from './desktop-render.mjs?v=4';
+import { desktopRenderer } from './desktop-render.mjs?v=7';
 import { cameraProjection } from './camera.mjs';
 
+function paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, inspectedLot = -1 }) {
+  for (let i = 0; i < colors.length / 4; i++) {
+    const height = parcels[i * 3], road = parcels[i * 3 + 1], zone = parcels[i * 3 + 2];
+    const shade = Math.min(height / 70, 0.32);
+    let red = 0.29 + shade, green = 0.41 + shade, blue = 0.29 + shade * 0.5;
+    if (i === harbour) { red = 0.94; green = 0.65; blue = 0.30; }
+    else if (road) { red = 0.77; green = 0.70; blue = 0.53; }
+    else if (zone === 1) { red = 0.43; green = 0.71; blue = 0.43; }
+    else if (zone === 2) { red = 0.82; green = 0.57; blue = 0.35; }
+    else if (!height) { red = 0.10; green = 0.24; blue = 0.30; }
+    else if (harbour < 0 && landing(i)) { red = 0.35; green = 0.75; blue = 0.71; }
+    const offset = i * 4;
+    if (layerColors?.[offset + 3]) {
+      const alpha = layerColors[offset + 3] / 255;
+      red = red * (1 - alpha) + layerColors[offset] / 255 * alpha;
+      green = green * (1 - alpha) + layerColors[offset + 1] / 255 * alpha;
+      blue = blue * (1 - alpha) + layerColors[offset + 2] / 255 * alpha;
+    }
+    if (preview?.blocked === i) { red = 0.91; green = 0.31; blue = 0.19; }
+    else if (preview?.tiles[i]) {
+      red = red * 0.4 + (preview.valid ? 0.18 : 0.53);
+      green = green * 0.4 + (preview.valid ? 0.49 : 0.27);
+      blue = blue * 0.4 + (preview.valid ? 0.42 : 0.13);
+    }
+    if (i === inspectedLot) {
+      red = red * 0.45 + 0.55;
+      green = green * 0.45 + 0.44;
+      blue = blue * 0.45 + 0.25;
+    }
+    const highlight = i === hover && i !== inspectedLot ? 0.18 : 0;
+    colors[offset] = red + highlight;
+    colors[offset + 1] = green + highlight;
+    colors[offset + 2] = blue + highlight;
+    colors[offset + 3] = 1;
+  }
+}
+
+function canvasMap(canvas, width, depth) {
+  const context = canvas.getContext('2d');
+  const grid = document.createElement('canvas');
+  grid.width = width;
+  grid.height = depth;
+  const gridContext = grid.getContext('2d');
+  if (!context || !gridContext) throw new Error('The browser could not display the planning map.');
+  const pixels = gridContext.createImageData(width, depth);
+  const colors = new Float32Array(pixels.data.length);
+  context.imageSmoothingEnabled = false;
+  function render(parcels, harbour, hover, landing, _relief, _camera, options = {}) {
+    paintParcels(colors, parcels, harbour, hover, landing, options);
+    for (let i = 0; i < colors.length; i++) pixels.data[i] = colors[i] * 255;
+    gridContext.putImageData(pixels, 0, 0);
+    context.drawImage(grid, 0, 0, canvas.width, canvas.height);
+  }
+  return Object.assign(render, { desktop: null });
+}
+
+async function webgpuDevice() {
+  try {
+    const adapter = await navigator.gpu?.requestAdapter();
+    return adapter ? await adapter.requestDevice() : null;
+  } catch {
+    return null;
+  }
+}
+
 // Draw one instance per parcel, with the same row order used for input picking.
-export async function makeRenderer(canvas, width, depth, rasterSun = false) {
-  const adapter = await navigator.gpu?.requestAdapter();
-  if (!adapter) throw new Error('WebGPU is unavailable.');
-  const device = await adapter.requestDevice();
-  device.addEventListener('uncapturederror', event => console.error(event.error.message));
+export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers) {
+  const device = await webgpuDevice();
+  if (!device) return canvasMap(canvas, width, depth);
   const context = canvas.getContext('webgpu');
+  if (!context) return canvasMap(canvas, width, depth);
+  device.addEventListener('uncapturederror', event => console.error(event.error.message));
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format });
   const parcelCount = width * depth;
@@ -45,30 +110,15 @@ export async function makeRenderer(canvas, width, depth, rasterSun = false) {
   const bind = device.createBindGroup({
     layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer } }],
   });
-  const desktop = await desktopRenderer(device, format, viewBuffer, width, depth, rasterSun, canvas);
+  const desktop = await desktopRenderer(device, format, viewBuffer, width, depth, rasterSun, canvas, atlasLayers);
 
   let frame = 0;
   let priorCamera;
 
-  function render(parcels, harbour, hover, landing, isRelief, camera) {
+  function render(parcels, harbour, hover, landing, isRelief, camera, { preview, layerColors, inspectedLot = -1 } = {}) {
+    if (isRelief) desktop.preview(preview, inspectedLot);
     if (!isRelief) {
-      for (let i = 0; i < width * depth; i++) {
-        const height = parcels[i * 3], road = parcels[i * 3 + 1], zone = parcels[i * 3 + 2];
-        const shade = Math.min(height / 70, 0.32);
-        let red = 0.29 + shade, green = 0.41 + shade, blue = 0.29 + shade * 0.5;
-        if (i === harbour) { red = 0.94; green = 0.65; blue = 0.30; }
-        else if (road) { red = 0.77; green = 0.70; blue = 0.53; }
-        else if (zone === 1) { red = 0.43; green = 0.71; blue = 0.43; }
-        else if (zone === 2) { red = 0.82; green = 0.57; blue = 0.35; }
-        else if (!height) { red = 0.10; green = 0.24; blue = 0.30; }
-        else if (harbour < 0 && landing(parcels, i)) { red = 0.35; green = 0.75; blue = 0.71; }
-        const highlight = i === hover ? 0.22 : 0;
-        const offset = i * 4;
-        colors[offset] = red + highlight;
-        colors[offset + 1] = green + highlight;
-        colors[offset + 2] = blue + highlight;
-        colors[offset + 3] = 1;
-      }
+      paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, inspectedLot });
       device.queue.writeBuffer(buffer, 0, colors);
     }
     view.set([width, depth, 0, frame++]);

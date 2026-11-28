@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { instantiateUr } from './core.mjs';
+import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs';
+
+const path = process.argv[2] ?? 'browser/.build/ur/core.wasm';
+const core = await instantiateUr(readFileSync(path));
+const report = lot => readInspector(core, lot, 9);
+const info = () => [...new Int32Array(core.memory.buffer, core.ur_info(), 3)];
+const build = (tool, start, end = start) => {
+  assert.equal(core.ur_plan(tool, start, end, 0, 4, 6, 0, 0, 1), 1);
+  assert.equal(new Int32Array(core.memory.buffer, core.ur_plan_result(), 3)[2], 1);
+};
+
+assert.equal(core.ur_step(-1, 0), 1);
+assert.deepEqual(report(462), {});
+assert.equal(core.ur_step(1, 462), 1);
+assert.deepEqual(report(-1), {});
+assert.deepEqual(report(2640), {});
+assert.equal(report(462).Title, 'Founding harbour');
+assert.equal(report(462).Parcel, '42, 7');
+assert.equal(report(0).Title, 'Water');
+assert.equal(report(0).Conditions, 'Open water');
+const before = info();
+const history = core.ur_undo_count();
+assert.equal(report(463).Title, 'Parcel');
+assert.match(report(463).Elevation, / m$/);
+assert.deepEqual(info(), before);
+assert.equal(core.ur_undo_count(), history);
+build(1, 463, 468);
+const road = report(463);
+assert.equal(road.Title, 'Local street');
+assert.match(road.Traffic, /lane load$/);
+assert.match(road.Maintenance, /^\$\d+ \/ month$/);
+build(2, 523);
+assert.equal(report(523).Title, 'Housing zone');
+assert.ok(report(523).Development);
+assert.equal(core.ur_step(0, 0), 1);
+assert.equal(info()[1], 1);
+assert.ok(report(523).Title);
+assert.equal(core.ur_undo(), 1);
+assert.equal(info()[1], 0);
+assert.ok(!report(523).Development);
+build(53, 528);
+assert.match(report(528).Status, /connected parcels$/);
+build(127, 1143, 1147);
+assert.match(report(1145).Status, /Canal with sidewalks/);
+
+const starter = await instantiateUr(readFileSync(path));
+assert.equal(starter.ur_step(-2, 0), 1);
+assert.match(readInspector(starter, 1210, 9)['Homes occupied'], /^\d+ \/ \d+$/);
+assert.match(readInspector(starter, 1208, 9)['Jobs filled'], /^\d+ \/ \d+$/);
+assert.match(readInspector(starter, 1208, 9)['Business hours'], /^Open/);
+assert.match(readInspector(starter, 1208, 2)['Business hours'], /^Closed/);
+assert.match(readInspector(starter, 1268, 9)['Power output'], /^\d+$/);
+assert.deepEqual(readInspector(starter, 1268, 24), {});
+
+const solarCity = await instantiateUr(readFileSync(path));
+const solarLot = 523;
+assert.equal(solarCity.ur_step(-1, 0), 1);
+assert.equal(solarCity.ur_step(1, 462), 1);
+for (const [tool, start, end] of [[1, 463, 468], [26, 462, 468], [21, solarLot, solarLot]]) {
+  assert.equal(solarCity.ur_plan(tool, start, end, 0, 4, 6, 0, 0, 1), 1);
+  assert.equal(new Int32Array(solarCity.memory.buffer, solarCity.ur_plan_result(), 3)[2], 1);
+}
+assert.equal(solarCity.ur_step(0, 0), 1);
+const solarDay = readInspector(solarCity, solarLot, 12);
+const solarNight = readInspector(solarCity, solarLot, 2);
+assert.equal(solarDay.Title, 'Solar array');
+assert.ok(Number(solarDay['Power output']) > 0, 'the array generates power at noon');
+assert.equal(solarNight['Power output'], '0');
+assert.match(solarNight.Status, /Sun is down/);
+console.log('Parcel inspection passed across founding, building, settlement and undo.');
+
+const facilityCity = await instantiateUr(readFileSync(path));
+const outfall = 521, depot = 523;
+assert.equal(facilityCity.ur_step(-1, 0), 1);
+assert.equal(facilityCity.ur_facility_action(depot, 2), 0);
+assert.equal(facilityCity.ur_step(1, 462), 1);
+
+for (const [tool, start, end] of [[1, 463, 468], [17, outfall, outfall], [76, depot, depot]]) {
+  assert.equal(facilityCity.ur_plan(tool, start, end, 0, 4, 6, 0, 0, 1), 1);
+  assert.equal(new Int32Array(facilityCity.memory.buffer, facilityCity.ur_plan_result(), 3)[2], 1);
+}
+assert.equal(facilityCity.ur_step(0, 0), 1);
+const reportFacility = lot => readInspector(facilityCity, lot, 9);
+const facilityInfo = () => [...new Int32Array(facilityCity.memory.buffer, facilityCity.ur_info(), 3)];
+const beforeActions = facilityInfo();
+const historyBeforeActions = facilityCity.ur_undo_count();
+const action = (lot, command) => facilityCity.ur_facility_action(lot, command);
+assert.equal(reportFacility(outfall).Operation, 'Discharge enabled');
+assert.equal(readFacilityControls(facilityCity).operation, 'Disable discharge');
+assert.equal(reportFacility(depot)['Staffing target'], '2 / 2');
+assert.deepEqual(readFacilityControls(facilityCity), { operation: '', target: 2, capacity: 2 });
+assert.deepEqual(reportFacility(-1), {});
+assert.deepEqual(readFacilityControls(facilityCity), { operation: '', target: 0, capacity: 0 });
+assert.equal(action(-1, 1), 0);
+assert.equal(action(outfall, 0), 0);
+assert.equal(action(depot, 1), 0);
+assert.equal(action(depot, 3), 0);
+assert.equal(action(468, 2), 0);
+assert.equal(facilityCity.ur_undo_count(), historyBeforeActions);
+assert.equal(action(outfall, facilityAction.toggle), 1);
+assert.equal(reportFacility(outfall).Operation, 'Discharge disabled');
+assert.equal(readFacilityControls(facilityCity).operation, 'Enable discharge');
+assert.equal(action(outfall, facilityAction.toggle), 1);
+assert.equal(reportFacility(outfall).Operation, 'Discharge enabled');
+assert.equal(facilityCity.ur_undo(), 1);
+assert.equal(reportFacility(outfall).Operation, 'Discharge disabled');
+assert.equal(action(depot, facilityAction.decrease), 1);
+assert.equal(reportFacility(depot)['Staffing target'], '1 / 2');
+assert.equal(action(depot, facilityAction.decrease), 1);
+assert.equal(reportFacility(depot)['Staffing target'], '0 / 2');
+assert.equal(action(depot, 2), 0);
+assert.equal(facilityCity.ur_undo(), 1);
+assert.equal(reportFacility(depot)['Staffing target'], '1 / 2');
+assert.equal(action(depot, facilityAction.increase), 1);
+assert.equal(reportFacility(depot)['Staffing target'], '2 / 2');
+assert.equal(facilityCity.ur_undo(), 1);
+assert.deepEqual(facilityInfo(), beforeActions);
+const bytes = facilityCity.ur_save_city(344, 60, 60, 0.55);
+assert.ok(bytes > 0);
+const copy = new Uint8Array(facilityCity.memory.buffer, facilityCity.ur_save_bytes(), bytes).slice();
+const offline = JSON.parse(new TextDecoder().decode(copy));
+const nativeResults = process.argv[3];
+if (nativeResults) {
+  const native = readFileSync(nativeResults, 'utf8').match(/^command-parity ([\d -]+)$/m);
+  assert.ok(native, 'native command test emitted no parity snapshot');
+  const city = offline.game.city;
+  const rows = reportFacility(depot);
+  const target = Number(rows['Staffing target'].split(' / ')[0]);
+  const slots = Number(rows['Jobs filled'].split(' / ')[1]);
+  assert.deepEqual([...facilityInfo(), city.roads[463], city.plants[outfall], city.paused_facilities[outfall], target, slots],
+    native[1].split(' ').map(Number));
+  console.log('Native and WASM command results match.');
+}
+const reopened = await instantiateUr(readFileSync(path));
+assert.equal(reopened.ur_step(-1, 0), 1);
+new Uint8Array(reopened.memory.buffer, reopened.ur_load_buffer(bytes), bytes).set(copy);
+assert.equal(reopened.ur_load_city(), 1);
+assert.equal(readInspector(reopened, outfall, 9).Operation, 'Discharge disabled');
+assert.equal(readInspector(reopened, depot, 9)['Staffing target'], '1 / 2');
+offline.game.city.flood_damage[outfall] = 2;
+offline.game.city.flood_damage[depot] = 2;
+const offlineBytes = new TextEncoder().encode(JSON.stringify(offline));
+new Uint8Array(reopened.memory.buffer, reopened.ur_load_buffer(offlineBytes.length), offlineBytes.length).set(offlineBytes);
+assert.equal(reopened.ur_load_city(), 1);
+assert.match(readInspector(reopened, outfall, 9).Status, /Flood damage/);
+assert.equal(readFacilityControls(reopened).operation, '');
+assert.equal(reopened.ur_facility_action(outfall, facilityAction.toggle), 0);
+assert.equal(readInspector(reopened, depot, 9)['Staffing target'], '1 / 2');
+console.log('Facility operations and staffing passed across edits, undo, and save/load.');
