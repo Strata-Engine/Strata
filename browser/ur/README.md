@@ -56,9 +56,10 @@ runs the phases defined by the shared `Ur.Session` lifecycle. The bridge keeps
 one pending day and reclaims temporary allocations between phases, between
 energy samples, and between batches of monthly investment checks. The browser
 yields between groups of phases and updates the map once the month is settled.
-Settlement surveys the coast and runs the shared daily fish simulation. Use
-the fish layer or inspect open water to see the stocks. Desktop Ur also runs
-local wave conditions and storm-driven sand movement.
+Settlement surveys the coast for reefs and bars that limit ferry draft, and
+runs the shared daily fish simulation. Use the fish layer or inspect open
+water to see the stocks. Desktop Ur also runs local wave conditions and
+storm-driven sand movement.
 
 After building with the launcher, run the long-session check from the Ur root.
 
