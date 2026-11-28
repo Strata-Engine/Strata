@@ -88,7 +88,11 @@ void ur_save_coast(void *survey, int64_t samples) {
 }
 int64_t ur_has_coast_work(void) { return coast_work != NULL; }
 void *ur_load_coast_work(void) { return coast_work; }
-void ur_save_coast_work(void *work) { coast_work = work; }
+void ur_save_coast_work(void *work) {
+    coast = NULL;
+    wave_samples = 0;
+    coast_work = work;
+}
 
 int64_t ur_day_pending(void) { return day_work != NULL; }
 void *ur_day_work(void) { return day_work; }

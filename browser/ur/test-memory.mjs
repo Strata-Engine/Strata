@@ -53,9 +53,9 @@ const waves = core.ur_wave_samples();
 // At most 22 different wavelengths in each of 16 sectors. Sector exposure is
 // shared. Each additional solution retains one f32 per parcel and two records.
 const waveBytes = 2640 * Float32Array.BYTES_PER_ELEMENT + 256;
-assert.ok(waves >= settledWaves && settledWaves >= warmWaves && warmWaves > 0 && waves <= 16 * 22, 'Wave sample cache exceeded its forecast domain');
+assert.ok([warmWaves, settledWaves, waves].every(size => size > 0 && size <= 16 * 22), 'Wave sample cache exceeded its forecast domain');
 console.log({ startingBytes, warmBytes, finalBytes, settledLiveBytes, liveBytes, warmWaves, settledWaves, waves });
-assert.ok(finalBytes <= warmBytes + (waves - warmWaves) * waveBytes + 1024 * 1024, 'Linear memory grew more than 1 MiB beyond new wave samples after month 120');
+assert.ok(finalBytes <= warmBytes + Math.max(0, waves - warmWaves) * waveBytes + 1024 * 1024, 'Linear memory grew more than 1 MiB beyond new wave samples after month 120');
 // Linear memory retains transient high-water pages. Bound the memory that
 // remains live after collection, accounting for newly cached wavelengths.
 assert.ok(liveBytes <= settledLiveBytes + (waves - settledWaves) * waveBytes + 65536, 'Live memory grew more than 64 KiB beyond new wave samples after month 240');
