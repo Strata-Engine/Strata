@@ -150,6 +150,31 @@ for (const [level, expected] of [[0, 0], [4, 2]]) {
   assert.equal(ferryStatus(), expected, 'local waves must affect whether the ferry sails');
 }
 
+const sandy = await openCity();
+const calmDay = { calendar_day: 29 };
+assert.equal(load(sandy, withCoast(calmDay)), 1);
+assert.equal(sandy.ur_step(0, 0), 1);
+const calmCoast = save(sandy).game.city;
+assert.equal(load(sandy, withCoast({ ...calmDay, sand_storm: [4, 450, 3, 0] })), 1);
+assert.equal(sandy.ur_step(0, 0), 1, 'a month can close on the first calm day after a sustained storm');
+assert.ok(sandy.memory.buffer.byteLength < 192 * MiB, 'storm settlement exceeded its memory budget');
+const stormSave = save(sandy);
+const stormCoast = stormSave.game.city;
+assert.deepEqual(stormCoast.sand_storm.slice(0, 2), [0, 0], 'the completed storm resets its run and peak');
+assert.ok(stormCoast.sand_changes.length > 0, 'the storm must move sediment');
+assert.ok(sandy.ur_sand_day() > 0, 'settlement must publish the storm date');
+assert.notDeepEqual(stormCoast.sea_shoals, calmCoast.sea_shoals, 'the storm changes the navigable shoals');
+const reloadedStorm = await openCity();
+assert.equal(load(reloadedStorm, encode(stormSave)), 1);
+assert.equal(reloadedStorm.ur_sand_day(), sandy.ur_sand_day(), 'the storm date must survive reload');
+assert.equal(sandy.ur_step(0, 0), 1);
+assert.equal(reloadedStorm.ur_step(0, 0), 1);
+const continuous = save(sandy).game.city;
+const restored = save(reloadedStorm).game.city;
+for (const field of ['sand_changes', 'sea_shoals', 'sea_heights', 'fish', 'fish_capacity']) {
+  assert.deepEqual(continuous[field], restored[field], `settlement after reload must agree on ${field}`);
+}
+
 const importedCoasts = [
   ['a seeded coast', { world_seed: 7 }],
   ['sand deposits', { sand_changes: Array.from({ length: 100 }, (_, i) => (104 * 688 + 104 + i) * 512 + 64 + (i % 2 ? 2 : -2)) }],

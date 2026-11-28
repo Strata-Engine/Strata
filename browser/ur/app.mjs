@@ -481,6 +481,7 @@ try {
   async function advanceMonth() {
     if (monthButton.disabled) return;
     try {
+      const sandDay = core.ur_sand_day();
       if (!commands.beginMonth()) throw new Error('The game could not start monthly settlement.');
       settling = true;
       canvas.inert = inspector.inert = toolbarPanel.inert = true;
@@ -504,7 +505,8 @@ try {
       clock = core.ur_initial_clock() / 1000;
       refreshToolbar();
       refreshInspection();
-      status.textContent = `Month ${snapshot().stats[1]} settled.`;
+      const settled = `Month ${snapshot().stats[1]} settled.`;
+      status.textContent = core.ur_sand_day() > sandDay ? `${settled} A coastal storm passed.` : settled;
       rebuildScene();
       draw(hovered);
     } catch (error) {

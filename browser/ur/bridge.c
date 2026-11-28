@@ -50,6 +50,7 @@ static int tool, selected, end_parcel, crossing_built;
 static int32_t info[3];
 static int settling;
 static int32_t pending_month;
+static int32_t sand_day;
 static int initial_clock;
 static int32_t parcels[2640 * 3], buildings[2640];
 static uint8_t landings[2640];
@@ -113,7 +114,7 @@ void ur_publish_landings(const void *array) {
 }
 
 void ur_publish(void *next, const void *heights, const void *roads, const void *zones, const void *levels,
-                int64_t harbour, int64_t month, int64_t cash, int64_t clock) {
+                int64_t harbour, int64_t month, int64_t cash, int64_t clock, int64_t shaped_day) {
     if (tool >= 1 && tool <= 3 && city && info[0] < 0 && harbour >= 0) remember_city();
     /* Edits, undo and loaded cities can change the coast. */
     if (tool != REFRESH_SETTLED_CITY) {
@@ -122,6 +123,7 @@ void ur_publish(void *next, const void *heights, const void *roads, const void *
     }
     city = next;
     initial_clock = (int)clock;
+    sand_day = (int32_t)shaped_day;
     info[0] = (int32_t)harbour;
     info[1] = (int32_t)month;
     info[2] = (int32_t)cash;
@@ -139,6 +141,7 @@ void ur_publish(void *next, const void *heights, const void *roads, const void *
 }
 
 #define EXPORT(name) __attribute__((export_name(#name)))
+EXPORT(ur_sand_day) int32_t ur_sand_day(void) { return sand_day; }
 static void run_command(int command) {
     tool = command;
     march_entry();
