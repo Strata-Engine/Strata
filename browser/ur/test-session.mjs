@@ -108,12 +108,32 @@ const coastSave = save(reef);
 assert.equal(build(reef, 119, 0)[2], 1, 'build a reef on open water');
 assert.equal(reef.ur_step(0, 0), 1, 'survey a coast with a built reef');
 assert.ok(reef.memory.buffer.byteLength < 128 * MiB, 'surveying a built reef must stay below 128 MiB');
-assert.ok(save(reef).game.city.fish_capacity[0] > json.game.city.fish_capacity[0], 'a built reef improves fish habitat');
+const surveyed = save(reef).game.city;
+assert.ok(surveyed.fish_capacity[0] > json.game.city.fish_capacity[0], 'a built reef improves fish habitat');
+// Saved shoal depths are biased by two to represent dry sand.
+assert.equal(surveyed.sea_shoals[0] - 2, 4, 'a reef one metre below water limits ferry draft');
 assert.equal(reef.ur_undo(), 1);
 assert.equal(reef.ur_step(0, 0), 1, 'survey the coast after undoing the reef');
-assert.equal(save(reef).game.city.fish_capacity[0], json.game.city.fish_capacity[0], 'undo must refresh habitat');
+const restoredCoast = save(reef).game.city;
+assert.equal(restoredCoast.fish_capacity[0], json.game.city.fish_capacity[0], 'undo must refresh habitat');
+assert.equal(restoredCoast.sea_shoals[0], json.game.city.sea_shoals[0], 'undo must refresh ferry depths');
 
 const coast = coastSave.game.city;
+const route = await openCity();
+const [terminal, crossing, peer] = [77, 80, 83];
+const ferries = coast.ferries.slice();
+ferries[terminal] = peer + 1;
+ferries[peer] = terminal + 1;
+assert.equal(load(route, encode({ ...coastSave, game: { ...coastSave.game, city: { ...coast, ferries } } })), 1);
+// The settled ferry status is packed above the two bits for terminal improvements.
+const ferryStatus = () => (save(route).game.city.ferry_works[terminal] >> 2) & 3;
+assert.equal(build(route, 119, crossing)[2], 1, 'build a reef across the ferry route');
+assert.equal(route.ur_step(0, 0), 1);
+assert.equal(ferryStatus(), 3, 'a reef shallower than the ferry draft closes the route');
+assert.equal(build(route, 118, crossing)[2], 1, 'dredge the ferry route clear');
+assert.equal(route.ur_step(0, 0), 1);
+assert.equal(ferryStatus(), 0, 'the ferry route reopens after dredging');
+
 const importedCoasts = [
   ['a seeded coast', { world_seed: 7 }],
   ['sand deposits', { sand_changes: Array.from({ length: 100 }, (_, i) => (104 * 688 + 104 + i) * 512 + 64 + (i % 2 ? 2 : -2)) }],

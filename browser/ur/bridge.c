@@ -26,7 +26,7 @@ int64_t march_poly_compare(void *left, void *right) {
 }
 
 /* Roots retained between commands. */
-static void *city, *motion, *day_work, *fish_habitat, *fish_survey;
+static void *city, *motion, *day_work, *coast, *coast_work;
 enum { DAY_ADVANCE = 0, REFRESH_SETTLED_CITY = 8 };
 enum { UNDO_LIMIT = 16 };
 static void *undo_cities[UNDO_LIMIT];
@@ -54,7 +54,7 @@ static int32_t parcels[2640 * 3], buildings[2640];
 static uint8_t landings[2640];
 static uint32_t snapshot_revision;
 static void collect_city(void) {
-    void *roots[5 + UNDO_LIMIT] = { city, motion, day_work, fish_habitat, fish_survey };
+    void *roots[5 + UNDO_LIMIT] = { city, motion, day_work, coast, coast_work };
     for (unsigned i = 0; i < undo_count; i++) roots[5 + i] = undo_cities[i];
     march_wasm_heap_collect(roots, 5 + undo_count);
 }
@@ -76,15 +76,15 @@ int64_t ur_parcel(void) { return selected; }
 int64_t ur_end_parcel(void) { return end_parcel; }
 void ur_crossing_built(int64_t built) { crossing_built = built != 0; }
 void *ur_load(void) { return city; }
-int64_t ur_has_fish_habitat(void) { return fish_habitat != NULL; }
-void *ur_load_fish_habitat(void) { return fish_habitat; }
-void ur_save_fish_habitat(void *habitat) {
-    fish_habitat = habitat;
-    fish_survey = NULL;
+int64_t ur_has_coast(void) { return coast != NULL; }
+void *ur_load_coast(void) { return coast; }
+void ur_save_coast(void *survey) {
+    coast = survey;
+    coast_work = NULL;
 }
-int64_t ur_has_fish_survey(void) { return fish_survey != NULL; }
-void *ur_load_fish_survey(void) { return fish_survey; }
-void ur_save_fish_survey(void *work) { fish_survey = work; }
+int64_t ur_has_coast_work(void) { return coast_work != NULL; }
+void *ur_load_coast_work(void) { return coast_work; }
+void ur_save_coast_work(void *work) { coast_work = work; }
 
 int64_t ur_day_pending(void) { return day_work != NULL; }
 void *ur_day_work(void) { return day_work; }
@@ -108,7 +108,7 @@ void ur_publish(void *next, const void *heights, const void *roads, const void *
                 int64_t harbour, int64_t month, int64_t cash, int64_t clock) {
     if (tool >= 1 && tool <= 3 && city && info[0] < 0 && harbour >= 0) remember_city();
     /* Edits, undo and loaded cities can change the coast. */
-    if (tool != REFRESH_SETTLED_CITY) fish_habitat = NULL;
+    if (tool != REFRESH_SETTLED_CITY) coast = NULL;
     city = next;
     initial_clock = (int)clock;
     info[0] = (int32_t)harbour;
