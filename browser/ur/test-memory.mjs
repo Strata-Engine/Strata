@@ -27,7 +27,9 @@ for (const [action, parcel] of [[-1, 0], [1, 462], [1, 463], [2, 464], [3, 523]]
   step(action, parcel, true);
 const startingBytes = core.memory.buffer.byteLength;
 let warmBytes;
+let warmWaves;
 let settledLiveBytes;
+let settledWaves;
 for (let month = 1; month <= 300; month++) {
   step(0, 0, month <= 90);
   const report = new Int32Array(core.memory.buffer, core.ur_info(), 3);
@@ -36,13 +38,24 @@ for (let month = 1; month <= 300; month++) {
     assert.deepEqual([...report], [462, 1, 17881], 'first settlement differs from Ur.Clock.month');
     assert.ok(core.memory.buffer.byteLength < 128 * 1024 * 1024, 'first settlement used more than 128 MiB');
   }
-  if (month === 120) warmBytes = core.memory.buffer.byteLength;
-  if (month === 240) settledLiveBytes = core.ur_live_bytes();
+  if (month === 120) {
+    warmBytes = core.memory.buffer.byteLength;
+    warmWaves = core.ur_wave_samples();
+  }
+  if (month === 240) {
+    settledLiveBytes = core.ur_live_bytes();
+    settledWaves = core.ur_wave_samples();
+  }
 }
 const finalBytes = core.memory.buffer.byteLength;
 const liveBytes = core.ur_live_bytes();
-console.log({ startingBytes, warmBytes, finalBytes, settledLiveBytes, liveBytes });
-assert.ok(finalBytes <= warmBytes + 1024 * 1024, 'Linear memory grew more than 1 MiB after month 120');
+const waves = core.ur_wave_samples();
+// At most 22 different wavelengths in each of 16 sectors. Sector exposure is
+// shared. Each additional solution retains one f32 per parcel and two records.
+const waveBytes = 2640 * Float32Array.BYTES_PER_ELEMENT + 256;
+assert.ok(waves >= settledWaves && settledWaves >= warmWaves && warmWaves > 0 && waves <= 16 * 22, 'Wave sample cache exceeded its forecast domain');
+console.log({ startingBytes, warmBytes, finalBytes, settledLiveBytes, liveBytes, warmWaves, settledWaves, waves });
+assert.ok(finalBytes <= warmBytes + (waves - warmWaves) * waveBytes + 1024 * 1024, 'Linear memory grew more than 1 MiB beyond new wave samples after month 120');
 // Linear memory retains transient high-water pages. Bound the memory that
-// remains live after collection independently of those temporary peaks.
-assert.ok(liveBytes <= settledLiveBytes + 65536, 'Live memory grew more than 64 KiB after month 240');
+// remains live after collection, accounting for newly cached wavelengths.
+assert.ok(liveBytes <= settledLiveBytes + (waves - settledWaves) * waveBytes + 65536, 'Live memory grew more than 64 KiB beyond new wave samples after month 240');

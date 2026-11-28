@@ -27,6 +27,7 @@ int64_t march_poly_compare(void *left, void *right) {
 
 /* Roots retained between commands. */
 static void *city, *motion, *day_work, *coast, *coast_work;
+static uint32_t wave_samples;
 enum { DAY_ADVANCE = 0, REFRESH_SETTLED_CITY = 8 };
 enum { UNDO_LIMIT = 16 };
 static void *undo_cities[UNDO_LIMIT];
@@ -61,6 +62,8 @@ static void collect_city(void) {
 
 __attribute__((export_name("ur_live_bytes")))
 uint32_t ur_live_bytes(void) { return march_wasm_heap_live_bytes(); }
+__attribute__((export_name("ur_wave_samples")))
+uint32_t ur_wave_samples(void) { return wave_samples; }
 
 static void remember_city(void) {
     if (undo_count < UNDO_LIMIT) undo_count++;
@@ -78,9 +81,10 @@ void ur_crossing_built(int64_t built) { crossing_built = built != 0; }
 void *ur_load(void) { return city; }
 int64_t ur_has_coast(void) { return coast != NULL; }
 void *ur_load_coast(void) { return coast; }
-void ur_save_coast(void *survey) {
+void ur_save_coast(void *survey, int64_t samples) {
     coast = survey;
     coast_work = NULL;
+    wave_samples = (uint32_t)samples;
 }
 int64_t ur_has_coast_work(void) { return coast_work != NULL; }
 void *ur_load_coast_work(void) { return coast_work; }
@@ -108,7 +112,10 @@ void ur_publish(void *next, const void *heights, const void *roads, const void *
                 int64_t harbour, int64_t month, int64_t cash, int64_t clock) {
     if (tool >= 1 && tool <= 3 && city && info[0] < 0 && harbour >= 0) remember_city();
     /* Edits, undo and loaded cities can change the coast. */
-    if (tool != REFRESH_SETTLED_CITY) coast = NULL;
+    if (tool != REFRESH_SETTLED_CITY) {
+        coast = NULL;
+        wave_samples = 0;
+    }
     city = next;
     initial_clock = (int)clock;
     info[0] = (int32_t)harbour;

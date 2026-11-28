@@ -2,7 +2,7 @@ import { makeRenderer } from './render.mjs?v=8';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs';
 import { readSavedCity, writeSavedCity } from './city-save.mjs';
-import { bindCommands, bindSaves, bindSnapshot, instantiateUr, monthProgress, readOverview } from './core.mjs?v=5';
+import { bindCommands, bindSaves, bindSnapshot, instantiateUr, monthProgress, readOverview } from './core.mjs?v=6';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
 
 const canvas = document.querySelector('#world');

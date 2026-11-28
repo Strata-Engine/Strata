@@ -57,8 +57,10 @@ one pending day and reclaims temporary allocations between phases, between
 energy samples, and between batches of monthly investment checks. The browser
 yields between groups of phases and updates the map once the month is settled.
 Settlement surveys the coast for reefs and bars that limit ferry draft, and
-runs the shared daily fish simulation. Use the fish layer or inspect open
-water to see the stocks. Desktop Ur also runs local wave conditions and
+runs the shared daily fish simulation. Local waves use the day's forecast,
+coastal exposure, and refracted swell. They affect ferries, fishing, and
+coastal surge. Inspect open water to see its wave height and fish stocks, or
+use the fish layer to see stocks across the coast. Desktop Ur also runs
 storm-driven sand movement.
 
 After building with the launcher, run the long-session check from the Ur root.

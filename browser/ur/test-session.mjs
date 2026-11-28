@@ -67,6 +67,10 @@ assert.deepEqual(json.map, [60, 44]);
 assert.deepEqual(camera, [json.game.cx, json.game.cz, json.game.zoom, json.game.yaw]);
 assert.ok(json.game.city.fish_capacity?.some(capacity => capacity > 0), 'founding-map settlement must establish fisheries');
 assert.ok(json.game.city.fish?.some(stock => stock > 0), 'fisheries must have live stocks');
+const { heights, sea_heights: waves } = json.game.city;
+assert.ok(waves.some(cm => cm > 0), 'settlement must measure local waves');
+assert.ok(waves.every((cm, lot) => heights[lot] === 0 || cm === 0), 'land must have no waves');
+assert.ok(new Set(waves.filter(cm => cm > 0)).size > 1, 'sheltered and exposed water must have different waves');
 
 assert.equal(load(city, encoder.encode('{')), 0);
 assert.deepEqual(snapshot(city), saved, 'invalid save replaced the open city');
@@ -86,6 +90,7 @@ const exported = () => JSON.parse(decoder.decode(transferable.save({ cx: camera[
 assert.equal(exported().game.paused, false);
 assert.equal(exported().game.speed, 3);
 assert.deepEqual(exported().game.city.fish, json.game.city.fish, 'loading must restore fish stocks');
+assert.deepEqual(exported().game.city.sea_heights, waves, 'loading must restore local waves');
 const eruption = { ...desktop, game: { ...desktop.game, city: { ...desktop.game.city, volcanic: true, volcano_ms: 5000 } } };
 assert.throws(() => transferable.load(encode(eruption)), /eruption.*desktop/i);
 const evacuation = [{ id: 0, home: 523, shelter: 524, activity: 8, location: 524, target: 524,
@@ -119,12 +124,13 @@ assert.equal(restoredCoast.fish_capacity[0], json.game.city.fish_capacity[0], 'u
 assert.equal(restoredCoast.sea_shoals[0], json.game.city.sea_shoals[0], 'undo must refresh ferry depths');
 
 const coast = coastSave.game.city;
+const withCoast = changes => encode({ ...coastSave, game: { ...coastSave.game, city: { ...coast, ...changes } } });
 const route = await openCity();
 const [terminal, crossing, peer] = [77, 80, 83];
 const ferries = coast.ferries.slice();
 ferries[terminal] = peer + 1;
 ferries[peer] = terminal + 1;
-assert.equal(load(route, encode({ ...coastSave, game: { ...coastSave.game, city: { ...coast, ferries } } })), 1);
+assert.equal(load(route, withCoast({ ferries })), 1);
 // The settled ferry status is packed above the two bits for terminal improvements.
 const ferryStatus = () => (save(route).game.city.ferry_works[terminal] >> 2) & 3;
 assert.equal(build(route, 119, crossing)[2], 1, 'build a reef across the ferry route');
@@ -134,6 +140,16 @@ assert.equal(build(route, 118, crossing)[2], 1, 'dredge the ferry route clear');
 assert.equal(route.ur_step(0, 0), 1);
 assert.equal(ferryStatus(), 0, 'the ferry route reopens after dredging');
 
+// The month's last day has enough swell to suspend this unprotected route at
+// the Harsh sea-storm setting. Calm counts the same measured swell at half height.
+for (const [level, expected] of [[0, 0], [4, 2]]) {
+  const worldSetup = coast.world_setup.slice();
+  worldSetup[7] = level;
+  assert.equal(load(route, withCoast({ ferries, world_setup: worldSetup, month: 2, calendar_day: 29 })), 1);
+  assert.equal(route.ur_step(0, 0), 1);
+  assert.equal(ferryStatus(), expected, 'local waves must affect whether the ferry sails');
+}
+
 const importedCoasts = [
   ['a seeded coast', { world_seed: 7 }],
   ['sand deposits', { sand_changes: Array.from({ length: 100 }, (_, i) => (104 * 688 + 104 + i) * 512 + 64 + (i % 2 ? 2 : -2)) }],
@@ -142,7 +158,7 @@ const importedCoasts = [
 ];
 for (const [name, changes] of importedCoasts) {
   const imported = await openCity();
-  assert.equal(load(imported, encode({ ...coastSave, game: { ...coastSave.game, city: { ...coast, ...changes } } })), 1, `load ${name}`);
+  assert.equal(load(imported, withCoast(changes)), 1, `load ${name}`);
   assert.equal(imported.ur_step(0, 0), 1, `survey ${name}`);
   assert.ok(imported.memory.buffer.byteLength < 160 * MiB, `surveying ${name} must stay below 160 MiB`);
 }
