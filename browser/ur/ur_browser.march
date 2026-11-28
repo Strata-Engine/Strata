@@ -3,8 +3,10 @@ mod UrBrowser do
   alias Ur.Sim as CitySim
 
   alias Ur.BrowserScene as Scene
-  type Motion = { stats : Ur.Sim.Stats, citizens : List(Ur.Citizens.Citizen), fleet : List(Ur.Fleet.Run),
-    routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), rotors : NativeF32Arr }
+  alias Ur.Citizens as Citizens
+  type Motion = { stats : Ur.Sim.Stats, citizens : Ur.Citizens.Roster, walk : Ur.Citizens.WalkMap, fleet : List(Ur.Fleet.Run),
+    routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), weather : Strata.Weather.Weather }
+  type FishSurvey = SurveyCoast(Ur.Ocean.FieldWork) | MeasureHabitat(Ur.Ocean.Field)
 
   extern "ur_browser" : Cap(IO.Foreign) do
     fn command() : Int = "ur_command"
@@ -17,18 +19,71 @@ mod UrBrowser do
     fn motion_time() : Float = "ur_motion_time"
     fn motion_dt() : Float = "ur_motion_dt"
     fn scene_tick() : Int = "ur_scene_tick"
+    fn scene_cut_side() : Int = "ur_scene_cut_side"
     fn prior_scene_tick() : Int = "ur_prior_scene_tick"
     fn prior_phase() : Float = "ur_prior_phase"
     fn phase() : Float = "ur_phase"
+    fn street_clock() : Float = "ur_street_clock"
+    fn overlay_layer() : Int = "ur_overlay_layer"
+    fn facility_action() : Int = "ur_facility_action_code"
+    fn inspection_hour() : Int = "ur_inspection_hour"
+    fn overlay_count() : Int = "ur_overlay_count"
+    fn browser_save_failed(message : String) : Unit = "ur_browser_save_error"
+    fn browser_restore_city(city : Ur.Sim.City, clock : Int) : Unit = "ur_browser_restore_city"
+    fn day_pending() : Int = "ur_day_pending"
+    fn has_fish_habitat() : Int = "ur_has_fish_habitat"
+    fn load_fish_habitat() : NativeIntArr = "ur_load_fish_habitat"
+    fn save_fish_habitat(habitat : NativeIntArr) : Unit = "ur_save_fish_habitat"
+    fn has_fish_survey() : Int = "ur_has_fish_survey"
+    fn load_fish_survey() : FishSurvey = "ur_load_fish_survey"
+    fn save_fish_survey(work : FishSurvey) : Unit = "ur_save_fish_survey"
+    fn day_work() : Ur.Session.SessionDayWork = "ur_day_work"
+    fn store_day_work(work : Ur.Session.SessionDayWork) : Unit = "ur_store_day_work"
+    fn publish_day(city : Ur.Sim.City, month : Int) : Unit = "ur_publish_day"
+    fn publish_landings(landings : NativeU8Arr) : Unit = "ur_publish_landings"
     fn publish(city : Ur.Sim.City, heights : NativeIntArr, roads : NativeIntArr, zones : NativeIntArr, buildings : NativeIntArr, harbour : Int, month : Int, cash : Int, clock : Int) : Unit = "ur_publish"
+    fn publish_overview(step : Int, residents : Int, employed : Int, jobs : Int, housing : Int, shops : Int, work : Int,
+      title : String, instruction : String, detail : String) : Unit = "ur_publish_overview"
   end
 
-  fn init_motion(c : Ur.Sim.City, previous : List(Ur.Citizens.Citizen)) : Unit do
+  pfn landing_lots(c : Ur.Sim.City, lot : Int, mask : NativeU8Arr) : NativeU8Arr do
+    if !CitySim.valid(lot) do mask else
+      let mask = if CitySim.can_land(c, lot) do NativeArray.set_u8(mask, lot, 1) else mask end
+      landing_lots(c, lot + 1, mask)
+    end
+  end
+
+  fn init_motion(c : Ur.Sim.City, previous : List(Ur.Citizens.Citizen), clock : Float) : Unit do
     let st = CitySim.stats(c)
-    let citizens = Ur.Citizens.refresh_with(c, previous, st.routes, st.people, st.job_matches)
-    save_motion({ stats: st, citizens: citizens, fleet: Nil,
+    let (title, instruction, detail) = if st.startup_step > 0 do
+      Ur.Session.starter_guide(st.startup_step, "Advance a month so homes and workplaces can finish.")
+    else ("", "", "") end
+    let detail = if st.startup_step >= 3 && st.startup_step <= 5 do
+      detail ++ " Advance a month after ordering construction."
+    else detail end
+    publish_overview(st.startup_step, st.people, st.labor.employed, st.work, CitySim.housing_demand(st),
+      CitySim.shop_demand(st), CitySim.jobs_demand(st), title, instruction, detail)
+    let citizens = Citizens.refresh_with(c, previous, st.routes, st.people, st.job_matches)
+    save_motion({ stats: st, citizens: Citizens.index(c, citizens, clock),
+      walk: Citizens.walk_map(c), fleet: Nil,
       routes: Ur.Fleet.routes_with(c, st.running_transit, st.buses),
-      food: Ur.Food.producer_traffic(c, st), rotors: NativeArray.make_f32(CitySim.count(), 0.0) })
+      food: Ur.Food.producer_traffic(c, st), weather: Scene.new_weather(c, CitySim.current_weather(c)) })
+  end
+
+  fn publish_city(c : Ur.Sim.City) : Unit do
+    let view = Ur.Session.snapshot(c)
+    publish(c, view.heights, view.roads, view.zones, view.buildings, view.harbour, view.month, view.cash, view.clock_ms)
+  end
+
+  pfn start(tool : Int) : Unit do
+    Scene.palette()
+    Scene.textures(0)
+    let c = if tool == -4 do Ur.Scenario.connected_region()
+      else if tool == -3 do Ur.BrowserFixture.city()
+      else if tool == -2 do CitySim.new() else Ur.Session.new() end end end
+    if c.harbour < 0 do publish_landings(landing_lots(c, 0, NativeArray.make_u8(CitySim.count(), 0))) else () end
+    init_motion(c, Nil, Ur.Session.clock_seconds(c))
+    publish_city(c)
   end
 
   fn frame(c : Ur.Sim.City, m : Motion) : Unit do
@@ -37,28 +92,85 @@ mod UrBrowser do
     let time = motion_time()
     let dt = motion_dt()
     let st = m.stats
-    Scene.daylight(clock, CitySim.weather(c.month, c.calendar_day))
+    Scene.daylight(clock, m.weather)
     if c.harbour < 0 do () else
       let fleet = Ur.Fleet.step_at(c, st.traffic, m.fleet, m.routes, clock, dt, dt == 0.0, st.junctions, CitySim.signal_tick(time))
       let bus = { routes: m.routes, active: fleet }
       let citizens = if dt == 0.0 do m.citizens else
-        Ur.Citizens.step_with_bus(CitySim.operating_city(c, st.buses), st.running_transit, Some(bus),
-          m.citizens, clock, dt, st.junctions, time)
+        Citizens.step_sequential(CitySim.operating_city(c, st.buses), m.walk, st.running_transit, Some(bus),
+          Citizens.begin_walk_frame(m.citizens), street_clock(), dt, st.junctions, time)
       end
-      let rotors = Scene.vehicles(c, c, st.running_transit, m.rotors, time, clock, dt, true, 0)
-      Scene.food_vehicles(c, m.food, Nil, time, 0)
-      Scene.fleet(c, fleet, Nil)
-      let citizens = Scene.yield_to_vehicles(c, m.citizens, citizens, 0)
-      Scene.citizen_vehicles(c, citizens, Nil, hour >= 18 || hour < 6, 0)
-      save_motion({ m with citizens: citizens, fleet: fleet, rotors: rotors })
+      let cutaway = scene_cut_side() > 0
+      Scene.food_vehicles(c, m.food, Nil, time, 0, cutaway)
+      Scene.fleet(c, fleet, Nil, cutaway)
+      Scene.citizen_vehicles(c, m.walk, Citizens.visible_actors(citizens), Nil, hour >= 18 || hour < 6, false, cutaway)
+      Scene.scheduled_walkers(c, m.walk, citizens)
+      save_motion({ m with citizens: citizens, fleet: fleet })
     end
   end
 
-  fn main(_cap : Cap(IO.Foreign)) : Unit do
+  pfn survey_fish(city : Ur.Sim.City) : Unit do
+    if has_fish_survey() == 0 do save_fish_survey(SurveyCoast(Ur.Ocean.begin_field(city))) else
+      match load_fish_survey() do
+        SurveyCoast(work) ->
+          match Ur.Ocean.step_field(work) do
+            ContinueField(next) -> save_fish_survey(SurveyCoast(next))
+            CompletedField(field) -> save_fish_survey(MeasureHabitat(field))
+          end
+        MeasureHabitat(field) -> save_fish_habitat(Ur.Fish.habitat(city, field))
+      end
+    end
+  end
+
+  pfn advance_day_step() : Unit do
+    if day_pending() == 0 do
+      let city = load()
+      if has_fish_habitat() == 0 do survey_fish(city)
+      else store_day_work(Ur.Session.begin_day(city)) end
+    else
+      let habitat = load_fish_habitat()
+      match Ur.Session.step_day(day_work(), 64, false, fn next -> Ur.Fish.day(next, habitat)) do
+        ContinueDay(work) -> store_day_work(work)
+        CompletedDay(day) -> publish_day(day.city, day.city.month)
+      end
+    end
+  end
+
+  fn main() : Unit needs IO.Foreign do
     let tool = command()
-    if tool == 4 do
+    if tool == 0 do advance_day_step()
+    else if tool == 8 || tool == 12 do
+      let c = load()
+      let previous = load_motion()
+      init_motion(c, Citizens.rebuild_input(previous.citizens), if tool == 8 do Ur.Session.clock_seconds(c) else street_clock() end)
+      publish_city(c)
+    else if tool == 9 do Ur.BrowserBuild.catalog(load(), 1)
+    else if tool == 10 do Ur.BrowserBuild.plan(load())
+    else if tool == 11 do
       let m = load_motion()
-      Scene.batch(load(), m.stats.utilities.electric, m.stats.junctions, CitySim.street_hour(phase()), scene_tick(), parcel(), 4)
+      Ur.BrowserBuild.overlay(load(), m.stats, overlay_layer(), parcel(), overlay_count())
+    else if tool == 16 do
+      let motion = load_motion()
+      Ur.BrowserInspector.inspect(load(), motion.stats, parcel(), inspection_hour())
+    else if tool == 17 do Ur.BrowserInspector.edit_facility(load(), parcel(), facility_action())
+    else if tool == 13 do Ur.BrowserSave.pack(load(), street_clock())
+    else if tool == 14 do
+      match Ur.BrowserSave.unpack() do
+        Err(message) -> browser_save_failed(message)
+        Ok(game) ->
+          let c = game.city
+          Ur.BrowserSave.publish_preferences(game)
+          browser_restore_city(c, c.clock_ms)
+      end
+    else if tool == 15 do
+      let clock = street_clock()
+      let c = { (load()) with clock_ms: float_to_int(clock *. 1000.0 +. 0.5) }
+      if c.harbour < 0 do publish_landings(landing_lots(c, 0, NativeArray.make_u8(CitySim.count(), 0))) else () end
+      init_motion(c, Nil, clock)
+      publish_city(c)
+    else if tool == 4 do
+      let m = load_motion()
+      Scene.batch(load(), m.stats.utilities.electric, m.stats.junctions, CitySim.street_hour(phase()), scene_tick(), parcel(), 4, scene_cut_side())
     else if tool == 5 do frame(load(), load_motion())
     else if tool == 7 do
       let m = load_motion()
@@ -69,28 +181,23 @@ mod UrBrowser do
       let old = load()
       let c = CitySim.build_grade(old, parcel(), end_parcel(), 50)
       if c.cash < old.cash && CitySim.grade_kind(c, parcel()) == 1 && CitySim.grade_link(c, parcel(), end_parcel()) do
-        init_motion(c, previous.citizens)
-        publish(c, c.heights, c.roads, c.zones, c.buildings, c.harbour, c.month, c.cash, c.clock_ms)
+        init_motion(c, Citizens.rebuild_input(previous.citizens), street_clock())
+        publish_city(c)
         crossing_built(1)
       else () end
+    else if tool < 0 do start(tool)
     else
-      let next = if tool < 0 do
-          Scene.palette()
-          Scene.textures(0)
-          if tool == -3 do Ur.BrowserFixture.city()
-          else if tool == -2 do CitySim.new() else CitySim.unclaimed() end end
-        else
-          let city = load()
-          if tool == 0 do CitySim.tick(city)
-          else if city.harbour < 0 do CitySim.land(city, parcel())
-          else CitySim.act(city, parcel(), tool) end end
+      let city = load()
+      let previous = load_motion()
+      let next = if city.harbour < 0 do
+        match Ur.Session.apply(city, Ur.Command.FoundHarbour(parcel())) do
+          Some(edit) -> edit.city
+          None -> city
         end
-      let previous = if tool < 0 do Nil else
-        let m = load_motion()
-        m.citizens
-      end
-      init_motion(next, previous)
-      publish(next, next.heights, next.roads, next.zones, next.buildings, next.harbour, next.month, next.cash, next.clock_ms)
-    end end end end
+      else CitySim.act(city, parcel(), tool) end
+      let clock = if city.harbour < 0 do Ur.Session.clock_seconds(next) else street_clock() end
+      init_motion(next, Citizens.rebuild_input(previous.citizens), clock)
+      publish_city(next)
+    end end end end end end end end end end end end end end end
   end
 end

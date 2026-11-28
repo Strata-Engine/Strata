@@ -1,0 +1,120 @@
+export async function instantiateUr(source) {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let memory;
+  const imports = {
+    math: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2 },
+    numbers: {
+      parse(pointer, length) {
+        if (length === 0) return NaN;
+        return Number(decoder.decode(new Uint8Array(memory.buffer, pointer, length)));
+      },
+      format(value, pointer) {
+        const bytes = encoder.encode(Number.isFinite(value) ? String(value) : 'null');
+        new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+        return bytes.length;
+      },
+    },
+  };
+  const { instance } = await (source instanceof Response
+    ? WebAssembly.instantiateStreaming(source, imports)
+    : WebAssembly.instantiate(source, imports));
+  memory = instance.exports.memory;
+  return instance.exports;
+}
+
+const abiVersion = 1;
+const opcode = Object.freeze({
+  start: 1, found: 2, advanceMonth: 3, plan: 4, facility: 5, undo: 6, beginMonth: 7, stepMonth: 8,
+});
+export const monthProgress = Object.freeze({ pending: 1, settled: 2 });
+const textDecoder = new TextDecoder();
+
+export function readString(core, pointer) {
+  if (!pointer) return '';
+  const bytes = new Uint8Array(core.memory.buffer, pointer);
+  const length = bytes.indexOf(0);
+  return textDecoder.decode(length < 0 ? bytes : bytes.subarray(0, length));
+}
+
+function checkAbi(core) {
+  if (core.ur_abi_version?.() !== abiVersion) {
+    throw new Error('The Ur game and browser files use different versions. Rebuild the browser preview.');
+  }
+}
+
+export function bindCommands(core) {
+  checkAbi(core);
+  function send(code, ...args) {
+    const capacity = core.ur_command_capacity();
+    if (args.length + 2 > capacity) return 0;
+    const words = new Int32Array(core.memory.buffer, core.ur_command_buffer(), capacity);
+    words.set([abiVersion, code, ...args]);
+    return core.ur_apply_command(args.length + 2);
+  }
+  return {
+    start: preset => send(opcode.start, preset),
+    found: lot => send(opcode.found, lot),
+    advanceMonth: () => send(opcode.advanceMonth),
+    beginMonth: () => send(opcode.beginMonth),
+    stepMonth: () => send(opcode.stepMonth),
+    plan: ({ tool, anchor, target, mode, spacing, rise, spot, flags, points }, commit) =>
+      send(opcode.plan, tool, anchor, target, mode, spacing, rise, spot, flags, commit,
+        points.length, ...points.flatMap(point => [point.lot, Number(point.flip)])),
+    facility: (lot, action) => send(opcode.facility, lot, action),
+    undo: () => send(opcode.undo),
+  };
+}
+
+export function bindSnapshot(core) {
+  checkAbi(core);
+  const [width, depth, infoWords, parcelWords, info, parcels, buildings, landings] =
+    new Uint32Array(core.memory.buffer, core.ur_snapshot_ptr(), 8);
+  const lots = width * depth;
+  return {
+    width,
+    depth,
+    read() {
+      const memory = core.memory.buffer;
+      return {
+        stats: new Int32Array(memory, info, infoWords),
+        parcels: new Int32Array(memory, parcels, lots * parcelWords),
+        buildings: new Int32Array(memory, buildings, lots),
+      };
+    },
+    landings: () => new Uint8Array(core.memory.buffer, landings, lots).slice(),
+  };
+}
+
+export function readOverview(core) {
+  const [step, residents, employed, jobs, housing, shops, work, title, instruction, detail] =
+    new Int32Array(core.memory.buffer, core.ur_overview(), 10);
+  return {
+    step, residents, employed, jobs, housing, shops, work,
+    title: readString(core, title), instruction: readString(core, instruction), detail: readString(core, detail),
+  };
+}
+
+export function bindSaves(core) {
+  checkAbi(core);
+  return {
+    save({ cx, cz, zoom, yaw }) {
+      const length = core.ur_save_city(cx, cz, zoom, yaw);
+      if (length <= 0) throw new Error(readString(core, core.ur_save_error()) || 'The city could not be encoded.');
+      return new Uint8Array(core.memory.buffer, core.ur_save_bytes(), length).slice();
+    },
+    load(bytes) {
+      if (!(bytes instanceof Uint8Array) || !bytes.byteLength) throw new Error('Saved city data is invalid.');
+      const buffer = core.ur_load_buffer(bytes.byteLength);
+      if (buffer) {
+        new Uint8Array(core.memory.buffer, buffer, bytes.byteLength).set(bytes);
+        if (core.ur_load_city()) {
+          const values = new Float64Array(core.memory.buffer, core.ur_saved_camera(), 4);
+          const [cx, cz, zoom, yaw] = values;
+          return { camera: values.every(Number.isFinite) && zoom > 0 ? { cx, cz, zoom, yaw } : null };
+        }
+      }
+      throw new Error(readString(core, core.ur_save_error()) || 'Saved city data could not be loaded.');
+    },
+  };
+}

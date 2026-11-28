@@ -1,0 +1,201 @@
+import { readString } from './core.mjs?v=3';
+const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const accents = ['#b1c9d3', '#8bc8f3', '#acd987', '#edc680', '#87d3d0', '#c5bdf7', '#e6cb97', '#b2d0ea'];
+const tilePrice = new Set([53, 127, 155]);
+
+export { readString };
+
+export function readCatalog(core) {
+  const count = core.ur_read_toolbar();
+  const data = new Int32Array(core.memory.buffer, core.ur_toolbar_ptr(), count * 12);
+  return Array.from({ length: count }, (_, index) => {
+    const [group, page, tool, name, icon, lock, cost, upkeep, kind, rise, minRise, maxRise] =
+      data.subarray(index * 12, (index + 1) * 12);
+    return {
+      group, page, tool, name: readString(core, name), icon: readString(core, icon), lock: readString(core, lock),
+      cost, upkeep, kind, rise, minRise, maxRise,
+    };
+  });
+}
+
+export async function loadToolArt() {
+  const response = await fetch('../.build/ur/tool-icons.json');
+  if (!response.ok) throw new Error('Could not load the planning tool icons.');
+  const { palette, icons } = await response.json();
+  const colors = palette.map(([r, g, b, a]) => `rgba(${r * 255},${g * 255},${b * 255},${a})`);
+  const cache = new Map();
+  return icon => {
+    if (cache.has(icon)) return cache.get(icon)?.cloneNode();
+    const spans = icons[icon] ?? icons[{ harbour: 'ferry', housing: 'homes' }[icon]];
+    if (!spans) {
+      cache.set(icon, null);
+      return null;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = 48;
+    canvas.height = 32;
+    canvas.className = 'tool-art';
+    canvas.setAttribute('aria-hidden', 'true');
+    const painter = canvas.getContext('2d');
+    for (let index = 0; index + 3 < spans.length; index += 4) {
+      const x = digits.indexOf(spans[index]);
+      const y = digits.indexOf(spans[index + 1]);
+      const width = digits.indexOf(spans[index + 2]);
+      painter.fillStyle = colors[digits.indexOf(spans[index + 3])];
+      painter.fillRect(x, y, width, 1);
+    }
+    const image = new Image(48, 32);
+    image.alt = '';
+    image.className = 'tool-art';
+    image.src = canvas.toDataURL();
+    cache.set(icon, image);
+    return image.cloneNode();
+  };
+}
+
+function caption(card) {
+  if (card.lock) return 'Locked';
+  if (card.kind === 7) return 'Unavailable';
+  if (card.kind === 6) return '';
+  if (card.tool === 55) return 'Click a park';
+  const cost = card.cost > 0 ? `$${card.cost}${card.kind === 2 || tilePrice.has(card.tool) ? '/tile' : ''}` : '';
+  const upkeep = card.upkeep > 0 ? `$${card.upkeep}/mo` : '';
+  return [cost, upkeep].filter(Boolean).join(' · ');
+}
+
+const keyFor = row => `${row.group}/${row.page}/${row.tool}`;
+const canUse = row => !row.lock && row.kind !== 7;
+
+export function makeToolbar(root, art, onChoose) {
+  const categories = root.querySelector('#tool-categories');
+  const drawer = root.querySelector('#tool-drawer');
+  const title = root.querySelector('#tool-drawer-title');
+  const pages = root.querySelector('#tool-pages');
+  const cards = root.querySelector('#tool-cards');
+  const note = root.querySelector('#tool-note');
+  let rows = [];
+  let group = 0;
+  let page = 0;
+  let chosen = null;
+  let founded = false;
+
+  function button(row, pressed, action, className, hasArt = false) {
+    const element = document.createElement('button');
+    element.type = 'button';
+    element.className = className;
+    element.dataset.catalogKey = keyFor(row);
+    element.setAttribute('aria-pressed', String(pressed));
+    const picture = hasArt && art(row.icon);
+    if (picture) element.append(picture);
+    const name = document.createElement('span');
+    name.className = 'tool-name';
+    name.textContent = row.name;
+    element.append(name);
+    if (row.tool >= 0) {
+      element.dataset.tool = row.tool;
+      element.dataset.kind = row.kind;
+      const summary = caption(row);
+      if (summary) {
+        const details = document.createElement('span');
+        details.className = 'tool-caption';
+        details.textContent = summary;
+        element.append(details);
+      }
+      if (!canUse(row)) {
+        const reason = row.lock || 'This view is unavailable in the browser.';
+        element.setAttribute('aria-disabled', 'true');
+        element.title = reason;
+        element.addEventListener('focus', () => { note.textContent = reason; });
+        element.addEventListener('mouseenter', () => { note.textContent = reason; });
+      }
+    }
+    element.addEventListener('click', action);
+    return element;
+  }
+
+  function draw() {
+    const previousFocus = root.contains(document.activeElement) ? document.activeElement.dataset.catalogKey : '';
+    categories.replaceChildren(...rows.filter(row => row.page === -1 && row.tool === -1).map(row =>
+      button(row, row.group === group, () => {
+        group = group === row.group ? 0 : row.group;
+        page = 0;
+        select(null);
+      }, 'category-button', true)));
+    const category = rows.find(row => row.group === group && row.page === -1 && row.tool === -1);
+    drawer.hidden = !category;
+    root.hidden = !founded;
+    if (!category) return;
+    root.style.setProperty('--tool-accent', accents[group] || accents[0]);
+    title.textContent = category.name;
+    pages.replaceChildren(...rows.filter(row => row.group === group && row.page >= 0 && row.tool === -1).map(row =>
+      button(row, row.page === page, () => {
+        page = row.page;
+        select(null);
+      }, 'page-button')));
+    pages.hidden = pages.childElementCount === 0;
+    cards.replaceChildren(...rows.filter(row => row.group === group && row.page === page && row.tool >= 0).map(row =>
+      button(row, chosen !== null && keyFor(row) === keyFor(chosen), () => {
+        if (!canUse(row)) {
+          note.textContent = row.lock || 'This view is unavailable in the browser.';
+          return;
+        }
+        select(row.kind === 6 && row.tool !== 0 && chosen && keyFor(row) === keyFor(chosen) ? null : row);
+      }, 'tool-card', true)));
+    note.textContent = '';
+    if (previousFocus) root.querySelector(`[data-catalog-key="${previousFocus}"]`)?.focus({ preventScroll: true });
+  }
+
+  function select(row) {
+    chosen = row;
+    if (row) {
+      group = row.group;
+      page = row.page;
+    }
+    draw();
+    onChoose(row);
+  }
+
+  root.querySelector('#tool-close').addEventListener('click', () => {
+    group = 0;
+    select(null);
+    categories.firstElementChild?.focus({ preventScroll: true });
+  });
+
+  return {
+    update(nextRows, harbourFounded) {
+      const justFounded = !founded && harbourFounded;
+      const selectedKey = chosen && keyFor(chosen);
+      rows = nextRows;
+      founded = harbourFounded;
+      if (justFounded) {
+        const road = rows.find(row => row.group === 1 && row.tool === 1 && canUse(row));
+        if (road) {
+          group = road.group;
+          page = road.page;
+          chosen = road;
+        }
+      } else {
+        chosen = selectedKey ? rows.find(row => keyFor(row) === selectedKey && canUse(row)) ?? null : null;
+      }
+      draw();
+      return chosen;
+    },
+    shortcut(tool) {
+      if (!founded) return false;
+      const row = rows.find(item => item.tool === tool && item.kind < 6 && item.group !== 7);
+      if (!row) return false;
+      if (!canUse(row)) {
+        group = row.group;
+        page = row.page;
+        select(null);
+        note.textContent = row.lock;
+        return true;
+      }
+      select(row);
+      return true;
+    },
+    clear() {
+      select(null);
+    },
+  };
+}

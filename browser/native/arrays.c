@@ -49,6 +49,7 @@ static Array *allocate(int64_t length, int64_t kind, size_t width) {
     }
 
 ARRAY_OPS(int, int64_t, int64_t, 0)
+ARRAY_OPS(float, double, double, 1)
 ARRAY_OPS(i32, int32_t, int64_t, 3)
 ARRAY_OPS(u8, uint8_t, int64_t, 4)
 ARRAY_OPS(f32, float, double, 2)

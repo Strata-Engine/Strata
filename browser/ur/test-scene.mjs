@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { bindSaves, instantiateUr } from './core.mjs';
 import { cameraProjection, parcelRay, trafficCamera } from './camera.mjs';
+import { pickScene } from './desktop-render.mjs';
 
 const path = process.argv[2] ?? 'browser/.build/ur/core.wasm';
-const { instance } = await WebAssembly.instantiate(readFileSync(path), { math: Math });
-const core = instance.exports;
+const core = await instantiateUr(readFileSync(path));
 assert.equal(core.ur_step(-3, 0), 1);
 
 function readScene(count) {
@@ -77,6 +78,56 @@ const afterSignal = readScene(core.ur_scene_batch(junction, 0.9, signalTick));
 assert.equal(beforeSignal.length, afterSignal.length);
 assert.notDeepEqual(beforeSignal, afterSignal, 'the lit signal materials stayed the same');
 
+const tunnelCore = await instantiateUr(readFileSync(path));
+assert.equal(tunnelCore.ur_step(-3, 0), 1);
+const tunnelSaves = bindSaves(tunnelCore);
+const channel = JSON.parse(new TextDecoder().decode(tunnelSaves.save(trafficCamera)));
+channel.game.city.heights[1093] = 0;
+channel.game.city.roads[1093] = 0;
+tunnelSaves.load(new TextEncoder().encode(JSON.stringify(channel)));
+assert.equal(tunnelCore.ur_add_pin(1090, 0), 1);
+assert.equal(tunnelCore.ur_add_pin(1095, 0), 1);
+assert.equal(tunnelCore.ur_plan(52, 1090, 1095, 0, 4, 4, 0, 0, 1), 1);
+assert.equal(new Int32Array(tunnelCore.memory.buffer, tunnelCore.ur_plan_result(), 3)[2], 1);
+function tunnelBatch(side) {
+  const count = tunnelCore.ur_scene_batch(1092, 0.9, 0, side);
+  const holes = new Uint8Array(tunnelCore.memory.buffer, tunnelCore.ur_scene_cut_mask(), 4).slice();
+  const quads = new Int32Array(tunnelCore.memory.buffer, tunnelCore.ur_scene_ptr(), count * 8).slice();
+  return { holes, quads };
+}
+const surface = tunnelBatch(0);
+assert.deepEqual([...surface.holes], [0, 0, 0, 0]);
+const section = tunnelBatch(4);
+assert.deepEqual([...section.holes], [1, 1, 1, 1]);
+assert.notDeepEqual(section.quads, surface.quads);
+assert.ok(section.quads.some((word, i) => i % 8 === 5 && word < 0), 'missing below-ground tunnel geometry');
+assert.deepEqual(tunnelBatch(0), surface, 'disabling cutaway should restore the original batch');
+
+const targetLot = 1093;
+const tunnelQuads = [];
+for (let i = 0; i < section.quads.length; i += 8) {
+  const [word, , , , x, y, z] = section.quads.subarray(i, i + 8);
+  if (x / 32 + 60 * z / 32 !== targetLot) continue;
+  if (y < 0 && ((word >>> 25) & 7) === 0) tunnelQuads.push(i);
+}
+assert.ok(tunnelQuads.length > 0);
+const i = tunnelQuads[0];
+const word = section.quads[i];
+const pointInTunnel = [section.quads[i + 4] + (word & 31) + (1 + ((word >>> 15) & 31)) / 2,
+  section.quads[i + 5] + ((word >>> 5) & 31) + 1,
+  section.quads[i + 6] + ((word >>> 10) & 31) + (1 + ((word >>> 20) & 31)) / 2].map(value => value / 4);
+const projected = cameraProjection(trafficCamera);
+const clipFor = offset => [...pointInTunnel, 1].reduce((sum, value, axis) => sum + value * projected[offset + axis], 0);
+const tunnelU = (1 + clipFor(4)) / 2, tunnelV = (1 - clipFor(8)) / 2;
+const [groundX, groundZ] = parcelRay(trafficCamera, tunnelU, tunnelV);
+const openedSea = new Uint8Array(60 * 44);
+openedSea[Math.floor(groundZ) * 60 + Math.floor(groundX)] = 1;
+const pickableTunnel = new Map([[targetLot, new Uint32Array(section.quads.slice(i, i + 8))]]);
+const pickTunnel = cutMask => pickScene(pickableTunnel, 60, 44, tunnelU, tunnelV, trafficCamera, null, undefined,
+  { minY: -2, maxY: 6, cutMask });
+assert.equal(pickTunnel(null), -1, 'water should occlude submerged geometry');
+assert.equal(pickTunnel(openedSea), targetLot, 'exposed submerged tunnel geometry should be selectable');
+
 const view = cameraProjection(trafficCamera);
 const u = 0.6, v = 0.4, y = 13;
 const [ox, oz, dx, dz] = parcelRay(trafficCamera, u, v);
@@ -94,7 +145,7 @@ for (let f = 0; f < 1440; f++) {
   const time = f * 0.05;
   const hour = (9 + time) % 24;
   const start = performance.now();
-  const count = core.ur_scene_frame(time, 0.05, hour * 0.075);
+  const count = core.ur_scene_frame(time, 0.05, (9 + time) * 0.075);
   times.push(performance.now() - start);
   const light = new Float32Array(core.memory.buffer, core.ur_scene_light(), 12);
   if (hour >= 18 || hour < 6) headlights = Math.max(headlights, light[10]);
@@ -104,8 +155,8 @@ for (let f = 0; f < 1440; f++) {
   const words = readScene(count);
   for (let i = 0; i < words.length; i += 8) {
     const slot = words[i + 7] - 1;
-    const driver = slot >= 16384 && slot < 16480;
-    if (!driver && (slot < 16120 || slot >= 16216)) continue;
+    if (slot < 16120 || slot >= core.ur_scene_pose_count() - 1) continue;
+    const driver = (slot - 16120) % 2 === 1;
     const set = driver ? drivers : walkers;
     if (!set.has(slot)) set.set(slot, new Set());
     const [x, y, z] = driver ? pose(words[i + 3]) : words.subarray(i + 4, i + 7);

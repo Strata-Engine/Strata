@@ -1,39 +1,73 @@
 # Ur browser preview
 
-From the Strata root, run:
+From the Ur root, run:
 
 ```sh
-browser/ur/build.sh
-python3 -m http.server 8765 --bind 127.0.0.1 --directory browser
+./scripts/browser-preview.sh
 ```
 
-Open [Ur](http://127.0.0.1:8765/ur/) in a browser with WebGPU. Click a
-highlighted shoreline parcel to found a harbour, then use the road and
-zoning tools. Use **Overpass** to select two existing streets at the ends of a
-clear, straight crossing. **Advance month** settles the economy. The clock in
-the 3D view drives the lighting and street activity.
+Open [Ur](http://127.0.0.1:8765/ur/) in your browser. Click a
+highlighted shoreline parcel to found a harbour. The desktop toolbar provides
+Roads, Zoning, Transit, Utilities, Civic, Terrain, and Layers. Use the tool
+preview to see costs and placement rules. Drag for quick building or use pins
+and **Build** for planned routes and crossings. The clock in the 3D view drives
+lighting and street activity. **Advance month** settles the economy.
+The city overview uses Ur's shared startup guide and shows residents, jobs
+filled, and development demand.
 
-The build uses the Ur checkout at `~/code/ur` by default. Set
-`STRATA_UR_HOME` to override it. The March checkout selected by
-`scripts/env.sh` must include the WASM arithmetic and string helpers,
-the `math` host imports, and opt-in native array reference counting.
+The launcher builds the current Ur checkout. To build directly from Strata,
+run `browser/ur/build.sh` with `STRATA_UR_HOME` pointing at Ur. Ur's browser
+build uses upstream March's WASM LLVM output and tracing heap. Build the
+March CLI and Forge from March revision `969f4c7b9` or newer
+in `~/code/march-browser` with `dune build bin/main.exe forge/bin/main.exe`.
+Set `STRATA_UR_MARCH_HOME` to use a different browser checkout. The existing
+`STRATA_MARCH_HOME` override also works.
 
-Ur runs its March parcel simulation behind a WebGPU terrain renderer. Toggle **3D terrain** to switch between
-the relief view and the top-down planning map. Both views edit the same city.
+The build uses Homebrew LLVM when available, or LLVM on `PATH`. It requires
+Clang with the wasm32 target and `wasm-ld`. Set `STRATA_WASM_CLANG` to choose
+a different Clang executable.
+
+Toggle **3D terrain** to switch between the WebGPU relief view and the top-down
+planning map. Both views edit the same city. Browsers without WebGPU open the
+planning map directly.
 The 3D view uses the desktop orthographic camera. Focus the map and use
 the arrow keys to pan, Q/E to orbit, and Home to reset. Scroll or use +/− to zoom.
-Each page load starts a new city. The Ur allocator reclaims unreachable
-blocks between commands and reuses them. WASM retains its high-water page
-count, and the preview caps linear memory at 256 MiB.
+Choose **Tunnel cutaway** in Layers or press **T** to expose road tunnels in 3D.
+Choose **Inspect** and click a parcel in either view to see its simulation
+details. Eligible facilities show controls for their operations or staffing.
+The selection stays highlighted until you close the inspector or choose a
+planning tool.
+**Undo** or **Z** restores the city and street clock from before the most
+recent building or facility edit. The preview keeps up to 16 edits in the
+current session.
+**Save city** writes a snapshot in Ur's desktop save format to this browser's
+storage. The main preview resumes the latest snapshot on reload. Use **Export
+city** to download a save, and **Load file** to open a desktop or browser save.
+**New city** returns to an unclaimed map and keeps the previous browser save
+available until you save again.
+Finish ongoing evacuations and eruptions in desktop Ur before importing those
+saves into the browser.
+Preset pages open their own fixtures.
 
-Run the long-session check with:
+March's tracing heap reclaims unreachable blocks between commands and reuses them.
+WASM retains its high-water page
+count, and the preview caps linear memory at 256 MiB. Monthly settlement
+runs the phases defined by the shared `Ur.Session` lifecycle. The bridge keeps
+one pending day and reclaims temporary allocations between phases, between
+energy samples, and between batches of monthly investment checks. The browser
+yields between groups of phases and updates the map once the month is settled.
+Settlement surveys the coast and runs the shared daily fish simulation. Use
+the fish layer or inspect open water to see the stocks. Desktop Ur also runs
+local wave conditions and storm-driven sand movement.
+
+After building with the launcher, run the long-session check from the Ur root.
 
 ```sh
-node browser/ur/test-memory.mjs
+node ../strata/browser/ur/test-memory.mjs .march/browser-preview/site/.build/ur/core.wasm
 ```
 
 Use `browser/ur/build.sh --relink` to rebuild the C runtime and bridge
-against the last emitted Ur IR after working on the allocator.
+against the last emitted Ur LLVM IR from the same March revision.
 
 
 Open the [starter town](http://127.0.0.1:8765/ur/?showcase) to see houses
@@ -54,33 +88,98 @@ windows, and vehicle headlights use the desktop lighting formulas. Indirect
 voxel lighting and reflections remain desktop-only. Lighting and signal changes remesh
 only the batches that contain affected parcels.
 
-Run the scene regression check with:
+Run the scene regression check from the Ur root.
 
 ```sh
-node browser/ur/test-scene.mjs
+node ../strata/browser/ur/test-scene.mjs .march/browser-preview/site/.build/ur/core.wasm
 ```
 
-## Compare desktop and WebGPU
+The build regression exercises the shared toolbar catalog and planner.
+
+```sh
+node ../strata/browser/ur/test-build.mjs .march/browser-preview/site/.build/ur/core.wasm
+node ../strata/browser/ur/test-session.mjs .march/browser-preview/site/.build/ur/core.wasm
+node ../strata/browser/ur/test-inspector.mjs .march/browser-preview/site/.build/ur/core.wasm
+node ../strata/browser/ur/test-command-abi.mjs .march/browser-preview/site/.build/ur/core.wasm
+```
+
+The browser sends start, founding, settlement, planner, facility, and undo
+commands through ABI version 1. A request uses the fixed
+`ur_command_buffer()` and fits in `ur_command_capacity()` signed 32-bit
+little-endian words. A host writes the version, opcode, and arguments
+before calling `ur_apply_command(word_count)` synchronously.
+
+| Opcode | Arguments |
+| --- | --- |
+| 1 | Start preset (0 unclaimed, 1 starter, 2 traffic) |
+| 2 | Harbour parcel |
+| 3 | Advance one month |
+| 4 | Tool, anchor, target, mode, spacing, rise, spot, flags, commit mode, pin count, then parcel/flip pairs |
+| 5 | Facility parcel and action (1 toggle, 2 decrease staffing, 3 increase staffing) |
+| 6 | Undo |
+| 7 | Begin a month of settlement |
+| 8 | Run the next settlement phase |
+
+The result is zero for an invalid request or an unavailable edit. A valid
+planner request returns one and publishes its quote and commit status through
+`ur_plan_result()`. Hosts can check `ur_abi_version()` before sending a command.
+For phased settlement, send opcode 7 once and then send opcode 8 until it
+returns two. A result of one indicates more phases. The map snapshot remains on
+the previous month until settlement finishes. Editing and saving are unavailable
+while a month is settling.
+
+`ur_snapshot_ptr()` points to eight unsigned 32-bit words. They give the map
+width, map depth, count of information words, words per parcel, and byte
+offsets for the information, parcel, building, and landing buffers in that
+order. The information buffer holds harbour parcel (−1 before founding),
+month, and cash. Each parcel holds height in quarter-metres, road type,
+and zone. Buildings store storey counts and the landing mask stores one
+eligibility byte per parcel. The other snapshot values are signed words.
+`ur_snapshot_revision()` increases when a full city snapshot is published.
+Hosts should create fresh views after calls that can grow WASM memory.
+
+The ABI also exposes native-format saves through a separate byte buffer.
+Start a city before loading a save. Saving requires a founded city.
+
+| Export | Behavior |
+| --- | --- |
+| `ur_save_city(cx, cz, zoom, yaw)` | Encodes the city and camera. Returns the number of bytes, or zero on failure. |
+| `ur_save_bytes()` | Returns the address of the encoded UTF-8 JSON. Copy the bytes before the next save or load. |
+| `ur_load_buffer(length)` | Reserves input space and returns its address, or zero if the size is invalid. Write exactly `length` bytes there. |
+| `ur_load_city()` | Reads the reserved input. Returns one on success, republishes the snapshot, and clears undo history. A failed load leaves the city open. |
+| `ur_saved_camera()` | Returns the address of four 64-bit floats in `cx, cz, zoom, yaw` order. |
+| `ur_save_error()` | Returns the address of the latest save or load error as a NUL-terminated UTF-8 string. |
+
+`bindSaves()` checks the ABI version and handles the byte transfer and
+camera for JavaScript hosts.
+
+To compare construction and facility edits against the native simulation from
+the Ur root, capture the native test log and pass it to the inspector test.
+
+```sh
+source ../strata/scripts/env.sh
+forge test --release test/command_test.march > .march/command-native.log
+node ../strata/browser/ur/test-inspector.mjs .march/browser-preview/site/.build/ur/core.wasm .march/command-native.log
+```
+
+## Inspect WebGPU lighting
 
 [Day](http://127.0.0.1:8765/ur/?compare=day) and
 [night](http://127.0.0.1:8765/ur/?compare=night) freeze the traffic fixture
 at 09:00 and 20:00, respectively. Both use the desktop orthographic camera
-and a 900 × 660 viewport. The native runner draws the scene without the HUD.
+and a 900 × 660 viewport. The browser traces sunlight through the lowest
+four voxel layers. It draws terrain and structures through six layers.
 
-Run both builds against the same Ur checkout. With the preview server running
-and a WebGPU-enabled Chrome debugging port at 9229, capture the pairs from
-the Strata root. The image assembly script uses Pillow.
+With the preview server running and a WebGPU-enabled Chrome debugging port at
+9229, capture both views from the Strata root.
 
 ```sh
-browser/ur/build.sh
-browser/ur/compare/native.sh
 node browser/ur/compare/capture.mjs day
 node browser/ur/compare/capture.mjs night
-python3 browser/ur/compare/pair.py day
-python3 browser/ur/compare/pair.py night
 ```
 
-The captures and paired images are in `browser/.build/ur-comparison/`.
+The captures are in `browser/.build/ur-comparison/`. The optional native
+comparison runner still uses the earlier Ur scene API.
 
 Use `?sun=raster` to select the previous sunlight renderer. On a Chrome
 adapter with timestamp queries, run the live scene benchmark in both modes.

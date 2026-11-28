@@ -72,12 +72,12 @@ mod Strata.Seabed do
   pfn outside(x : Int, z : Int, x0 : Int, z0 : Int, x1 : Int, z1 : Int) : Int do
     most(most(x0 - x, x - x1), most(most(z0 - z, z - z1), 0))
   end
-  pfn edit_go(f : Seafloor, deepen : Bool, x0 : Int, z0 : Int, x1 : Int, z1 : Int, target : Int, margin : Int, a : NativeIntArr, x : Int, z : Int) : NativeIntArr do
+  pfn edit_go(w : Int, h : Int, deepen : Bool, x0 : Int, z0 : Int, x1 : Int, z1 : Int, target : Int, margin : Int, a : NativeIntArr, x : Int, z : Int) : NativeIntArr do
     if z > z1 + margin do a
-    else if x > x1 + margin do edit_go(f, deepen, x0, z0, x1, z1, target, margin, a, x0 - margin, z + 1)
-    else if x < 0 || z < 0 || x >= f.w || z >= f.h do edit_go(f, deepen, x0, z0, x1, z1, target, margin, a, x + 1, z)
+    else if x > x1 + margin do edit_go(w, h, deepen, x0, z0, x1, z1, target, margin, a, x0 - margin, z + 1)
+    else if x < 0 || z < 0 || x >= w || z >= h do edit_go(w, h, deepen, x0, z0, x1, z1, target, margin, a, x + 1, z)
     else
-      let i = z * f.w + x
+      let i = z * w + x
       let now = NativeArray.get_int(a, i)
       let a = if now == 0 do a else
         -- the target, easing back to the cell's own depth over the margin
@@ -86,24 +86,33 @@ mod Strata.Seabed do
         -- dry sand (below 0) is already shallower than any reef: raising leaves it be
         NativeArray.set_int(a, i, if deepen do most(now, eased) else if now < 0 do now else most(1, least(now, eased)) end end)
       end
-      edit_go(f, deepen, x0, z0, x1, z1, target, margin, a, x + 1, z)
+      edit_go(w, h, deepen, x0, z0, x1, z1, target, margin, a, x + 1, z)
     end end end
+  end
+  pfn edit_depth(a : NativeIntArr, w : Int, h : Int, deepen : Bool, x0 : Int, z0 : Int, x1 : Int, z1 : Int, depth : Int, margin : Int) : NativeIntArr do
+    let m = most(margin, 0)
+    let target = if deepen do depth else most(depth, 1) end
+    edit_go(w, h, deepen, x0, z0, x1, z1, target, m, a, x0 - m, z0 - m)
   end
   doc "The floor with cells x0..x1, z0..z1 at least [depth] voxels deep, easing back over [margin] cells. Land stays land."
   fn dig(f : Seafloor, x0 : Int, z0 : Int, x1 : Int, z1 : Int, depth : Int, margin : Int) : Seafloor do
-    { f with depth: edit_go(f, true, x0, z0, x1, z1, depth, most(margin, 0), f.depth, x0 - most(margin, 0), z0 - most(margin, 0)) }
+    { f with depth: edit_depth(f.depth, f.w, f.h, true, x0, z0, x1, z1, depth, margin) }
   end
   doc "The floor with cells x0..x1, z0..z1 no deeper than [depth] voxels (and never above 1: water stays water), easing back over [margin] cells: a reef or a shoal."
   fn raise(f : Seafloor, x0 : Int, z0 : Int, x1 : Int, z1 : Int, depth : Int, margin : Int) : Seafloor do
-    { f with depth: edit_go(f, false, x0, z0, x1, z1, most(depth, 1), most(margin, 0), f.depth, x0 - most(margin, 0), z0 - most(margin, 0)) }
+    { f with depth: edit_depth(f.depth, f.w, f.h, false, x0, z0, x1, z1, depth, margin) }
+  end
+  -- Carry the depth array on its own so copy-on-write detaches it only once.
+  pfn apply_depth(depth : NativeIntArr, w : Int, h : Int, edits : List(Edit)) : NativeIntArr do
+    match edits do
+      Nil -> depth
+      Cons(Dig(x0, z0, x1, z1, d, m), rest) -> apply_depth(edit_depth(depth, w, h, true, x0, z0, x1, z1, d, m), w, h, rest)
+      Cons(Raise(x0, z0, x1, z1, d, m), rest) -> apply_depth(edit_depth(depth, w, h, false, x0, z0, x1, z1, d, m), w, h, rest)
+    end
   end
   doc "The floor with [edits] applied in order."
   fn apply(f : Seafloor, edits : List(Edit)) : Seafloor do
-    match edits do
-      Nil -> f
-      Cons(Dig(x0, z0, x1, z1, d, m), rest) -> apply(dig(f, x0, z0, x1, z1, d, m), rest)
-      Cons(Raise(x0, z0, x1, z1, d, m), rest) -> apply(raise(f, x0, z0, x1, z1, d, m), rest)
-    end
+    { f with depth: apply_depth(f.depth, f.w, f.h, edits) }
   end
 
   -- ── Natural features ─────────────────────────────────────────────────────
@@ -425,13 +434,14 @@ mod Strata.Seabed do
     let z0 = most(b.z0 - 20, 0)
     featured_go(ft, x0, z0, least(b.x1 + 20, ft.floor.w - 1), least(b.z1 + 20, ft.floor.h - 1), x0, z0)
   end
-  pfn clear_go(ft : Features, base : Seafloor, x0 : Int, x1 : Int, z1 : Int, x : Int, z : Int) : Features do
-    if z > z1 do ft
-    else if x > x1 do clear_go(ft, base, x0, x1, z1, x0, z + 1)
+  pfn clear_go(depth : NativeIntArr, kind : NativeIntArr, base : Seafloor, x0 : Int, x1 : Int, z1 : Int, x : Int, z : Int) : (NativeIntArr, NativeIntArr) do
+    if z > z1 do (depth, kind)
+    else if x > x1 do clear_go(depth, kind, base, x0, x1, z1, x0, z + 1)
     else
       let i = z * base.w + x
-      let f = ft.floor
-      clear_go({ floor: { f with depth: NativeArray.set_int(f.depth, i, NativeArray.get_int(base.depth, i)) }, kind: NativeArray.set_int(ft.kind, i, 0) }, base, x0, x1, z1, x + 1, z)
+      let depth = NativeArray.set_int(depth, i, NativeArray.get_int(base.depth, i))
+      let kind = NativeArray.set_int(kind, i, 0)
+      clear_go(depth, kind, base, x0, x1, z1, x + 1, z)
     end end
   end
   -- the island left bare: when there are two or more islands, the smallest that is not forced and got no fringing reef;
@@ -444,7 +454,8 @@ mod Strata.Seabed do
       if !List.is_empty(unreefed) do (ft, Some(smallest(unreefed))) else
         let small = smallest(free)
         let x0 = most(small.x0 - 20, 0)
-        (clear_go(ft, base, x0, least(small.x1 + 20, base.w - 1), least(small.z1 + 20, base.h - 1), x0, most(small.z0 - 20, 0)), Some(small))
+        let (depth, kind) = clear_go(ft.floor.depth, ft.kind, base, x0, least(small.x1 + 20, base.w - 1), least(small.z1 + 20, base.h - 1), x0, most(small.z0 - 20, 0))
+        ({ floor: { ft.floor with depth: depth }, kind: kind }, Some(small))
       end
     end
   end

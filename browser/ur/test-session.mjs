@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { bindSaves, instantiateUr } from './core.mjs';
+
+const wasm = readFileSync(process.argv[2] ?? 'browser/.build/ur/core.wasm');
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+const lots = 60 * 44;
+const MiB = 1024 * 1024;
+
+async function openCity() {
+  const core = await instantiateUr(wasm);
+  assert.equal(core.ur_step(-1, 0), 1);
+  return core;
+}
+
+function snapshot(core) {
+  const memory = core.memory.buffer;
+  return {
+    info: new Int32Array(memory, core.ur_info(), 3).slice(),
+    parcels: new Int32Array(memory, core.ur_parcels(), lots * 3).slice(),
+    buildings: new Int32Array(memory, core.ur_buildings(), lots).slice(),
+  };
+}
+
+function build(core, tool, start, end = start, commit = 1) {
+  core.ur_clear_pins();
+  assert.equal(core.ur_plan(tool, start, end, 0, 4, 6, 0, 0, commit), 1);
+  return new Int32Array(core.memory.buffer, core.ur_plan_result(), 6).slice();
+}
+
+function load(core, bytes) {
+  const ptr = core.ur_load_buffer(bytes.byteLength);
+  assert.ok(ptr, 'save input buffer rejected');
+  new Uint8Array(core.memory.buffer, ptr, bytes.byteLength).set(bytes);
+  return core.ur_load_city();
+}
+
+function save(core) {
+  return JSON.parse(decoder.decode(bindSaves(core).save({ cx: 352, cz: 60, zoom: 44, yaw: 0 })));
+}
+
+const city = await openCity();
+const unclaimed = snapshot(city);
+assert.equal(city.ur_undo(), 0);
+assert.equal(city.ur_step(1, 462), 1);
+assert.equal(city.ur_undo_count(), 1);
+assert.equal(city.ur_undo(), 1);
+assert.deepEqual(snapshot(city), unclaimed, 'founding undo must restore the unclaimed region');
+assert.equal(city.ur_step(1, 462), 1);
+assert.equal(build(city, 1, 463, 468)[2], 1);
+const beforeHousing = snapshot(city);
+const history = city.ur_undo_count();
+assert.equal(build(city, 2, 523, 524, 0)[2], 0);
+assert.deepEqual(snapshot(city), beforeHousing);
+assert.equal(city.ur_undo_count(), history, 'previews must leave undo history untouched');
+assert.equal(build(city, 2, 523, 524)[2], 1);
+assert.equal(city.ur_step(0, 0), 1);
+const saved = snapshot(city);
+const camera = [352.125, 60.5, 44.25, 0.0625];
+const size = city.ur_save_city(...camera);
+assert.ok(size > 0, 'save must return a versioned city snapshot');
+const bytes = new Uint8Array(city.memory.buffer, city.ur_save_bytes(), size).slice();
+const json = JSON.parse(decoder.decode(bytes));
+assert.equal(json.version, 2);
+assert.deepEqual(json.map, [60, 44]);
+assert.deepEqual(camera, [json.game.cx, json.game.cz, json.game.zoom, json.game.yaw]);
+assert.ok(json.game.city.fish_capacity?.some(capacity => capacity > 0), 'founding-map settlement must establish fisheries');
+assert.ok(json.game.city.fish?.some(stock => stock > 0), 'fisheries must have live stocks');
+
+assert.equal(load(city, encoder.encode('{')), 0);
+assert.deepEqual(snapshot(city), saved, 'invalid save replaced the open city');
+assert.equal(city.ur_undo_count(), history + 1);
+assert.equal(city.ur_undo(), 1);
+assert.deepEqual(snapshot(city), beforeHousing, 'undo should restore the month and all parcels before an edit');
+assert.equal(load(city, bytes), 1);
+assert.deepEqual(snapshot(city), saved, 'reload should restore the saved city');
+assert.deepEqual([...new Float64Array(city.memory.buffer, city.ur_saved_camera(), 4)], camera);
+assert.equal(city.ur_undo_count(), 0, 'load must clear the outgoing city history');
+
+const transferable = bindSaves(city);
+const desktop = { ...json, game: { ...json.game, paused: false, speed: 3 } };
+const encode = save => encoder.encode(JSON.stringify(save));
+transferable.load(encode(desktop));
+const exported = () => JSON.parse(decoder.decode(transferable.save({ cx: camera[0], cz: camera[1], zoom: camera[2], yaw: camera[3] })));
+assert.equal(exported().game.paused, false);
+assert.equal(exported().game.speed, 3);
+assert.deepEqual(exported().game.city.fish, json.game.city.fish, 'loading must restore fish stocks');
+const eruption = { ...desktop, game: { ...desktop.game, city: { ...desktop.game.city, volcanic: true, volcano_ms: 5000 } } };
+assert.throws(() => transferable.load(encode(eruption)), /eruption.*desktop/i);
+const evacuation = [{ id: 0, home: 523, shelter: 524, activity: 8, location: 524, target: 524,
+  route: [], previous: -1, progress: 0, wait: 0,
+  travel: { work: -1, study: -1, qualification: 0, position: 0, parking: 0, arrival: 0, car: 0, transit: 0, board: -1, alight: -1 } }];
+assert.throws(() => transferable.load(encode({ ...desktop, evacuation })), /evacuation.*desktop/i);
+assert.deepEqual(snapshot(city), saved, 'unsupported session replaced the open city');
+assert.equal(exported().game.speed, 3, 'a failed import changed the open city’s settings');
+
+const reopened = await openCity();
+assert.equal(load(reopened, bytes), 1);
+assert.deepEqual(snapshot(reopened), saved);
+assert.equal(reopened.ur_step(0, 0), 1);
+assert.equal(city.ur_step(0, 0), 1);
+assert.deepEqual(snapshot(reopened), snapshot(city), 'settlement diverged after reloading the same save');
+
+const reef = await openCity();
+assert.equal(reef.ur_step(1, 462), 1);
+const coastSave = save(reef);
+assert.equal(build(reef, 119, 0)[2], 1, 'build a reef on open water');
+assert.equal(reef.ur_step(0, 0), 1, 'survey a coast with a built reef');
+assert.ok(reef.memory.buffer.byteLength < 128 * MiB, 'surveying a built reef must stay below 128 MiB');
+assert.ok(save(reef).game.city.fish_capacity[0] > json.game.city.fish_capacity[0], 'a built reef improves fish habitat');
+assert.equal(reef.ur_undo(), 1);
+assert.equal(reef.ur_step(0, 0), 1, 'survey the coast after undoing the reef');
+assert.equal(save(reef).game.city.fish_capacity[0], json.game.city.fish_capacity[0], 'undo must refresh habitat');
+
+const coast = coastSave.game.city;
+const importedCoasts = [
+  ['a seeded coast', { world_seed: 7 }],
+  ['sand deposits', { sand_changes: Array.from({ length: 100 }, (_, i) => (104 * 688 + 104 + i) * 512 + 64 + (i % 2 ? 2 : -2)) }],
+  ['a settled subsea volcano', { subsea_vent: 0, subsea_depths: [1], volcano_ms: 137999 }],
+  ['dredged parcels', { seabed: coast.seabed.map((depth, i) => i < 100 ? 16 : depth) }],
+];
+for (const [name, changes] of importedCoasts) {
+  const imported = await openCity();
+  assert.equal(load(imported, encode({ ...coastSave, game: { ...coastSave.game, city: { ...coast, ...changes } } })), 1, `load ${name}`);
+  assert.equal(imported.ur_step(0, 0), 1, `survey ${name}`);
+  assert.ok(imported.memory.buffer.byteLength < 160 * MiB, `surveying ${name} must stay below 160 MiB`);
+}
+
+for (let i = 0; i < 18; i++) assert.equal(build(city, 40, 463)[2], 1);
+assert.equal(city.ur_undo_count(), 16, 'history should retain the last 16 edits');
+for (let i = 0; i < 16; i++) assert.equal(city.ur_undo(), 1);
+assert.equal(city.ur_undo(), 0);
+console.log(`Save, reload and undo passed (${size} bytes).`);
