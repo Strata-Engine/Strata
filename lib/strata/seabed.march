@@ -494,24 +494,24 @@ mod Strata.Seabed do
   -- storm, rises above -2, or lands at 0 (land); what cannot be set down
   -- within those bounds stays where it was. Cells walked in a fixed order:
   -- the same inputs always give the same floor.
-  pfn swell_at(sw : Strata.Waves.Swell, mx : Float, mz : Float) : (Float, Float) do
+  pfn swell_at(sw : Strata.Waves.Swell, values : NativeF32Arr, mx : Float, mz : Float) : Float do
     let sx = float_to_int(Math.floor((mx -. sw.x0) /. sw.cell))
     let sz = float_to_int(Math.floor((mz -. sw.z0) /. sw.cell))
-    Strata.Waves.sample(sw, sx, sz)
+    if sx < 0 || sz < 0 || sx >= sw.w || sz >= sw.h do 0.0 else NativeArray.get_f32(values, sz * sw.w + sx) end
   end
   -- the unit direction the waves run at (mx, mz): the phase's gradient, else the swell's own direction
   pfn wave_dir(sw : Strata.Waves.Swell, mx : Float, mz : Float) : (Float, Float) do
-    let (pe, _) = swell_at(sw, mx +. sw.cell, mz)
-    let (pw, _) = swell_at(sw, mx -. sw.cell, mz)
-    let (ps, _) = swell_at(sw, mx, mz +. sw.cell)
-    let (pn, _) = swell_at(sw, mx, mz -. sw.cell)
+    let pe = swell_at(sw, sw.phase, mx +. sw.cell, mz)
+    let pw = swell_at(sw, sw.phase, mx -. sw.cell, mz)
+    let ps = swell_at(sw, sw.phase, mx, mz +. sw.cell)
+    let pn = swell_at(sw, sw.phase, mx, mz -. sw.cell)
     let gx = pe -. pw
     let gz = ps -. pn
     let l = Math.sqrt(gx *. gx +. gz *. gz)
     if l <= 0.000001 do (sw.dx, sw.dz) else (gx /. l, gz /. l) end
   end
   pfn energy(sw : Strata.Waves.Swell, height : Float, mx : Float, mz : Float) : Float do
-    let (_, a) = swell_at(sw, mx, mz)
+    let a = swell_at(sw, sw.amp, mx, mz)
     (height *. a) *. (height *. a)
   end
   pfn movable(kind : NativeIntArr, depth : NativeIntArr, i : Int, mobile : Int) : Bool do
@@ -532,44 +532,53 @@ mod Strata.Seabed do
       else n end end
     end
   end
-  -- where sand lifted at cell (x, z) comes down: the first cell along (ux, uz), 1..3 cells on, whose energy is under half the source's, else the third
-  pfn landing(f : Seafloor, kind : NativeIntArr, sw : Strata.Waves.Swell, height : Float, cell_m : Float, x0 : Float, z0 : Float, x : Int, z : Int, ux : Float, uz : Float, e0 : Float, k : Int, mobile : Int) : Int do
+  type Storm = { w : Int, h : Int, kind : NativeIntArr, original : NativeIntArr, swell : Strata.Waves.Swell,
+    height : Float, cell_m : Float, voxel_m : Float, x0 : Float, z0 : Float, mobile : Int, max_change : Int }
+
+  -- Where sand lifted at (x, z) lands: the first cell within three along
+  -- the swell whose energy is under half the source's, else the third.
+  pfn landing(storm : Storm, depth : NativeIntArr, x : Int, z : Int, ux : Float, uz : Float, e0 : Float, k : Int) : Int do
     let tx = x + float_to_int(Math.floor(ux *. int_to_float(k) +. 0.5))
     let tz = z + float_to_int(Math.floor(uz *. int_to_float(k) +. 0.5))
-    if tx < 0 || tz < 0 || tx >= f.w || tz >= f.h do -1 else
-      let t = tz * f.w + tx
-      if !movable(kind, f.depth, t, mobile) do -1 else
-        let e = energy(sw, height, x0 +. (int_to_float(tx) +. 0.5) *. cell_m, z0 +. (int_to_float(tz) +. 0.5) *. cell_m)
-        if e < e0 *. 0.5 || k >= 3 do t else landing(f, kind, sw, height, cell_m, x0, z0, x, z, ux, uz, e0, k + 1, mobile) end
+    if tx < 0 || tz < 0 || tx >= storm.w || tz >= storm.h do -1 else
+      let t = tz * storm.w + tx
+      if !movable(storm.kind, depth, t, storm.mobile) do -1 else
+        let e = energy(storm.swell, storm.height, storm.x0 +. (int_to_float(tx) +. 0.5) *. storm.cell_m,
+          storm.z0 +. (int_to_float(tz) +. 0.5) *. storm.cell_m)
+        if e < e0 *. 0.5 || k >= 3 do t else landing(storm, depth, x, z, ux, uz, e0, k + 1) end
       end
     end
   end
-  pfn rework_cells(f : Seafloor, kind : NativeIntArr, orig : NativeIntArr, sw : Strata.Waves.Swell, height : Float, cell_m : Float, voxel_m : Float, x0 : Float, z0 : Float, mobile : Int, max_change : Int, i : Int) : Seafloor do
-    if i >= f.w * f.h do f
-    else if !movable(kind, f.depth, i, mobile) do rework_cells(f, kind, orig, sw, height, cell_m, voxel_m, x0, z0, mobile, max_change, i + 1)
+  pfn rework_cells(storm : Storm, depth : NativeIntArr, i : Int) : NativeIntArr do
+    if i >= storm.w * storm.h do depth
+    else if !movable(storm.kind, depth, i, storm.mobile) do rework_cells(storm, depth, i + 1)
     else
-      let x = i % f.w
-      let z = i / f.w
-      let mx = x0 +. (int_to_float(x) +. 0.5) *. cell_m
-      let mz = z0 +. (int_to_float(z) +. 0.5) *. cell_m
-      let e = energy(sw, height, mx, mz)
-      let (_, a) = swell_at(sw, mx, mz)
-      let d_m = int_to_float(NativeArray.get_int(f.depth, i)) *. voxel_m
-      -- the waves stir the bed where the water is under twice their height, over an energy of 1 m^2
-      let lift = if e <= 1.0 || d_m > 2.0 *. height *. a do 0 else least(float_to_int((e -. 1.0) *. 0.25) + 1, 2) end
-      if lift <= 0 do rework_cells(f, kind, orig, sw, height, cell_m, voxel_m, x0, z0, mobile, max_change, i + 1) else
-        let (ux, uz) = wave_dir(sw, mx, mz)
-        let t = landing(f, kind, sw, height, cell_m, x0, z0, x, z, ux, uz, e, 1, mobile)
-        let n = if t < 0 || t == i do 0 else allowed(f.depth, orig, i, t, lift, max_change) end
-        let f = if n <= 0 do f else
-          { f with depth: NativeArray.set_int(NativeArray.set_int(f.depth, i, NativeArray.get_int(f.depth, i) + n), t, NativeArray.get_int(f.depth, t) - n) }
+      let x = i % storm.w
+      let z = i / storm.w
+      let mx = storm.x0 +. (int_to_float(x) +. 0.5) *. storm.cell_m
+      let mz = storm.z0 +. (int_to_float(z) +. 0.5) *. storm.cell_m
+      let a = swell_at(storm.swell, storm.swell.amp, mx, mz)
+      let wave = storm.height *. a
+      let e = wave *. wave
+      let d = NativeArray.get_int(depth, i)
+      let d_m = int_to_float(d) *. storm.voxel_m
+      -- Waves stir the bed in less than twice their height, over an energy of 1 m^2.
+      let lift = if e <= 1.0 || d_m > 2.0 *. storm.height *. a do 0 else least(float_to_int((e -. 1.0) *. 0.25) + 1, 2) end
+      if lift <= 0 do rework_cells(storm, depth, i + 1) else
+        let (ux, uz) = wave_dir(storm.swell, mx, mz)
+        let t = landing(storm, depth, x, z, ux, uz, e, 1)
+        let n = if t < 0 || t == i do 0 else allowed(depth, storm.original, i, t, lift, storm.max_change) end
+        let depth = if n <= 0 do depth else
+          let target = NativeArray.get_int(depth, t)
+          let depth = NativeArray.set_int(depth, i, d + n)
+          NativeArray.set_int(depth, t, target - n)
         end
-        rework_cells(f, kind, orig, sw, height, cell_m, voxel_m, x0, z0, mobile, max_change, i + 1)
+        rework_cells(storm, depth, i + 1)
       end
     end end
   end
-  pfn rework_steps(f : Seafloor, kind : NativeIntArr, orig : NativeIntArr, sw : Strata.Waves.Swell, height : Float, cell_m : Float, voxel_m : Float, x0 : Float, z0 : Float, mobile : Int, max_change : Int, steps : Int) : Seafloor do
-    if steps <= 0 do f else rework_steps(rework_cells(f, kind, orig, sw, height, cell_m, voxel_m, x0, z0, mobile, max_change, 0), kind, orig, sw, height, cell_m, voxel_m, x0, z0, mobile, max_change, steps - 1) end
+  pfn rework_steps(storm : Storm, depth : NativeIntArr, steps : Int) : NativeIntArr do
+    if steps <= 0 do depth else rework_steps(storm, rework_cells(storm, depth, 0), steps - 1) end
   end
   pfn copy_ints(a : NativeIntArr, b : NativeIntArr, i : Int) : NativeIntArr do
     if i >= NativeArray.length_int(a) do b else copy_ints(a, NativeArray.set_int(b, i, NativeArray.get_int(a, i)), i + 1) end
@@ -586,9 +595,10 @@ mod Strata.Seabed do
   fn rework(ft : Features, sw : Strata.Waves.Swell, height : Float, steps : Int, cell_m : Float, voxel_m : Float, x0 : Float, z0 : Float, mobile : Int, max_change : Int) : Features do
     let f = ft.floor
     let orig = copy_ints(f.depth, NativeArray.make_int(f.w * f.h, 0), 0)
-    let work = { f with depth: copy_ints(f.depth, NativeArray.make_int(f.w * f.h, 0), 0) }
-    let moved = rework_steps(work, ft.kind, orig, sw, height, cell_m, voxel_m, x0, z0, mobile, max_change, steps)
-    { floor: moved, kind: rekind(copy_ints(ft.kind, NativeArray.make_int(f.w * f.h, 0), 0), orig, moved.depth, 0) }
+    let storm = { w: f.w, h: f.h, kind: ft.kind, original: orig, swell: sw, height: height,
+      cell_m: cell_m, voxel_m: voxel_m, x0: x0, z0: z0, mobile: mobile, max_change: max_change }
+    let depth = rework_steps(storm, copy_ints(f.depth, NativeArray.make_int(f.w * f.h, 0), 0), steps)
+    { floor: { f with depth: depth }, kind: rekind(copy_ints(ft.kind, NativeArray.make_int(f.w * f.h, 0), 0), orig, depth, 0) }
   end
 
   -- ── Reading it ───────────────────────────────────────────────────────────
