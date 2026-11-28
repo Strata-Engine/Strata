@@ -18,8 +18,9 @@ filled, and development demand.
 The launcher builds the current Ur checkout. To build directly from Strata,
 run `browser/ur/build.sh` with `STRATA_UR_HOME` pointing at Ur. Ur's browser
 build uses upstream March's WASM LLVM output and tracing heap. Build the
-March CLI and Forge from March revision `969f4c7b9` or newer
-in `~/code/march-browser` with `dune build bin/main.exe forge/bin/main.exe`.
+March CLI and Forge from a revision that provides
+`march_wasm_heap_alloc_atomic` in `~/code/march-browser` with
+`dune build bin/main.exe forge/bin/main.exe`.
 Set `STRATA_UR_MARCH_HOME` to use a different browser checkout. The existing
 `STRATA_MARCH_HOME` override also works.
 
@@ -57,11 +58,15 @@ one pending day and reclaims temporary allocations between phases, between
 energy samples, and between batches of monthly investment checks. The browser
 yields between groups of phases and updates the map once the month is settled.
 Settlement surveys the coast for reefs and bars that limit ferry draft, and
-runs the shared daily fish simulation. Use the fish layer or inspect open
-water to see the stocks. Desktop Ur also runs local wave conditions and
-storm-driven sand movement.
+runs the shared daily fish simulation. Local waves use the day's forecast,
+coastal exposure, and refracted swell. They affect ferries, fishing, and
+coastal surge. Inspect open water to see its wave height and fish stocks, or
+use the fish layer to see stocks across the coast. When a sustained storm
+passes, the new seabed affects shoals, fishing grounds, and future waves.
 
 After building with the launcher, run the long-session check from the Ur root.
+It settles 300 months with natural storms and checks both peak linear memory
+and the memory retained after collection.
 
 ```sh
 node ../strata/browser/ur/test-memory.mjs .march/browser-preview/site/.build/ur/core.wasm

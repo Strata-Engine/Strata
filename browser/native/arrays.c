@@ -1,8 +1,20 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef MARCH_WASM_TRACING_HEAP
+#include "march_wasm_heap.h"
+#else
 extern void *march_alloc(int64_t size);
+#endif
 extern void *memcpy(void *dst, const void *src, size_t size);
+
+static void *allocate_scalar(size_t size) {
+#ifdef MARCH_WASM_TRACING_HEAP
+    return march_wasm_heap_alloc_atomic((int64_t)size);
+#else
+    return march_alloc((int64_t)size);
+#endif
+}
 
 /* Layout shared by March's native-array lowering and Strata's C FFI. */
 typedef struct {
@@ -16,7 +28,7 @@ typedef struct {
 static Array *allocate(int64_t length, int64_t kind, size_t width) {
     if (length < 0 || (uint64_t)length > (SIZE_MAX - sizeof(Array)) / width)
         __builtin_trap();
-    Array *a = march_alloc(sizeof(Array) + (size_t)length * width);
+    Array *a = allocate_scalar(sizeof(Array) + (size_t)length * width);
     a->refs = 1;
     a->tag = -6;
     a->length = length;
@@ -83,7 +95,7 @@ typedef struct {
 } FloatBox;
 
 void *march_alloc_float(double value) {
-    FloatBox *box = march_alloc(sizeof(*box));
+    FloatBox *box = allocate_scalar(sizeof(*box));
     *box = (FloatBox){ .refs = 1, .tag = -3, .value = value };
     return box;
 }

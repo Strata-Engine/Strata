@@ -38,6 +38,7 @@ assert.ok(report(523).Development);
 assert.equal(core.ur_step(0, 0), 1);
 assert.equal(info()[1], 1);
 assert.ok(report(523).Title);
+assert.match(report(0).Waves, /^\d+\.\d m$/);
 assert.equal(core.ur_undo(), 1);
 assert.equal(info()[1], 0);
 assert.ok(!report(523).Development);
