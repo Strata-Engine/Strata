@@ -81,36 +81,55 @@ mod Strata.Waves do
   pfn sinh(x : Float) : Float do 0.5 *. (Math.exp(x) -. Math.exp(0.0 -. x)) end
 
   -- ── A binary heap of (key, cell), smallest key at 0 ─────────────────────
-  pfn before(ks : NativeF32Arr, vs : NativeIntArr, a : Int, b : Int) : Bool do
-    let ka = NativeArray.get_f32(ks, a)
-    let kb = NativeArray.get_f32(ks, b)
-    if ka < kb do true else if ka > kb do false else NativeArray.get_int(vs, a) < NativeArray.get_int(vs, b) end end
+  -- Keys are rounded to f32 as before. Store cell ids in exact 24-bit limbs
+  -- so the heap has one owner even as it moves between insertion and removal.
+  pfn key(heap : NativeF32Arr, i : Int) : Float do NativeArray.get_f32(heap, i * 4) end
+  pfn cell_id(heap : NativeF32Arr, i : Int) : Int do
+    let at = i * 4
+    float_to_int(NativeArray.get_f32(heap, at + 1)) +
+      float_to_int(NativeArray.get_f32(heap, at + 2)) * 16777216 +
+      float_to_int(NativeArray.get_f32(heap, at + 3)) * 281474976710656
   end
-  pfn swap(ks : NativeF32Arr, vs : NativeIntArr, a : Int, b : Int) : (NativeF32Arr, NativeIntArr) do
-    let ka = NativeArray.get_f32(ks, a)
-    let va = NativeArray.get_int(vs, a)
-    (NativeArray.set_f32(NativeArray.set_f32(ks, a, NativeArray.get_f32(ks, b)), b, ka),
-     NativeArray.set_int(NativeArray.set_int(vs, a, NativeArray.get_int(vs, b)), b, va))
+  pfn put(heap : NativeF32Arr, i : Int, k : Float, id : Int) : NativeF32Arr do
+    let at = i * 4
+    let heap = NativeArray.set_f32(heap, at, k)
+    let heap = NativeArray.set_f32(heap, at + 1, int_to_float(id % 16777216))
+    let heap = NativeArray.set_f32(heap, at + 2, int_to_float(id / 16777216 % 16777216))
+    NativeArray.set_f32(heap, at + 3, int_to_float(id / 281474976710656))
   end
-  pfn up(ks : NativeF32Arr, vs : NativeIntArr, i : Int) : (NativeF32Arr, NativeIntArr) do
-    if i == 0 do (ks, vs) else
+  pfn before(heap : NativeF32Arr, a : Int, b : Int) : Bool do
+    let ka = key(heap, a)
+    let kb = key(heap, b)
+    if ka < kb do true else if ka > kb do false else cell_id(heap, a) < cell_id(heap, b) end end
+  end
+  pfn swap(heap : NativeF32Arr, a : Int, b : Int) : NativeF32Arr do
+    let ka = key(heap, a)
+    let ia = cell_id(heap, a)
+    let kb = key(heap, b)
+    let ib = cell_id(heap, b)
+    put(put(heap, a, kb, ib), b, ka, ia)
+  end
+  pfn up(heap : NativeF32Arr, i : Int) : NativeF32Arr do
+    if i == 0 do heap else
       let p = (i - 1) / 2
-      if before(ks, vs, i, p) do (match swap(ks, vs, i, p) do (k1, v1) -> up(k1, v1, p) end) else (ks, vs) end
+      if before(heap, i, p) do up(swap(heap, i, p), p) else heap end
     end
   end
-  pfn down(ks : NativeF32Arr, vs : NativeIntArr, i : Int, size : Int) : (NativeF32Arr, NativeIntArr) do
+  pfn down(heap : NativeF32Arr, i : Int, size : Int) : NativeF32Arr do
     let l = 2 * i + 1
     let r = l + 1
-    let m1 = if l < size do (if before(ks, vs, l, i) do l else i end) else i end
-    let m = if r < size do (if before(ks, vs, r, m1) do r else m1 end) else m1 end
-    if m == i do (ks, vs) else (match swap(ks, vs, i, m) do (k1, v1) -> down(k1, v1, m, size) end) end
+    let m1 = if l < size && before(heap, l, i) do l else i end
+    let m = if r < size && before(heap, r, m1) do r else m1 end
+    if m == i do heap else down(swap(heap, i, m), m, size) end
   end
-  pfn push(ks : NativeF32Arr, vs : NativeIntArr, size : Int, key : Float, id : Int) : (NativeF32Arr, NativeIntArr) do
-    up(NativeArray.set_f32(ks, size, key), NativeArray.set_int(vs, size, id), size)
+  pfn push(heap : NativeF32Arr, size : Int, value : Float, id : Int) : NativeF32Arr do
+    up(put(heap, size, value, id), size)
   end
-  pfn drop_top(ks : NativeF32Arr, vs : NativeIntArr, size : Int) : (NativeF32Arr, NativeIntArr) do
+  pfn drop_top(heap : NativeF32Arr, size : Int) : NativeF32Arr do
     let last = size - 1
-    down(NativeArray.set_f32(ks, 0, NativeArray.get_f32(ks, last)), NativeArray.set_int(vs, 0, NativeArray.get_int(vs, last)), 0, last)
+    let value = key(heap, last)
+    let id = cell_id(heap, last)
+    down(put(heap, 0, value, id), 0, last)
   end
 
   -- ── The march ────────────────────────────────────────────────────────────
@@ -145,53 +164,48 @@ mod Strata.Waves do
       else 0.5 *. (a +. b +. Math.sqrt(2.0 *. f *. f -. d *. d)) end
     end end end
   end
-  pfn seed(g : SeaGrid, dx : Float, dz : Float, k0 : Float, i : Int, p : NativeF32Arr, ks : NativeF32Arr, vs : NativeIntArr, size : Int) : (NativeF32Arr, NativeF32Arr, NativeIntArr, Int) do
-    if i >= g.w * g.h do (p, ks, vs, size) else
+  pfn seed(g : SeaGrid, dx : Float, dz : Float, k0 : Float, i : Int, p : NativeF32Arr, heap : NativeF32Arr, size : Int) : (NativeF32Arr, NativeF32Arr, Int) do
+    if i >= g.w * g.h do (p, heap, size) else
       let x = i % g.w
       let z = i / g.w
-      -- an edge the swell comes in across: its outward normal points against the swell
       let upwind = (x == 0 && dx > 0.01) || (x == g.w - 1 && dx < -0.01) || (z == 0 && dz > 0.01) || (z == g.h - 1 && dz < -0.01)
       if upwind && wet(g, i) do
         let v = k0 *. (cx(g, i) *. dx +. cz(g, i) *. dz)
-        match push(ks, vs, size, v, i) do
-          (k1, v1) -> seed(g, dx, dz, k0, i + 1, NativeArray.set_f32(p, i, v), k1, v1, size + 1)
-        end
-      else seed(g, dx, dz, k0, i + 1, p, ks, vs, size) end
+        let heap = push(heap, size, v, i)
+        let p = NativeArray.set_f32(p, i, v)
+        seed(g, dx, dz, k0, i + 1, p, heap, size + 1)
+      else seed(g, dx, dz, k0, i + 1, p, heap, size) end
     end
   end
-  pfn relax(g : SeaGrid, p : NativeF32Arr, done : NativeIntArr, c : Int, n : Int, ks : NativeF32Arr, vs : NativeIntArr, size : Int) : (NativeF32Arr, NativeF32Arr, NativeIntArr, Int) do
-    if n >= 4 do (p, ks, vs, size) else
+  -- Pop a cell when its four neighbours have been visited. Carry the arrays
+  -- directly across both parts of the loop to preserve their ownership.
+  pfn march(g : SeaGrid, p : NativeF32Arr, done : NativeIntArr, heap : NativeF32Arr, size : Int, c : Int, n : Int) : NativeF32Arr do
+    if n >= 4 do
+      if size <= 0 do p else
+        let value = key(heap, 0)
+        let cell = cell_id(heap, 0)
+        let heap = drop_top(heap, size)
+        if NativeArray.get_int(done, cell) == 1 || value > NativeArray.get_f32(p, cell) do
+          march(g, p, done, heap, size - 1, cell, 4)
+        else
+          let done = NativeArray.set_int(done, cell, 1)
+          march(g, p, done, heap, size - 1, cell, 0)
+        end
+      end
+    else
       let x = c % g.w + (if n == 0 do 1 else if n == 1 do 0 - 1 else 0 end end)
       let z = c / g.w + (if n == 2 do 1 else if n == 3 do 0 - 1 else 0 end end)
-      if x < 0 || z < 0 || x >= g.w || z >= g.h do relax(g, p, done, c, n + 1, ks, vs, size) else
+      if x < 0 || z < 0 || x >= g.w || z >= g.h do march(g, p, done, heap, size, c, n + 1) else
         let j = x + z * g.w
-        if NativeArray.get_int(done, j) == 1 do relax(g, p, done, c, n + 1, ks, vs, size)
-        else if !wet(g, j) do relax(g, p, done, c, n + 1, ks, vs, size)
+        if NativeArray.get_int(done, j) == 1 || !wet(g, j) do march(g, p, done, heap, size, c, n + 1)
         else
           let v = update(g, p, done, j)
           if v < NativeArray.get_f32(p, j) do
-            match push(ks, vs, size, v, j) do
-              (k1, v1) -> relax(g, NativeArray.set_f32(p, j, v), done, c, n + 1, k1, v1, size + 1)
-            end
-          else relax(g, p, done, c, n + 1, ks, vs, size) end
-        end end
-      end
-    end
-  end
-  pfn march(g : SeaGrid, p : NativeF32Arr, done : NativeIntArr, ks : NativeF32Arr, vs : NativeIntArr, size : Int) : NativeF32Arr do
-    if size <= 0 do p else
-      let key = NativeArray.get_f32(ks, 0)
-      let c = NativeArray.get_int(vs, 0)
-      match drop_top(ks, vs, size) do
-        (k1, v1) ->
-          -- a cell's stale heap entries (it was pushed again with a lower phase) are passed over
-          if NativeArray.get_int(done, c) == 1 || key > NativeArray.get_f32(p, c) do march(g, p, done, k1, v1, size - 1)
-          else
-            let done = NativeArray.set_int(done, c, 1)
-            match relax(g, p, done, c, 0, k1, v1, size - 1) do
-              (p2, k2, v2, s2) -> march(g, p2, done, k2, v2, s2)
-            end
-          end
+            let heap = push(heap, size, v, j)
+            let p = NativeArray.set_f32(p, j, v)
+            march(g, p, done, heap, size + 1, c, n + 1)
+          else march(g, p, done, heap, size, c, n + 1) end
+        end
       end
     end
   end
@@ -314,10 +328,9 @@ mod Strata.Waves do
     let n = w * h
     let g : SeaGrid = { w: w, h: h, x0: x0, z0: z0, cell: cell, depth: depth, k: wavenumbers(depth, omega, NativeArray.make_f32(n, 0.0), 0, n) }
     -- a cell goes into the heap as a seed and each time a neighbour's finishing lowers it: five times at most
-    let ks = NativeArray.make_f32(5 * n + 4, 0.0)
-    let vs = NativeArray.make_int(5 * n + 4, 0)
-    let (p, ks, vs, size) = seed(g, ux, uz, k0, 0, NativeArray.make_f32(n, far()), ks, vs, 0)
-    let p = march(g, p, NativeArray.make_int(n, 0), ks, vs, size)
+    let heap = NativeArray.make_f32(4 * (5 * n + 4), 0.0)
+    let (p, heap, size) = seed(g, ux, uz, k0, 0, NativeArray.make_f32(n, far()), heap, 0)
+    let p = march(g, p, NativeArray.make_int(n, 0), heap, size, 0, 4)
     let sea = if height > 0.01 do height else 0.01 end
     let sh = shelters(g, p, ux, uz, sea, NativeArray.make_f32(n, 1.0), 0)
     let r = float_to_int(Math.floor(0.5 *. wavelength /. cell +. 0.5))
