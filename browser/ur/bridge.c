@@ -26,7 +26,7 @@ int64_t march_poly_compare(void *left, void *right) {
 }
 
 /* Roots retained between commands. */
-static void *city, *motion, *day_work, *coast, *coast_work;
+static void *city, *motion, *day_work, *prior_day_city, *coast, *coast_work;
 static void *restore_trips, *restore_route, *emergency_coast;
 static int restoring_save;
 static int emergency_flags, emergency_streets, emergency_ms;
@@ -76,8 +76,11 @@ double ur_motion_time(void) { return traffic_time; }
 double ur_motion_dt(void) { return traffic_dt; }
 static int tool, selected, end_parcel, crossing_built;
 static int32_t info[3];
+enum { SETTLE_IDLE, SETTLE_DAY, SETTLE_MONTH };
 static int settling;
 static int32_t pending_month;
+static int completed_day;
+static int day_scene_changed;
 static int32_t sand_day;
 static int sea_storms = 2;
 static int next_sea_storms;
@@ -90,9 +93,9 @@ static int32_t parcels[2640 * 3], buildings[2640];
 static uint8_t landings[2640];
 static uint32_t snapshot_revision;
 static void collect_city(void) {
-    enum { CITY_ROOTS = 8 };
+    enum { CITY_ROOTS = 9 };
     void *roots[CITY_ROOTS + UNDO_LIMIT] = {
-        city, motion, day_work, coast, coast_work, restore_trips, restore_route, emergency_coast
+        city, motion, day_work, prior_day_city, coast, coast_work, restore_trips, restore_route, emergency_coast
     };
     for (unsigned i = 0; i < undo_count; i++) roots[CITY_ROOTS + i] = undo_cities[i];
     march_wasm_heap_collect(roots, CITY_ROOTS + undo_count);
@@ -142,6 +145,12 @@ void ur_save_coast_work(void *work) {
 
 int64_t ur_day_pending(void) { return day_work != NULL; }
 void *ur_day_work(void) { return day_work; }
+int64_t ur_track_day_scene(void) { return prior_day_city != NULL; }
+void *ur_prior_day_city(void) { return prior_day_city; }
+void ur_finish_day_scene(int64_t changed) {
+    day_scene_changed = changed != 0;
+    prior_day_city = NULL;
+}
 void ur_store_day_work(void *next) {
     day_work = next;
     city = NULL;
@@ -151,6 +160,7 @@ void ur_publish_day(void *next, int64_t month) {
     city = next;
     day_work = NULL;
     pending_month = (int32_t)month;
+    completed_day = 1;
 }
 
 void ur_publish_landings(const void *array) {
@@ -190,6 +200,7 @@ void ur_publish(void *next, const void *heights, const void *roads, const void *
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 EXPORT(ur_sand_day) int32_t ur_sand_day(void) { return sand_day; }
+EXPORT(ur_day_scene_changed) int ur_day_scene_changed(void) { return day_scene_changed; }
 static void run_command(int command) {
     tool = command;
     march_entry();
@@ -198,32 +209,35 @@ static void run_command(int command) {
 
 static int has_idle_city(void) { return city && !settling; }
 
-static int begin_month(void) {
+static int begin_settlement(int mode) {
     if (!has_idle_city() || info[0] < 0) return 0;
     pending_month = info[1];
+    prior_day_city = mode == SETTLE_DAY ? city : NULL;
+    day_scene_changed = 0;
     selected = 0;
-    settling = 1;
+    settling = mode;
     return 1;
 }
 
-enum { MONTH_PENDING = 1, MONTH_SETTLED = 2 };
-static int step_month(void) {
-    if (!settling) return 0;
+enum { SETTLEMENT_PENDING = 1, SETTLEMENT_DONE = 2 };
+static int step_settlement(int mode) {
+    if (settling != mode) return 0;
     /* Return to the collector between phases and publish the snapshot once. */
+    completed_day = 0;
     run_command(DAY_ADVANCE);
-    if (pending_month == info[1]) return MONTH_PENDING;
+    if (!completed_day || (mode == SETTLE_MONTH && pending_month == info[1])) return SETTLEMENT_PENDING;
     run_command(REFRESH_SETTLED_CITY);
     street_clock = initial_clock / 1000.0;
-    settling = 0;
-    return MONTH_SETTLED;
+    settling = SETTLE_IDLE;
+    return SETTLEMENT_DONE;
 }
 
 EXPORT(ur_step) int ur_step(int action, int parcel) {
     if (settling || (!city && (action < -4 || action >= 0)) || (city && action < 0) || action > 3 ||
         (action > 0 && (parcel < 0 || parcel >= 2640))) return 0;
     if (action == 0) {
-        if (!begin_month()) return 0;
-        while (step_month() == MONTH_PENDING) {}
+        if (!begin_settlement(SETTLE_MONTH)) return 0;
+        while (step_settlement(SETTLE_MONTH) == SETTLEMENT_PENDING) {}
         return 1;
     }
     int founding = !city || info[0] < 0;
@@ -287,12 +301,27 @@ EXPORT(ur_insolvency_notice) uintptr_t ur_insolvency_notice(void) {
     return insolvency_notice[0] ? (uintptr_t)insolvency_notice : 0;
 }
 
-static int32_t overview[10];
+static int32_t calendar[7];
+static char calendar_weekday[8], calendar_weather[32];
+
+void ur_publish_calendar(int64_t day, int64_t days, int64_t day_ms, int64_t temperature, int64_t soil_moisture,
+                         void *weekday, void *weather) {
+    copy_text(calendar_weekday, sizeof calendar_weekday, weekday);
+    copy_text(calendar_weather, sizeof calendar_weather, weather);
+    const int32_t values[] = { day, days, day_ms, temperature, soil_moisture,
+        (int32_t)(uintptr_t)calendar_weekday, (int32_t)(uintptr_t)calendar_weather };
+    memcpy(calendar, values, sizeof calendar);
+}
+
+EXPORT(ur_calendar) uintptr_t ur_calendar(void) { return (uintptr_t)calendar; }
+
+static int32_t overview[13];
 static char overview_text[384];
 
 void ur_publish_overview(int64_t step, int64_t residents, int64_t employed, int64_t jobs,
                          int64_t housing, int64_t shops, int64_t work,
-                         void *title, void *instruction, void *detail) {
+                         void *title, void *instruction, void *detail,
+                         int64_t unemployed, int64_t projected_net, int64_t revenue) {
     const int32_t values[] = { step, residents, employed, jobs, housing, shops, work };
     memcpy(overview, values, sizeof values);
     void *texts[] = { title, instruction, detail };
@@ -301,6 +330,9 @@ void ur_publish_overview(int64_t step, int64_t residents, int64_t employed, int6
         overview[7 + i] = (int32_t)(uintptr_t)(overview_text + used);
         used += copy_text(overview_text + used, sizeof overview_text - used, texts[i]);
     }
+    overview[10] = (int32_t)unemployed;
+    overview[11] = (int32_t)projected_net;
+    overview[12] = (int32_t)revenue;
 }
 
 EXPORT(ur_overview) uintptr_t ur_overview(void) { return (uintptr_t)overview; }
@@ -518,7 +550,7 @@ EXPORT(ur_undo) int ur_undo(void) {
 
 enum { UR_ABI_VERSION = 1, COMMAND_HEADER_WORDS = 2, PLAN_WORDS = 10 };
 enum { START_CITY = 1, FOUND_HARBOUR, ADVANCE_MONTH, PLAN_BUILD, EDIT_FACILITY, UNDO_EDIT,
-       BEGIN_MONTH, STEP_MONTH };
+       BEGIN_MONTH, STEP_MONTH, BEGIN_DAY, STEP_DAY };
 static int32_t command_buffer[COMMAND_HEADER_WORDS + PLAN_WORDS + PIN_LIMIT * 2];
 
 EXPORT(ur_abi_version) unsigned ur_abi_version(void) { return UR_ABI_VERSION; }
@@ -561,8 +593,10 @@ EXPORT(ur_apply_command) int ur_apply_command(unsigned words) {
       case PLAN_BUILD: return apply_plan_command(args, length);
       case EDIT_FACILITY: return length == 2 && ur_facility_action(args[0], args[1]);
       case UNDO_EDIT: return length == 0 && ur_undo();
-      case BEGIN_MONTH: return length == 0 && begin_month();
-      case STEP_MONTH: return length == 0 ? step_month() : 0;
+      case BEGIN_MONTH: return length == 0 && begin_settlement(SETTLE_MONTH);
+      case STEP_MONTH: return length == 0 ? step_settlement(SETTLE_MONTH) : 0;
+      case BEGIN_DAY: return length == 0 && begin_settlement(SETTLE_DAY);
+      case STEP_DAY: return length == 0 ? step_settlement(SETTLE_DAY) : 0;
       default: return 0;
     }
 }
@@ -596,6 +630,14 @@ int64_t ur_saved_speed(void) { return desktop_speed; }
 void ur_browser_load_time_controls(int64_t paused, int64_t speed) {
     desktop_paused = paused;
     desktop_speed = speed;
+}
+EXPORT(ur_game_paused) int ur_game_paused(void) { return desktop_paused; }
+EXPORT(ur_game_speed) int ur_game_speed(void) { return desktop_speed; }
+EXPORT(ur_set_game_speed) int ur_set_game_speed(int speed) {
+    if (!snapshot_revision || speed < 0 || speed > 3) return 0;
+    desktop_paused = speed == 0;
+    if (!desktop_paused) desktop_speed = speed;
+    return 1;
 }
 void ur_browser_load_camera(double cx, double cz, double zoom, double yaw) {
     saved_camera[0] = cx;
