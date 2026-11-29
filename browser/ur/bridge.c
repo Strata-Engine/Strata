@@ -27,7 +27,7 @@ int64_t march_poly_compare(void *left, void *right) {
 
 /* Roots retained between commands. */
 static void *city, *motion, *day_work, *coast, *coast_work;
-static void *restore_trips, *restore_route;
+static void *restore_trips, *restore_route, *emergency_coast;
 static int restoring_save;
 static int emergency_flags, emergency_streets, emergency_ms;
 static uint8_t eruption_lots[2640];
@@ -56,6 +56,10 @@ void ur_mark_eruption(int64_t lot) {
 }
 int64_t ur_emergency_streets(void) { return emergency_streets; }
 int64_t ur_emergency_ms(void) { return emergency_ms; }
+int64_t ur_has_emergency_coast(void) { return emergency_coast != NULL; }
+void *ur_load_emergency_coast(void) { return emergency_coast; }
+void ur_save_emergency_coast(void *work) { emergency_coast = work; }
+void ur_clear_emergency_coast(void) { emergency_coast = NULL; }
 int64_t ur_history_length(void) { return undo_count; }
 void *ur_history_city(int64_t index) { return undo_cities[index]; }
 void ur_update_history(int64_t index, void *next) { undo_cities[index] = next; }
@@ -77,9 +81,12 @@ static int32_t parcels[2640 * 3], buildings[2640];
 static uint8_t landings[2640];
 static uint32_t snapshot_revision;
 static void collect_city(void) {
-    void *roots[7 + UNDO_LIMIT] = { city, motion, day_work, coast, coast_work, restore_trips, restore_route };
-    for (unsigned i = 0; i < undo_count; i++) roots[7 + i] = undo_cities[i];
-    march_wasm_heap_collect(roots, 7 + undo_count);
+    enum { CITY_ROOTS = 8 };
+    void *roots[CITY_ROOTS + UNDO_LIMIT] = {
+        city, motion, day_work, coast, coast_work, restore_trips, restore_route, emergency_coast
+    };
+    for (unsigned i = 0; i < undo_count; i++) roots[CITY_ROOTS + i] = undo_cities[i];
+    march_wasm_heap_collect(roots, CITY_ROOTS + undo_count);
 }
 
 __attribute__((export_name("ur_live_bytes")))
@@ -589,7 +596,8 @@ EXPORT(ur_step_emergencies) int ur_step_emergencies(unsigned milliseconds, int s
     emergency_streets = streets != 0;
     if (emergency_streets) traffic_time += milliseconds * desktop_speed / 1000.0;
     const uint32_t revision = snapshot_revision;
-    run_command(EMERGENCY_COMMAND);
+    // An eruption that reshapes the shelf needs the same staged survey as settlement.
+    do { run_command(EMERGENCY_COMMAND); } while (emergency_coast);
     return revision != snapshot_revision;
 }
 /* Each batch covers four parcels, six layers of at most 4096 quads each.

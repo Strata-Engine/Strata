@@ -40,6 +40,10 @@ mod UrBrowser do
     fn emergency_streets() : Int = "ur_emergency_streets"
     fn emergency_ms() : Int = "ur_emergency_ms"
     fn emergency_speed() : Int = "ur_event_speed"
+    fn has_emergency_coast() : Int = "ur_has_emergency_coast"
+    fn load_emergency_coast() : CoastWork = "ur_load_emergency_coast"
+    fn save_emergency_coast(work : CoastWork) : Unit = "ur_save_emergency_coast"
+    fn clear_emergency_coast() : Unit = "ur_clear_emergency_coast"
     fn history_length() : Int = "ur_history_length"
     fn history_city(index : Int) : Ur.Sim.City = "ur_history_city"
     fn update_history(index : Int, city : Ur.Sim.City) : Unit = "ur_update_history"
@@ -190,7 +194,7 @@ mod UrBrowser do
     end
   end
 
-  pfn advance_emergencies(c : Ur.Sim.City, previous : Motion) : Unit do
+  pfn advance_emergencies(c : Ur.Sim.City, previous : Motion, ocean : Option(Ur.Ocean.Field)) : Unit do
     let milliseconds = emergency_ms()
     let clock = street_clock()
     let phase = street_phase(clock)
@@ -198,7 +202,7 @@ mod UrBrowser do
       step_streets(c, previous, phase, motion_time(), int_to_float(milliseconds * emergency_speed()) /. 1000.0)
     else previous end
     if Ur.Session.has_vent(c) do
-      let step = Ur.Session.step_eruption(c, m.eruption, milliseconds)
+      let step = Ur.Session.step_eruption(c, m.eruption, milliseconds, ocean)
       let before = m.eruption.time
       let after = step.eruption.time
       let terrain = step.settled || !List.is_empty(step.burns)
@@ -221,14 +225,30 @@ mod UrBrowser do
     else publish_motion(c, m) end
   end
 
+  pfn step_coast_field(work : Ur.Ocean.FieldWork) : CoastWork do
+    match Ur.Ocean.step_field(work) do
+      ContinueField(next) -> SurveyCoast(next)
+      CompletedField(field) -> MeasureCoast(field)
+    end
+  end
+
+  pfn step_emergencies(c : Ur.Sim.City, motion : Motion) : Unit do
+    if has_emergency_coast() != 0 do
+      match load_emergency_coast() do
+        SurveyCoast(work) -> save_emergency_coast(step_coast_field(work))
+        MeasureCoast(field) ->
+          advance_emergencies(c, motion, Some(field))
+          clear_emergency_coast()
+      end
+    else if Ur.Session.subsea_eruption_due(c, motion.eruption, emergency_ms()) do
+      save_emergency_coast(SurveyCoast(Ur.Ocean.begin_field(c)))
+    else advance_emergencies(c, motion, None) end end
+  end
+
   pfn survey_coast(city : Ur.Sim.City) : Unit do
     if has_coast_work() == 0 do save_coast_work(SurveyCoast(Ur.Ocean.begin_field(city))) else
       match load_coast_work() do
-        SurveyCoast(work) ->
-          match Ur.Ocean.step_field(work) do
-            ContinueField(next) -> save_coast_work(SurveyCoast(next))
-            CompletedField(field) -> save_coast_work(MeasureCoast(field))
-          end
+        SurveyCoast(work) -> save_coast_work(step_coast_field(work))
         MeasureCoast(field) -> save_coast(Ur.Session.survey_coast(city, field), 0)
       end
     end
@@ -285,7 +305,7 @@ mod UrBrowser do
       let motion = load_motion()
       Ur.BrowserInspector.inspect(load(), motion.stats, parcel(), inspection_hour())
     else if tool == 17 do Ur.BrowserInspector.edit_facility(load(), parcel(), facility_action())
-    else if tool == 18 do advance_emergencies(load(), load_motion())
+    else if tool == 18 do step_emergencies(load(), load_motion())
     else if tool == 13 do
       let m = load_motion()
       let trips = if Citizens.has_evacuation(m.citizens) do Citizens.evacuation_trips(Citizens.snapshot(m.citizens)) else Nil end

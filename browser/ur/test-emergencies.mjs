@@ -49,6 +49,13 @@ for (const [name, field] of [['volcano', 'basalt'], ['subsea', 'subsea_depths']]
   assert.deepEqual(byParcel(settled.game.city[field]), byParcel(expected.game.city[field]), `${name} terrain must match native`);
 }
 
+const growingShelf = await open(read('subsea'));
+growingShelf.core.ur_pause_emergencies(0);
+tick(growingShelf.core, 10);
+assert.equal(growingShelf.save().game.city.volcano_ms, 53000);
+assert.ok(growingShelf.core.memory.buffer.byteLength < 180 * 1024 * 1024,
+  'subsea cooling must leave memory for monthly settlement');
+
 const burning = JSON.parse(read('volcano'));
 const burningLot = 850, edit = 252;
 burning.game.city.volcano_ms = 12000;
