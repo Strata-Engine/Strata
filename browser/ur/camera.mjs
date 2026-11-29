@@ -10,6 +10,18 @@ const defaultAspect = 900 / 660;
 
 export const regionCamera = Object.freeze({ cx: 234, cz: 176, zoom: 345, yaw: 0.55 });
 export const trafficCamera = Object.freeze({ cx: 94, cz: 147, zoom: 38, yaw: 0.55 });
+export const fullMap = Object.freeze({ left: 0, top: 0, width: 1, height: 1, span: 1 });
+
+// Cover the canvas with square parcels, cropping along the longer map axis.
+export function planningViewport(cx, cz, span, aspect) {
+  const width = span * Math.min(1, aspect);
+  const height = span * Math.min(1, 1 / aspect);
+  return {
+    left: Math.max(0, Math.min(1 - width, cx - width / 2)),
+    top: Math.max(0, Math.min(1 - height, cz - height / 2)),
+    width, height, span,
+  };
+}
 
 export function cameraProjection({ cx, cz, zoom, yaw }, aspect = defaultAspect) {
   const sin = Math.sin(yaw), cos = Math.cos(yaw);

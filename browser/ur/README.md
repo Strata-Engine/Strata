@@ -29,14 +29,15 @@ The build uses Homebrew LLVM when available, or LLVM on `PATH`. It requires
 Clang with the wasm32 target and `wasm-ld`. Set `STRATA_WASM_CLANG` to choose
 a different Clang executable.
 
-Toggle **3D terrain** to switch between the WebGPU relief view and the top-down
-planning map. Both views edit the same city. Browsers without WebGPU open the
-planning map directly.
-The 3D view uses the desktop orthographic camera. Focus the map and use
-the arrow keys to pan, Q/E to orbit, and Home to reset. Scroll or use +/− to zoom.
-On narrow screens, use the on-screen arrow, zoom, and reset buttons in either
-view. The rotation buttons appear in 3D. Tap a tool to select it and fold the
-drawer away. Use **Remove pin** to back up one step while editing a route.
+On wide screens, toggle **3D terrain** to switch between the WebGPU relief
+view and the top-down planning map. Both views edit the same city. Browsers
+without WebGPU open the planning map directly. Focus the map and use the
+arrow keys to pan, Q/E to orbit in 3D, and Home to reset. Scroll or use +/−
+to zoom.
+On phones, drag the map to pan, tap a parcel to inspect it, and pinch to zoom.
+With a building tool selected, tap or drag to build and use two fingers to
+move the camera. Tap the selected tool again to put it away. **Undo** is on the
+planning toolbar. Use **Remove pin** to back up one step while editing a route.
 Choose **Tunnel cutaway** in Layers or press **T** to expose road tunnels in 3D.
 Choose **Inspect** and click a parcel in either view to see its simulation
 details. Eligible facilities show controls for their operations or staffing.

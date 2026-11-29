@@ -71,7 +71,7 @@ function caption(card) {
 const keyFor = row => `${row.group}/${row.page}/${row.tool}`;
 const canUse = row => !row.lock && row.kind !== 7;
 
-export function makeToolbar(root, art, onChoose) {
+export function makeToolbar(root, art, onChoose, narrow) {
   const categories = root.querySelector('#tool-categories');
   const drawer = root.querySelector('#tool-drawer');
   const title = root.querySelector('#tool-drawer-title');
@@ -85,7 +85,6 @@ export function makeToolbar(root, art, onChoose) {
   let founded = false;
   let treasury = 0;
   let expanded = false;
-  const narrow = matchMedia('(max-width: 719px), (max-width: 1000px) and (pointer: coarse)');
 
   function fitDrawer() {
     if (drawer.hidden) return;
@@ -175,8 +174,9 @@ export function makeToolbar(root, art, onChoose) {
           note.textContent = row.lock || 'This view is unavailable in the browser.';
           return;
         }
+        const isActive = chosen && keyFor(row) === keyFor(chosen);
         if (narrow.matches) expanded = false;
-        select(row.kind === 6 && row.tool !== 0 && chosen && keyFor(row) === keyFor(chosen) ? null : row);
+        select(isActive && (narrow.matches || (row.kind === 6 && row.tool !== 0)) ? null : row);
       }, 'tool-card', true)));
     fitDrawer();
     note.textContent = '';
@@ -195,8 +195,8 @@ export function makeToolbar(root, art, onChoose) {
 
   root.querySelector('#tool-close').addEventListener('click', () => {
     expanded = false;
-    if (narrow.matches) draw();
-    else { group = 0; select(null); }
+    if (!narrow.matches) group = 0;
+    select(null);
     (categories.querySelector('[aria-pressed="true"]') ?? categories.firstElementChild)?.focus({ preventScroll: true });
   });
 
@@ -207,13 +207,13 @@ export function makeToolbar(root, art, onChoose) {
       rows = nextRows;
       treasury = cash;
       founded = harbourFounded;
-      if (justFounded) {
+      if (justFounded && !narrow.matches) {
         const road = rows.find(row => row.group === 1 && row.tool === 1 && canUse(row));
         if (road) {
           group = road.group;
           page = road.page;
           chosen = road;
-          expanded = !narrow.matches;
+          expanded = true;
         }
       } else {
         chosen = selectedKey ? rows.find(row => keyFor(row) === selectedKey && canUse(row)) ?? null : null;
