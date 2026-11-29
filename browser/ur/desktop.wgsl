@@ -8,6 +8,10 @@ struct View {
   priorX: vec4f, priorY: vec4f, priorZ: vec4f, history: vec4f,
 }
 struct Light { sun: vec4f, color: vec4f, fog: vec4f }
+struct Lighting {
+  skyRays: u32, reflections: u32, streetShadows: u32, carShadows: u32,
+  buildingShadows: u32, reach: u32,
+}
 @group(0) @binding(0) var<storage, read> quads: array<Quad>;
 @group(0) @binding(1) var<uniform> view: View;
 @group(0) @binding(2) var atlas: texture_2d_array<f32>;
@@ -25,6 +29,12 @@ struct Light { sun: vec4f, color: vec4f, fog: vec4f }
 @group(0) @binding(14) var<storage, read> deckVoxels: array<u32>;
 @group(0) @binding(15) var priorSun: texture_2d<u32>;
 @group(0) @binding(16) var planning: texture_2d<u32>;
+@group(0) @binding(17) var<uniform> lighting: Lighting;
+@group(0) @binding(18) var<storage, read> hitMaterials: array<u32>;
+@group(0) @binding(19) var priorSky: texture_2d<f32>;
+
+const normals = array(vec3f(0, 1, 0), vec3f(0, -1, 0), vec3f(1, 0, 0),
+  vec3f(-1, 0, 0), vec3f(0, 0, 1), vec3f(0, 0, -1));
 
 struct Surface { world: vec3f, normal: vec3f, uv: vec2f, material: u32, landing: u32 }
 fn rotate(q: vec4f, p: vec3f) -> vec3f {
@@ -56,8 +66,7 @@ fn surface(v: u32, quad: Quad) -> Surface {
     case 4u: { local = xyz + vec3f(u, up, 1); }
     default: { local = xyz + vec3f(u, up, 0); }
   }
-  var normal = array(vec3f(0, 1, 0), vec3f(0, -1, 0), vec3f(1, 0, 0),
-    vec3f(-1, 0, 0), vec3f(0, 0, 1), vec3f(0, 0, -1))[face];
+  var normal = normals[face];
   var world = (local + vec3f(quad.origin.xyz)) * 0.25;
   if quad.words.w != 0u {
     let body = poses[quad.words.w];
@@ -138,37 +147,47 @@ fn skyFlat(n: vec3f) -> vec3f {
 
 fn headlight(world: vec3f, n: vec3f) -> vec3f {
   var color = vec3f(0);
+  let reach2 = f32(lighting.reach * lighting.reach);
   for (var i = 0u; i < u32(light.fog.z); i++) {
     let lamp = lamps[i];
     // The desktop lamp attenuation uses quarter-metre voxels.
     let toLamp = (lamp.position.xyz - world) * 4;
     let distance2 = dot(toLamp, toLamp);
     let facing = dot(n, toLamp);
-    if distance2 < 256 && facing > 0 {
+    if distance2 < reach2 && facing > 0 {
       let invDistance = inverseSqrt(max(distance2, 0.25));
       let aim = vec3f(lamp.direction.x * 0.97, -0.24, lamp.direction.z * 0.97);
-      let cone = smoothstep(0.70, 0.94, dot(aim, -toLamp) * invDistance);
-      let falloff = (1 - smoothstep(64, 256, distance2)) * 140 / (distance2 + 16);
-      color += emission[u32(lamp.direction.w)].rgb * facing * invDistance * falloff * cone;
+      let beam = lamp.position.w == 0;
+      let cone = select(1.0, smoothstep(0.70, 0.94, dot(aim, -toLamp) * invDistance), beam);
+      if cone > 0 && (lighting.carShadows == 0u || lampVisible(world, n, toLamp, distance2)) {
+        let falloff = (1 - smoothstep(0.25 * reach2, reach2, distance2)) * select(48.0, 140.0, beam) / (distance2 + 16);
+        color += emission[u32(lamp.direction.w)].rgb * facing * invDistance * falloff * cone;
+      }
     }
   }
   return color;
 }
 
-fn streetLight(world: vec3f, n: vec3f) -> vec3f {
+fn standingLight(world: vec3f, n: vec3f) -> vec3f {
   let lot = vec2i(floor(world.xz / 8));
   let size = vec2i(view.map.xy);
   if any(lot < vec2i(0)) || any(lot >= size) { return vec3f(0); }
   let range = lampCells[lot.x + lot.y * size.x];
   var color = vec3f(0);
+  let reach2 = f32(lighting.reach * lighting.reach);
   for (var i = range.x; i < range.x + range.y; i++) {
     let lamp = lampList[i];
     let toLamp = (lamp.xyz - world) * 4;
     let distance2 = dot(toLamp, toLamp);
     let facing = dot(n, toLamp);
-    if distance2 < 256 && facing > 0 {
-      let falloff = (1 - smoothstep(64, 256, distance2)) * 140 / (distance2 + 16);
-      color += emission[u32(lamp.w)].rgb * facing * inverseSqrt(max(distance2, 0.25)) * falloff;
+    if distance2 < reach2 && facing > 0 {
+      let material = u32(lamp.w);
+      let shadow = (lighting.streetShadows != 0u && material == 28u) ||
+        (lighting.buildingShadows != 0u && (material == 26u || material == 27u));
+      if !shadow || lampVisible(world, n, toLamp, distance2) {
+        let falloff = (1 - smoothstep(0.25 * reach2, reach2, distance2)) * 140 / (distance2 + 16);
+        color += emission[material].rgb * facing * inverseSqrt(max(distance2, 0.25)) * falloff;
+      }
     }
   }
   return color;
@@ -183,9 +202,20 @@ fn boxExit(origin: vec3f, inv: vec3f, low: vec3f, size: vec3f) -> f32 {
   return min(t.x, min(t.y, t.z));
 }
 
+fn hitFace(origin: vec3f, inv: vec3f, voxel: vec3i) -> u32 {
+  let low = vec3f(voxel);
+  let entry = (select(low + 1, low, inv >= vec3f(0)) - origin) * inv;
+  if entry.x >= max(entry.y, entry.z) { return select(2u, 3u, inv.x > 0); }
+  if entry.y >= entry.z { return select(0u, 1u, inv.y > 0); }
+  return select(4u, 5u, inv.z > 0);
+}
+
+struct RayHit { distance: f32, face: u32, voxel: vec3i, normal: vec3f, deck: bool }
+const missed = RayHit(-1, 0u, vec3i(0), vec3f(0), false);
+
 // Walk the desktop deck bitfield in its own voxel coordinates. As on
 // desktop, ignore the first contact when starting on the body's surface.
-fn deckBlocks(base: u32, origin: vec3f, direction: vec3f) -> bool {
+fn traceDeck(base: u32, origin: vec3f, direction: vec3f, reach: f32) -> RayHit {
   let body = poses[deckVoxels[base]];
   let scale = body.positionScale.w;
   let inverse = vec4f(-body.rotation.xyz, body.rotation.w);
@@ -198,8 +228,8 @@ fn deckBlocks(base: u32, origin: vec3f, direction: vec3f) -> bool {
   let lo = min(a, b);
   let hi = max(a, b);
   var t = max(0, max(lo.x, max(lo.y, lo.z)));
-  let end = min(96 / scale, min(hi.x, min(hi.y, hi.z)));
-  if t >= end { return false; }
+  let end = min(reach * 0.25 / scale, min(hi.x, min(hi.y, hi.z)));
+  if t >= end { return missed; }
   var v = clamp(vec3i(floor(o + d * (t + 0.0001))), vec3i(0), dims - 1);
   let step = vec3i(sign(d));
   let jump = abs(inv);
@@ -207,7 +237,10 @@ fn deckBlocks(base: u32, origin: vec3f, direction: vec3f) -> bool {
   for (var i = 0; i < 72; i++) {
     if t > end || any(v < vec3i(0)) || any(v >= dims) { break; }
     let row = deckVoxels[base + 4 + u32(v.z * 4 + v.y)];
-    if t > 0.05 && (row & (1u << u32(v.x))) != 0 { return true; }
+    if t > 0.05 && (row & (1u << u32(v.x))) != 0 {
+      let face = hitFace(o, inv, v);
+      return RayHit(t * scale * 4, face, v, rotate(body.rotation, normals[face]), true);
+    }
     if next.x < next.y && next.x < next.z {
       v.x += step.x; t = next.x; next.x += jump.x;
     } else if next.y < next.z {
@@ -216,20 +249,22 @@ fn deckBlocks(base: u32, origin: vec3f, direction: vec3f) -> bool {
       v.z += step.z; t = next.z; next.z += jump.z;
     }
   }
-  return false;
+  return missed;
 }
 
 // Ur uses opaque light classes for terrain and buildings. Empty 32-voxel
 // layers and 8³ blocks can be crossed without walking their voxels.
-fn voxelBlocks(origin: vec3f, direction: vec3f) -> bool {
+fn traceVoxels(origin: vec3f, direction: vec3f, reach: f32, steps: u32) -> RayHit {
   let d = noZero(direction);
   let inv = 1 / d;
   let size = vec2i(view.map.xy);
   var t = 0.0;
   var lastCell = -1;
   var base = 0u;
-  for (var step = 0; step < 160; step++) {
-    if t >= 384 { break; }
+  var deck = missed;
+  var end = reach;
+  for (var step = 0u; step < steps; step++) {
+    if t >= end { break; }
     let p = origin + d * t;
     let voxel = vec3i(floor(p));
     let chunk = voxel >> vec3u(5);
@@ -243,7 +278,11 @@ fn voxelBlocks(origin: vec3f, direction: vec3f) -> bool {
       let start = deckVoxels[u32(cell) * 2];
       let length = deckVoxels[u32(cell) * 2 + 1];
       for (var i = 0u; i < length; i++) {
-        if deckBlocks(deckVoxels[start + i], origin, d) { return true; }
+        let hit = traceDeck(deckVoxels[start + i], origin, d, end);
+        if hit.distance >= 0 {
+          deck = hit;
+          end = hit.distance;
+        }
       }
     }
     let local = voxel & vec3i(31);
@@ -261,7 +300,10 @@ fn voxelBlocks(origin: vec3f, direction: vec3f) -> bool {
         span = vec3f(8);
       } else {
         let column = solidVoxels[base + 68 + u32(local.z * 32 + local.x)];
-        if (column & (1u << u32(local.y))) != 0 { return true; }
+        if (column & (1u << u32(local.y))) != 0 {
+          let face = hitFace(origin, inv, voxel);
+          return RayHit(t, face, voxel, normals[face], false);
+        }
         if d.y > 0 {
           let higher = column & (0xffffffffu << u32(local.y));
           // In this column we can cross directly to the next solid voxel
@@ -273,7 +315,14 @@ fn voxelBlocks(origin: vec3f, direction: vec3f) -> bool {
     }
     t = max(boxExit(origin, inv, edge, span), t) + 0.001;
   }
-  return false;
+  return deck;
+}
+
+fn lampVisible(world: vec3f, n: vec3f, toLamp: vec3f, distance2: f32) -> bool {
+  let distance = sqrt(distance2);
+  // The light's own fixture never shadows it. Stop 2.5 voxels short.
+  if distance <= 2.6 { return true; }
+  return traceVoxels(world * 4 + n * 0.02, toLamp / distance, distance - 2.5, 96u).distance < 0;
 }
 
 fn rasterVisibility(world: vec3f, normal: vec3f) -> f32 {
@@ -282,61 +331,138 @@ fn rasterVisibility(world: vec3f, normal: vec3f) -> f32 {
   return textureSampleCompareLevel(shadowMap, shadowSampler, uv, sunAt.z);
 }
 
-// Match the desktop's hash and angular radius for a point on the sun disc.
-fn sunToward(pixel: vec2u, frame: u32) -> vec3f {
-  var h = pixel.x * 1973u + pixel.y * 9277u + frame * 26699u;
+// The desktop hash gives each ray an independent pair of samples.
+fn rand2(pixel: vec2u, frame: u32, salt: u32) -> vec2f {
+  var h = pixel.x * 1973u + pixel.y * 9277u + frame * 26699u + salt * 7919u;
   h = (h ^ (h >> 16)) * 0x7feb352du;
   h = (h ^ (h >> 15)) * 0x846ca68bu;
   h ^= h >> 16;
   var k = h * 0x9e3779b9u + 0x85ebca6bu;
   k = (k ^ (k >> 16)) * 0x7feb352du;
   k ^= k >> 15;
+  return vec2f(f32(h & 65535u), f32(k & 65535u)) / 65536;
+}
+
+fn sunToward(pixel: vec2u, frame: u32) -> vec3f {
+  let sample = rand2(pixel, frame, 0u);
   let sun = light.sun.xyz;
   let basis = select(vec3f(1, 0, 0), vec3f(0, 1, 0), abs(sun.y) < 0.9);
   let a = normalize(cross(sun, basis));
   let b = cross(sun, a);
-  let radius = sqrt(f32(h & 65535u) / 65536) * 0.02;
-  let angle = f32(k & 65535u) / 65536 * 6.2831853;
+  let radius = sqrt(sample.x) * 0.02;
+  let angle = sample.y * 6.2831853;
   return normalize(sun + (a * cos(angle) + b * sin(angle)) * radius);
 }
 
-fn sunlight(v: Vertex, normal: vec3f) -> vec2f {
-  if dot(normal, light.sun.xyz) <= 0 || light.color.r <= 0 { return vec2f(0); }
-  let frame = u32(view.map.w);
-  let pixel = vec2u(v.position.xy);
-  var old = vec2f(0);
-  if view.history.x > 0 && v.surfaceId != 0u {
-    var texel = vec2i(pixel);
-    var depth = v.position.z;
-    if view.history.z == 0 {
-      let world = vec4f(v.world, 1);
-      let clip = vec2f(dot(view.priorX, world), dot(view.priorY, world));
-      let uv = clip * vec2f(0.5, -0.5) + 0.5;
-      texel = vec2i(floor(uv * vec2f(textureDimensions(priorSun))));
-      depth = dot(view.priorZ, world);
-    }
-    if all(texel >= vec2i(0)) && all(texel < vec2i(textureDimensions(priorSun))) {
-      let previous = textureLoad(priorSun, texel, 0).x;
-      let previousDepth = f32((previous >> 17) & 4095u) / 4095;
-      if abs(previousDepth - depth) < 0.00045 && (previous >> 29) == v.surfaceId {
-        old = vec2f(f32(previous & 1023u) / 1023, f32((previous >> 10) & 127u));
-      }
-    }
+struct PriorSample { sun: vec2f, sky: vec4f }
+
+fn previousSample(v: Vertex) -> PriorSample {
+  let empty = PriorSample(vec2f(0), vec4f(0));
+  if view.history.x == 0 || v.surfaceId == 0u { return empty; }
+  var texel = vec2i(v.position.xy);
+  var depth = v.position.z;
+  if view.history.z == 0 {
+    let world = vec4f(v.world, 1);
+    let clip = vec2f(dot(view.priorX, world), dot(view.priorY, world));
+    let uv = clip * vec2f(0.5, -0.5) + 0.5;
+    texel = vec2i(floor(uv * vec2f(textureDimensions(priorSun))));
+    depth = dot(view.priorZ, world);
   }
+  if any(texel < vec2i(0)) || any(texel >= vec2i(textureDimensions(priorSun))) { return empty; }
+  let previous = textureLoad(priorSun, texel, 0).x;
+  let previousDepth = f32((previous >> 17) & 4095u) / 4095;
+  if abs(previousDepth - depth) >= 0.00045 || (previous >> 29) != v.surfaceId { return empty; }
+  var sky = vec4f(0);
+  if lighting.skyRays != 0u { sky = textureLoad(priorSky, texel, 0); }
+  return PriorSample(vec2f(f32(previous & 1023u) / 1023, f32((previous >> 10) & 127u)), sky);
+}
+
+fn traceThisFrame(pixel: vec2u, frame: u32) -> bool {
   let tile = pixel >> vec2u(3);
   let side = max(1u, u32(view.history.w));
   let mask = side - 1u;
-  let selected = ((tile.x & mask) + side * (tile.y & mask)) == (frame & (side * side - 1u));
+  return ((tile.x & mask) + side * (tile.y & mask)) == (frame & (side * side - 1u));
+}
+
+fn sunlight(v: Vertex, normal: vec3f, old: vec2f, selected: bool) -> vec2f {
+  if dot(normal, light.sun.xyz) <= 0 || light.color.r <= 0 { return vec2f(0); }
   if old.y > 0 && !selected { return old; }
   let origin = v.world * 4 + normal * 0.02;
-  let visible = select(1.0, 0.0, voxelBlocks(origin, sunToward(pixel, frame)));
+  let direction = sunToward(vec2u(v.position.xy), u32(view.map.w));
+  let visible = select(1.0, 0.0, traceVoxels(origin, direction, 384, 160u).distance >= 0);
   let kept = min(old.y, view.history.y);
   return vec2f(mix(old.x, visible, 1 / (kept + 1)), kept + 1);
 }
 
-fn sunHighlight(n: vec3f, towardEye: vec3f, material: u32, visibility: f32) -> vec3f {
+fn hitMaterial(hit: RayHit) -> u32 {
+  // Raised deck shadows use the Ur.Scene road shape.
+  if hit.deck { return 4u; }
+  let chunk = hit.voxel >> vec3u(5);
+  let cell = u32((chunk.z * i32(view.map.x) + chunk.x) * 4 + chunk.y);
+  let local = vec3u(hit.voxel & vec3i(31));
+  let voxel = (local.y << 10) | (local.z << 5) | local.x;
+  let key = (voxel << 3) | hit.face;
+  let first = hitMaterials[cell * 2];
+  let end = first + hitMaterials[cell * 2 + 1];
+  var low = first;
+  var high = end;
+  // Use the first material after the key, so overlaps use the last material
+  // in the sorted entries for their face.
+  while low < high {
+    let middle = (low + high) / 2u;
+    if (hitMaterials[middle] >> 8) <= key { low = middle + 1u; }
+    else { high = middle; }
+  }
+  if low > first {
+    let entry = hitMaterials[low - 1u];
+    if (entry >> 11) == voxel { return entry & 255u; }
+  }
+  if low < end {
+    let entry = hitMaterials[low];
+    if (entry >> 11) == voxel { return entry & 255u; }
+  }
+  // A renderer-only face can be absent on the coarse shadow shape's surface.
+  return 8u;
+}
+
+fn hitAlbedo(material: u32) -> vec3f {
+  return textureSampleLevel(atlas, filteredTiles, vec2f(0.5), i32(material), 4).rgb;
+}
+
+fn skyLighting(v: Vertex, n: vec3f, old: vec4f, selected: bool) -> vec4f {
+  if lighting.skyRays == 0u { return vec4f(skyFlat(n), 0); }
+  if old.w > 0 && !selected { return old; }
+  let up = select(vec3f(1, 0, 0), vec3f(0, 1, 0), abs(n.y) < 0.9);
+  let a = normalize(cross(n, up));
+  let b = cross(n, a);
+  let origin = v.world * 4 + n * 0.02;
+  let pixel = vec2u(v.position.xy);
+  let frame = u32(view.map.w);
+  var gathered = vec3f(0);
+  for (var i = 0u; i < lighting.skyRays; i++) {
+    let r = rand2(pixel, frame, 1u + i);
+    let radius = sqrt(r.x);
+    let angle = r.y * 6.2831853;
+    let direction = a * (radius * cos(angle)) + b * (radius * sin(angle)) + n * sqrt(1 - r.x);
+    let hit = traceVoxels(origin, direction, 48, 40u);
+    if hit.distance < 0 { gathered += skyBase(direction); }
+    else {
+      // Like the desktop sky pass, shade one diffuse bounce and gather
+      // emission from the direct lamps separately.
+      let direct = light.color.rgb * max(dot(hit.normal, light.sun.xyz), 0) * 0.5;
+      gathered += hitAlbedo(hitMaterial(hit)) * (direct + skyFlat(hit.normal));
+    }
+  }
+  let kept = min(old.w, view.history.y);
+  return vec4f(mix(old.rgb, gathered / f32(lighting.skyRays), 1 / (kept + 1)), kept + 1);
+}
+
+fn surfaceRoughness(material: u32) -> f32 {
+  return select(select(245.0, 116.0, material == 9u || material == 19u), 65.0, material == 3u) / 255;
+}
+
+fn sunHighlight(n: vec3f, towardEye: vec3f, roughness: f32, visibility: f32) -> vec3f {
   if dot(n, light.sun.xyz) <= 0 || visibility <= 0 { return vec3f(0); }
-  let roughness = select(select(245.0, 116.0, material == 9u || material == 19u), 65.0, material == 3u) / 255;
   let gloss = 1 - roughness;
   let h = normalize(light.sun.xyz + towardEye);
   let power = exp2(1 + 11 * gloss);
@@ -365,6 +491,31 @@ fn fogged(lit: vec3f, delta: vec3f) -> vec3f {
   let distance = length(delta);
   let fog = clamp((distance - light.fog.x) / max(light.fog.y - light.fog.x, 0.001), 0, 1);
   return mix(lit, skyBase(normalize(vec3f(delta.x, distance * 0.04, delta.z))), fog * fog);
+}
+
+fn mirrorShare(n: vec3f, towardEye: vec3f, headOn: f32) -> f32 {
+  let grazing = 1 - clamp(dot(n, towardEye), 0, 1);
+  return headOn + (1 - headOn) * pow(grazing, 5);
+}
+
+fn mirrorDirection(n: vec3f, towardEye: vec3f) -> vec3f {
+  let direction = reflect(-towardEye, n);
+  return normalize(direction + n * max(0.03 - dot(direction, n), 0));
+}
+
+fn reflected(world: vec3f, n: vec3f, direction: vec3f) -> vec3f {
+  let origin = world * 4 + n * 0.02;
+  let hit = traceVoxels(origin, direction, 400, 200u);
+  if hit.distance < 0 { return skyColor(direction); }
+  let at = origin + direction * hit.distance;
+  let ndl = max(dot(hit.normal, light.sun.xyz), 0);
+  var direct = vec3f(0);
+  if ndl > 0 && traceVoxels(at + hit.normal * 0.02, light.sun.xyz, 384, 160u).distance < 0 {
+    direct = light.color.rgb * ndl;
+  }
+  let material = hitMaterial(hit);
+  let lit = hitAlbedo(material) * (direct + skyFlat(hit.normal)) + emission[material].rgb * 5;
+  return fogged(lit, at * 0.25 - view.eye.xyz);
 }
 
 struct SkyVertex {
@@ -401,39 +552,78 @@ fn tintPlan(base: vec3f, marks: u32) -> vec3f {
   return color;
 }
 
-@fragment fn seaFragment(v: SeaVertex) -> @location(0) vec4f {
-  let marks = parcelMarks(v.world);
-  if (marks & 8u) != 0u { discard; }
+fn seaLight(v: SeaVertex) -> vec3f {
   let n = vec3f(0, 1, 0);
   let direct = light.color.rgb * max(light.sun.y, 0);
-  let lit = tile(v.world.xz * 4, 3u) * (direct + skyFlat(n));
+  return tile(v.world.xz * 4, 3u) * (direct + skyFlat(n));
+}
+
+fn seaColor(v: SeaVertex, lit: vec3f) -> vec4f {
+  let marks = parcelMarks(v.world);
+  if (marks & 8u) != 0u { discard; }
   return vec4f(tintPlan(displayColor(fogged(lit, v.world - view.eye.xyz)), marks), 1);
 }
 
-fn shade(v: Vertex, n: vec3f, visibility: f32) -> vec4f {
+@fragment fn rasterSeaFragment(v: SeaVertex) -> @location(0) vec4f {
+  return seaColor(v, seaLight(v));
+}
+
+@fragment fn seaFragment(v: SeaVertex) -> @location(0) vec4f {
+  var lit = seaLight(v);
+  if lighting.reflections != 0u {
+    let n = vec3f(0, 1, 0);
+    let towardEye = normalize(view.eye.xyz - v.world);
+    let direction = mirrorDirection(n, towardEye);
+    let parcel = v.world.xz / 8;
+    let inside = all(parcel >= vec2f(0)) && all(parcel < view.map.xy);
+    let share = mirrorShare(n, towardEye, 0.03) * select(0.35, 1, inside) * 0.97;
+    var mirror = skyColor(direction);
+    if inside { mirror = reflected(v.world, n, direction); }
+    lit = mix(lit, mirror, share);
+  }
+  return seaColor(v, lit);
+}
+
+fn surfaceLight(v: Vertex, n: vec3f, visibility: f32, ambient: vec3f) -> vec3f {
   let albedo = tile(v.uv, v.material);
   let direct = light.color.rgb * max(dot(n, light.sun.xyz), 0) * visibility;
+  return albedo * (direct + ambient + headlight(v.world, n) + standingLight(v.world, n) + emission[v.material].rgb * 5);
+}
+
+fn surfaceColor(v: Vertex, n: vec3f, visibility: f32, lit: vec3f) -> vec4f {
   let delta = v.world - view.eye.xyz;
-  let lit = albedo * (direct + skyFlat(n) + headlight(v.world, n) + streetLight(v.world, n) + emission[v.material].rgb * 5)
-    + sunHighlight(n, normalize(-delta), v.material, visibility);
-  let color = mix(displayColor(fogged(lit, delta)), vec3f(0.35, 0.75, 0.71), f32(v.landing) * 0.62);
+  let highlight = sunHighlight(n, normalize(-delta), surfaceRoughness(v.material), visibility);
+  let color = mix(displayColor(fogged(lit + highlight, delta)), vec3f(0.35, 0.75, 0.71), f32(v.landing) * 0.62);
   return vec4f(select(color, tintPlan(color, parcelMarks(v.world)), v.surfaceId == 1u), 1);
 }
 
 @fragment fn rasterFragment(v: Vertex) -> @location(0) vec4f {
   let n = normalize(v.normal);
-  return shade(v, n, rasterVisibility(v.world, n));
+  let visibility = rasterVisibility(v.world, n);
+  return surfaceColor(v, n, visibility, surfaceLight(v, n, visibility, skyFlat(n)));
 }
 
 struct LitFragment {
   @location(0) color: vec4f,
   @location(1) history: u32,
+  @location(2) sky: vec4f,
 }
 @fragment fn fragment(v: Vertex) -> LitFragment {
   let n = normalize(v.normal);
-  let history = sunlight(v, n);
+  var old = PriorSample(vec2f(0), vec4f(0));
+  if lighting.skyRays != 0u || (dot(n, light.sun.xyz) > 0 && light.color.r > 0) { old = previousSample(v); }
+  let selected = traceThisFrame(vec2u(v.position.xy), u32(view.map.w));
+  let history = sunlight(v, n, old.sun, selected);
+  let ambient = skyLighting(v, n, old.sky, selected);
+  var lit = surfaceLight(v, n, history.x, ambient.rgb);
+  if lighting.reflections != 0u && v.material == 44u {
+    let towardEye = normalize(view.eye.xyz - v.world);
+    let roughness = 28.0 / 255;
+    let share = mirrorShare(n, towardEye, 0.12) * (1 - roughness);
+    lit = mix(lit, reflected(v.world, n, mirrorDirection(n, towardEye)), share);
+  }
   // 10 bits of visibility, 7 of sample count, 12 of depth and 3 of face ID.
   let packed = u32(round(history.x * 1023)) | (u32(history.y) << 10) |
     (u32(round(v.position.z * 4095)) << 17) | (v.surfaceId << 29);
-  return LitFragment(shade(v, n, history.x), packed);
+  return LitFragment(surfaceColor(v, n, history.x, lit), packed, ambient);
 }

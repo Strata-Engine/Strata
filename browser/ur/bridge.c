@@ -39,6 +39,7 @@ static void *undo_cities[UNDO_LIMIT];
 static double undo_clocks[UNDO_LIMIT];
 static unsigned undo_count;
 static int mesh_tick, prior_mesh_tick;
+static int window_lamps, window_lamps_changed;
 static int cut_side;
 static double clock_phase, prior_phase, street_clock, traffic_time, traffic_dt;
 void *ur_load_motion(void) { return motion; }
@@ -65,6 +66,8 @@ void *ur_history_city(int64_t index) { return undo_cities[index]; }
 void ur_update_history(int64_t index, void *next) { undo_cities[index] = next; }
 int64_t ur_scene_tick(void) { return mesh_tick; }
 int64_t ur_prior_scene_tick(void) { return prior_mesh_tick; }
+int64_t ur_scene_window_lamps(void) { return window_lamps; }
+int64_t ur_scene_window_lamps_changed(void) { return window_lamps_changed; }
 int64_t ur_scene_cut_side(void) { return cut_side; }
 double ur_prior_phase(void) { return prior_phase; }
 double ur_phase(void) { return clock_phase; }
@@ -247,7 +250,8 @@ EXPORT(ur_landings) uintptr_t ur_landings(void) { return (uintptr_t)landings; }
 
 enum { TOOLBAR_COMMAND = 9, BUILD_COMMAND = 10, LAYER_COMMAND = 11, REFRESH_COMMAND = 12,
        SAVE_COMMAND = 13, LOAD_COMMAND = 14, RESTORE_COMMAND = 15, INSPECT_COMMAND = 16, FACILITY_EDIT_COMMAND = 17,
-       EMERGENCY_COMMAND = 18, NEW_REGION_COMMAND = 19, SURVEY_REGION_COMMAND = 20, SET_SEA_STORMS_COMMAND = 21 };
+       EMERGENCY_COMMAND = 18, NEW_REGION_COMMAND = 19, SURVEY_REGION_COMMAND = 20, SET_SEA_STORMS_COMMAND = 21,
+       ROAD_SNAP_COMMAND = 22 };
 
 EXPORT(ur_sea_storms) int ur_sea_storms(void) { return sea_storms; }
 EXPORT(ur_region_seed) double ur_region_seed(void) { return (double)region_seed; }
@@ -271,6 +275,16 @@ static unsigned copy_text(char *out, unsigned size, void *text) {
     memcpy(out, march_string_data_ptr(text), (unsigned)length);
     out[length] = '\0';
     return (unsigned)length + 1;
+}
+
+static char insolvency_notice[256];
+
+void ur_publish_insolvency(void *notice) {
+    copy_text(insolvency_notice, sizeof insolvency_notice, notice);
+}
+
+EXPORT(ur_insolvency_notice) uintptr_t ur_insolvency_notice(void) {
+    return insolvency_notice[0] ? (uintptr_t)insolvency_notice : 0;
 }
 
 static int32_t overview[10];
@@ -360,6 +374,15 @@ static int pin_count;
 static int32_t plan_result[6];
 static uint8_t plan_tiles[2640];
 static char plan_message[1024];
+static char plan_impacts[512], plan_clearance[96];
+static float plan_profile[46][3];
+static unsigned plan_profile_count;
+
+static void clear_plan_preview(void) {
+    memset(plan_tiles, 0, sizeof plan_tiles);
+    plan_impacts[0] = plan_clearance[0] = '\0';
+    plan_profile_count = 0;
+}
 
 int64_t ur_plan_tool(void) { return plan.tool; }
 int64_t ur_plan_start(void) { return plan.start; }
@@ -382,6 +405,17 @@ void ur_plan_report(int64_t valid, int64_t changed, int64_t committed, int64_t c
     copy_text(plan_message, sizeof plan_message, message);
 }
 void ur_plan_tile(int64_t lot) { if (lot >= 0 && lot < 2640) plan_tiles[lot] = 1; }
+void ur_plan_details(void *impacts, void *clearance) {
+    copy_text(plan_impacts, sizeof plan_impacts, impacts);
+    copy_text(plan_clearance, sizeof plan_clearance, clearance);
+}
+void ur_plan_sample(int64_t i, double ground_y, double deck_y, int64_t ground) {
+    if (i < 0 || i >= 46) __builtin_trap();
+    plan_profile[i][0] = (float)ground_y;
+    plan_profile[i][1] = (float)deck_y;
+    plan_profile[i][2] = ground ? 1.0f : 0.0f;
+    plan_profile_count = (unsigned)i + 1;
+}
 void ur_plan_store(void *next) {
     remember_city();
     city = next;
@@ -437,7 +471,7 @@ EXPORT(ur_plan) int ur_plan(int id, int start, int target, int mode, int spacing
     plan.spot = spot;
     plan.flags = flags;
     plan.commit = commit;
-    memset(plan_tiles, 0, sizeof plan_tiles);
+    clear_plan_preview();
     run_command(BUILD_COMMAND);
     if (plan_result[2]) run_command(REFRESH_COMMAND);
     return 1;
@@ -445,6 +479,9 @@ EXPORT(ur_plan) int ur_plan(int id, int start, int target, int mode, int spacing
 EXPORT(ur_plan_result) uintptr_t ur_plan_result(void) { return (uintptr_t)plan_result; }
 EXPORT(ur_plan_tiles) uintptr_t ur_plan_tiles(void) { return (uintptr_t)plan_tiles; }
 EXPORT(ur_plan_message) uintptr_t ur_plan_message(void) { return (uintptr_t)plan_message; }
+EXPORT(ur_plan_impacts) uintptr_t ur_plan_impacts(void) { return (uintptr_t)plan_impacts; }
+EXPORT(ur_plan_clearance) uintptr_t ur_plan_clearance(void) { return (uintptr_t)plan_clearance; }
+EXPORT(ur_plan_profile) uintptr_t ur_plan_profile(void) { return plan_profile_count ? (uintptr_t)plan_profile : 0; }
 
 static int layer, overlay_count;
 static uint8_t layer_colors[2640][4];
@@ -581,7 +618,7 @@ EXPORT(ur_save_city) unsigned ur_save_city(double cx, double cz, double zoom, do
     save_length = 0;
     save_error[0] = '\0';
     load_pending = 0;
-    if (!has_idle_city() || (info[0] < 0 && !(emergency_flags & 2))) return 0;
+    if (!has_idle_city()) return 0;
     ur_browser_load_camera(cx, cz, zoom, yaw);
     run_command(SAVE_COMMAND);
     return save_length;
@@ -706,10 +743,13 @@ static uint8_t changed[(2640 + BATCH_SIZE - 1) / BATCH_SIZE];
 static uint32_t scene_words[SCENE_LIMIT][8];
 static uint32_t scene_count;
 enum { POSE_LIMIT = 17000, DYNAMIC_FIRST = 10600, LAMP_LIMIT = 128, MATERIAL_LIMIT = 256 };
+enum { CHUNK_VOXELS = 32 * 32 * 32, CHUNK_LAMP_LIMIT = 64 };
 static float poses[POSE_LIMIT + 1][8];
 static float light[12], lamps[LAMP_LIMIT][8];
 static uint32_t lamp_count, static_lamp_count;
 static float static_lamps[SCENE_LIMIT][4];
+static uint8_t chunk_lamps[CHUNK_VOXELS];
+static unsigned chunk_lamp_first = CHUNK_VOXELS, chunk_lamp_end;
 
 enum { FOOTPRINT_LIMIT = 512 };
 typedef struct {
@@ -783,13 +823,41 @@ void ur_scene_lamp(double x, double y, double z, double dx, double dz, int64_t m
     lamp[0] = (float)(x * 0.25); lamp[1] = (float)(y * 0.25); lamp[2] = (float)(z * 0.25);
     lamp[4] = (float)dx; lamp[6] = (float)dz; lamp[7] = (float)material;
 }
-void ur_scene_static_lamp(int64_t x, int64_t y, int64_t z, int64_t material) {
-    if (static_lamp_count >= SCENE_LIMIT) __builtin_trap();
-    float *lamp = static_lamps[static_lamp_count++];
-    lamp[0] = ((float)x + 0.5f) * 0.25f;
-    lamp[1] = ((float)y + 0.5f) * 0.25f;
-    lamp[2] = ((float)z + 0.5f) * 0.25f;
+static void write_static_lamp(unsigned slot, int64_t x, int64_t y, int64_t z, unsigned voxel, int64_t material) {
+    if (slot >= SCENE_LIMIT) __builtin_trap();
+    float *lamp = static_lamps[slot];
+    lamp[0] = ((float)(x + (voxel & 31)) + 0.5f) * 0.25f;
+    lamp[1] = ((float)(y + (voxel >> 10)) + 0.5f) * 0.25f;
+    lamp[2] = ((float)(z + ((voxel >> 5) & 31)) + 0.5f) * 0.25f;
     lamp[3] = (float)material;
+}
+
+void ur_scene_static_lamp(int64_t x, int64_t y, int64_t z, int64_t index, int64_t material, int64_t every) {
+    if (index < 0 || index >= CHUNK_VOXELS) __builtin_trap();
+    unsigned voxel = (unsigned)index;
+    if (!every) {
+        write_static_lamp(static_lamp_count++, x, y, z, voxel, material);
+        return;
+    }
+    /* Native writes the first lamp last, so it wins any voxel overlap. */
+    if (!chunk_lamps[voxel]) chunk_lamps[voxel] = (uint8_t)material;
+    if (chunk_lamp_first > voxel) chunk_lamp_first = voxel;
+    if (chunk_lamp_end <= voxel) chunk_lamp_end = voxel + 1;
+}
+
+void ur_scene_flush_lamps(int64_t x, int64_t y, int64_t z) {
+    /* Match Strata's voxel scan and cap for the lamps retained by a chunk. */
+    unsigned seen = 0;
+    for (unsigned voxel = chunk_lamp_first; voxel < chunk_lamp_end; voxel++) {
+        int material = chunk_lamps[voxel];
+        if (!material) continue;
+        write_static_lamp(static_lamp_count + seen % CHUNK_LAMP_LIMIT, x, y, z, voxel, material);
+        chunk_lamps[voxel] = 0;
+        seen++;
+    }
+    static_lamp_count += seen < CHUNK_LAMP_LIMIT ? seen : CHUNK_LAMP_LIMIT;
+    chunk_lamp_first = CHUNK_VOXELS;
+    chunk_lamp_end = 0;
 }
 
 void ur_scene_footprint(int64_t slot, double x, double y, double z,
@@ -874,15 +942,43 @@ EXPORT(ur_scene_textures) uintptr_t ur_scene_textures(void) { return (uintptr_t)
 EXPORT(ur_scene_material_count) uint32_t ur_scene_material_count(void) { return material_count; }
 EXPORT(ur_scene_batch_size) uint32_t ur_scene_batch_size(void) { return BATCH_SIZE; }
 
+static double road_snap_values[8];
+static int road_snap_straight, road_snap_result;
+double ur_road_snap_value(int64_t index) { return road_snap_values[index]; }
+int64_t ur_road_snap_straight(void) { return road_snap_straight; }
+void ur_road_snap_result(int64_t result) { road_snap_result = (int)result; }
+
+EXPORT(ur_scene_road_snap) int ur_scene_road_snap(int base, int from, double w, double h, double cx, double cz,
+                                                 double zoom, double yaw, double mx, double my, int straight) {
+    if (!has_idle_city() || base < 0 || base >= 2640 || w <= 0 || h <= 0 || zoom <= 0) return -1;
+    const double values[] = { w, h, cx, cz, zoom, yaw, mx, my };
+    for (unsigned i = 0; i < sizeof values / sizeof *values; i++) {
+        if (!__builtin_isfinite(values[i])) return -1;
+    }
+    memcpy(road_snap_values, values, sizeof values);
+    selected = base;
+    end_parcel = from;
+    road_snap_straight = straight != 0;
+    run_command(ROAD_SNAP_COMMAND);
+    return road_snap_result;
+}
+
 void ur_scene_changed_lot(int64_t lot) { changed[lot / BATCH_SIZE] = 1; }
 
-EXPORT(ur_scene_changes) uintptr_t ur_scene_changes(double before, double after, int before_tick, int after_tick) {
+EXPORT(ur_set_window_lamps) int ur_set_window_lamps(int enabled) {
+    int changed = window_lamps != (enabled != 0);
+    window_lamps = enabled != 0;
+    return changed;
+}
+
+EXPORT(ur_scene_changes) uintptr_t ur_scene_changes(double before, double after, int before_tick, int after_tick, int relight_windows) {
     if (!has_idle_city()) return 0;
     tool = 7;
     prior_mesh_tick = before_tick;
     mesh_tick = after_tick;
     prior_phase = before;
     clock_phase = after;
+    window_lamps_changed = relight_windows != 0;
     for (unsigned i = 0; i < sizeof(changed); i++) changed[i] = 0;
     march_entry();
     collect_city();
@@ -947,7 +1043,7 @@ EXPORT(ur_start_region) int ur_start_region(int seed, int size, int islands, int
     pin_count = facility_changed = 0;
     facility_message[0] = plan_message[0] = layer_legend[0] = '\0';
     memset(plan_result, 0, sizeof plan_result);
-    memset(plan_tiles, 0, sizeof plan_tiles);
+    clear_plan_preview();
     memset(layer_colors, 0, sizeof layer_colors);
     memset(inspector_controls, 0, sizeof inspector_controls);
     traffic_time = traffic_dt = 0.0;

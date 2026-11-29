@@ -97,9 +97,10 @@ deck meshes, vehicle poses, and pedestrian gait. WebGPU uses the desktop
 texture filtering, junction geometry and signal phases, and distant-sea
 lighting. Sunlight traces the terrain and posed deck voxel volumes on the GPU,
 then reuses and refines the visibility samples across frames. Powered streetlights,
-windows, and vehicle headlights use the desktop lighting formulas. Indirect
-voxel lighting and reflections remain desktop-only. Lighting and signal changes remesh
-only the batches that contain affected parcels.
+windows, and vehicle headlights use the desktop lighting formulas. The WebGPU
+renderer uses the Lighting menu settings for voxel sky visibility, indirect
+lighting, reflections, and local light shadows. Lighting and signal changes
+remesh only the batches that contain affected parcels.
 
 Run the scene regression check from the Ur root.
 

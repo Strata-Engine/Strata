@@ -1,7 +1,7 @@
-import { makeRenderer } from './render.mjs?v=11';
+import { makeRenderer } from './render.mjs?v=12';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs';
-import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=2';
-import { makeGameMenu } from './game-menu.mjs';
+import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=3';
+import { makeGameMenu } from './game-menu.mjs?v=2';
 import { readSavedCity, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, instantiateUr, monthProgress, readOverview, withDeadline } from './core.mjs?v=7';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
@@ -30,6 +30,7 @@ const inspectButton = document.querySelector('#inspect');
 const inspector = document.querySelector('#inspector');
 const toolbarPanel = document.querySelector('#toolbar');
 const inspectorTitle = document.querySelector('#inspector-title');
+const inspectorSubtitle = document.querySelector('#inspector-subtitle');
 const inspectorRows = document.querySelector('#inspector-rows');
 const inspectorActions = document.querySelector('#inspector-actions');
 const facilityOperation = document.querySelector('#facility-operation');
@@ -45,13 +46,21 @@ const gameMenuButton = document.querySelector('#menu-open');
 const layerLegend = document.querySelector('#layer-legend');
 const planControls = document.querySelector('#plan-controls');
 const planTool = document.querySelector('#plan-tool');
+const planHelp = document.querySelector('#plan-help');
+const planImpacts = document.querySelector('#plan-impacts');
+const planClearance = document.querySelector('#plan-clearance');
+const planProfile = document.querySelector('#plan-profile');
 const planOptions = document.querySelector('#plan-options');
 const planMessage = document.querySelector('#plan-message');
 const planBuild = document.querySelector('#plan-build');
 const planRemove = document.querySelector('#plan-remove');
 const planConfirm = document.querySelector('#plan-confirm');
 const planCancel = document.querySelector('#plan-cancel');
+const planSnap = document.querySelector('#plan-snap');
+const planAdjustments = document.querySelector('#plan-adjustments');
 const streetModes = ['Quick bend', 'Waypoints', 'Block', 'Grid', 'Replace corridor', 'Straight', 'Diagonal', 'Curve', 'Freeform'];
+const crossings = [[124, 'Bridge'], [125, 'Suspension'], [126, 'Drawbridge'],
+  [50, 'Overpass'], [51, 'Underpass'], [52, 'Tunnel']];
 const maxPins = 24;
 const maxCityFileBytes = 8 * 1024 * 1024;
 const tunnelLayer = 35;
@@ -108,7 +117,7 @@ try {
   let preview = null, layerColors = null, hovered = -1;
   let eruption, eruptionRevision = -1;
   let inspectedLot = -1, inspectedHour = -1, timedInspection = false;
-  let bypassSnap = false;
+  let bypassSnap = false, snap = true;
   const toolbar = makeToolbar(toolbarPanel, art, chooseTool);
   render.desktop?.textures(new Uint8Array(core.memory.buffer, core.ur_scene_textures(), materialCount * 1024),
     new Float32Array(core.memory.buffer, core.ur_scene_emission_ptr(), materialCount * 4));
@@ -135,7 +144,7 @@ try {
   const deckWords = core.ur_scene_deck_words();
   render.desktop?.configureSun(volumeWords, deckWords);
   let sceneVersion = 0, sceneUpdating = false;
-  function rebuildScene(relight = false) {
+  function rebuildScene(relight = false, windowLamps = false) {
     if (!render.desktop) return;
     const version = ++sceneVersion;
     const phase = clock, tick = signalTick();
@@ -149,7 +158,7 @@ try {
     const cutMask = !relight && side ? new Uint8Array(width * depth) : null;
     let jobs = Array.from({ length: batchCount }, (_, batch) => batch);
     if (relight) {
-      const changes = core.ur_scene_changes(meshPhase, phase, meshTick, tick);
+      const changes = core.ur_scene_changes(meshPhase, phase, meshTick, tick, Number(windowLamps));
       const affected = new Uint8Array(core.memory.buffer, changes, batchCount);
       jobs = jobs.filter(batch => affected[batch]);
       if (!jobs.length) {
@@ -242,11 +251,11 @@ try {
       undoButton.disabled = locked || core.ur_undo_count() === 0;
       loadButton.disabled = Boolean(demo) || locked || saving || loading;
       webMenu.disabled = loadButton.disabled;
-      saveButton.disabled = !canSave(harbour);
+      saveButton.disabled = !canSave();
       exportButton.disabled = saveButton.disabled;
       gameMenuButton.disabled = locked || saving || loading;
       inspectButton.disabled = locked || harbour < 0;
-      inspectButton.setAttribute('aria-pressed', String(!inspectButton.disabled && !selected));
+      inspectButton.setAttribute('aria-pressed', String(!inspectButton.disabled && !buildingTool()));
     }
   }
 
@@ -270,6 +279,7 @@ try {
     updateCaption(month, cash);
     updateActions(harbour);
     updateEruptionMap();
+    if (inspectedLot >= 0) placeInspection(parcels);
     render(parcels, harbour, hover, landing, relief, camera, { preview, layerColors, eruption, inspectedLot, mapView });
   }
 
@@ -289,13 +299,41 @@ try {
     timedInspection = false;
   }
 
+  function buildingTool() {
+    return Boolean(selected && selected.kind < 6);
+  }
+
+  function placeInspection(parcels) {
+    const w = document.documentElement.clientWidth, h = document.documentElement.clientHeight;
+    const rect = canvas.getBoundingClientRect();
+    const col = inspectedLot % width, row = Math.floor(inspectedLot / width);
+    let x, y;
+    if (relief) {
+      const dx = col * 8 + 4 - camera.cx, dz = row * 8 + 4 - camera.cz;
+      const height = parcels[inspectedLot * 3] * 0.25 - 3;
+      const sin = Math.sin(camera.yaw), cos = Math.cos(camera.yaw);
+      const scale = rect.width / (2 * camera.zoom);
+      const halfTile = 4 * (Math.abs(cos) + Math.abs(sin));
+      x = rect.left + rect.width / 2 + (dx * cos - dz * sin + halfTile) * scale;
+      y = rect.top + rect.height / 2 - (height * 0.795 - (dx * sin + dz * cos - halfTile) * 0.607) * scale;
+    } else {
+      x = rect.left + ((col + 1) / width - mapView.left) / mapView.span * rect.width;
+      y = rect.top + (row / depth - mapView.top) / mapView.span * rect.height;
+    }
+    const panelWidth = w < 350 ? w - 16 : 326;
+    const extra = staffingControls.hidden ? 0 : 50;
+    inspector.style.left = `${Math.max(8, x + panelWidth + 20 <= w ? x + 10 : w - panelWidth - 8)}px`;
+    inspector.style.top = `${Math.max(125, Math.min(h - 303 - extra, y))}px`;
+    inspector.style.visibility = x >= 0 && x <= w + 40 && y >= -40 && y <= h && w > 240 && h > 337 ? '' : 'hidden';
+  }
+
   function refreshInspection(lot = inspectedLot) {
-    if (!founded || selected || lot < 0) {
+    if (!founded || buildingTool() || lot < 0) {
       closeInspection();
       return;
     }
     const currentHour = hour(clock);
-    const { Title: title, ...details } = readInspector(core, lot, currentHour);
+    const { Title: title, 'Inspector header': header, ...details } = readInspector(core, lot, currentHour);
     if (!title) {
       closeInspection();
       return;
@@ -305,6 +343,14 @@ try {
     timedInspection = Object.hasOwn(details, 'Business hours') || Object.hasOwn(details, 'Power output');
     if (details.Status === title) delete details.Status;
     inspectorTitle.textContent = title;
+    const [kind, subtitle] = header?.split('\n') ?? ['tile', ''];
+    inspector.dataset.kind = kind;
+    inspectorSubtitle.textContent = subtitle;
+    if (subtitle) {
+      delete details.Parcel;
+      delete details.Temperature;
+      delete details['Power received'];
+    }
     inspectorRows.replaceChildren(...Object.entries(details).flatMap(([label, value]) => {
       const term = document.createElement('dt');
       const definition = document.createElement('dd');
@@ -320,10 +366,12 @@ try {
     staffingDecrease.disabled = target === 0;
     staffingIncrease.disabled = target >= capacity;
     inspector.hidden = false;
+    inspector.dataset.staffing = String(capacity > 0);
+    placeInspection(snapshot().parcels);
   }
 
   function editFacility(action) {
-    if (failed || inspectedLot < 0 || selected) return;
+    if (failed || inspectedLot < 0 || buildingTool()) return;
     try {
       if (!commands.facility(inspectedLot, action)) return;
       status.textContent = readString(core, core.ur_facility_message());
@@ -390,7 +438,8 @@ try {
   }
 
   function refreshToolbar() {
-    founded = snapshot().stats[0] >= 0;
+    const [harbour, , cash] = snapshot().stats;
+    founded = harbour >= 0;
     if (comparison) return;
     refreshOverview();
     const rows = founded ? readCatalog(core) : [];
@@ -398,7 +447,7 @@ try {
       const tunnel = rows.find(row => row.group === 7 && row.tool === tunnelLayer);
       if (tunnel) tunnel.lock = 'Tunnel cutaway requires WebGPU.';
     }
-    const next = toolbar.update(rows, founded);
+    const next = toolbar.update(rows, founded, cash);
     if ((selected?.group !== next?.group) || (selected?.page !== next?.page) || (selected?.tool !== next?.tool)) {
       chooseTool(next);
     } else if (next) {
@@ -429,9 +478,8 @@ try {
     console.error(error);
   }
 
-  function canSave(harbour = snapshot().stats[0]) {
-    return !demo && !failed && !settling && !saving && !loading &&
-      (harbour >= 0 || Boolean(core.ur_active_emergencies() & 2));
+  function canSave() {
+    return !demo && !failed && !settling && !saving && !loading;
   }
 
   async function saveCity() {
@@ -566,6 +614,7 @@ try {
     if (monthButton.disabled) return;
     try {
       const sandDay = core.ur_sand_day();
+      const wasInsolvent = Boolean(core.ur_insolvency_notice());
       if (!commands.beginMonth()) throw new Error('The game could not start monthly settlement.');
       settling = true;
       canvas.inert = inspector.inert = toolbarPanel.inert = planControls.inert = true;
@@ -595,6 +644,10 @@ try {
       status.textContent = core.ur_sand_day() > sandDay ? `${settled} A coastal storm passed.` : settled;
       rebuildScene();
       draw(hovered);
+      if (!wasInsolvent) {
+        const notice = readString(core, core.ur_insolvency_notice());
+        if (notice) gameMenu.open(true, notice);
+      }
     } catch (error) {
       stopSimulation(error);
     } finally {
@@ -698,14 +751,24 @@ try {
 
   function message(text, invalid = false) {
     planMessage.dataset.invalid = String(invalid);
+    if (!planHelp.hidden && text === planHelp.textContent) text = '';
+    if (selected?.kind === 3 && mode === 0 && text && text !== instructions()) status.textContent = text;
     if (planMessage.textContent !== text) planMessage.textContent = text;
   }
 
   function instructions() {
-    if (selected?.kind === 2) return 'Pin both ends, then choose Build or press Enter.';
-    if (selected?.kind === 3 && mode === 7) return 'Place a start, bend and end. Drag a pin to adjust.';
-    if (freeform()) return 'Drag across parcels, then choose Build or press Enter.';
-    if (layout()) return 'Drag to size the layout. Choose Build or press Enter.';
+    if (selected?.kind === 2) {
+      if (selected.tool === 125) return 'Pin aligned streets up to 448 m apart. Raise the deck to clear ships.';
+      if (selected.tool === 126) return 'Center on two water parcels. Both leaves rise for approaching ships.';
+      if (selected.tool === 124) return 'Pin two aligned streets. Rise is measured above the higher approach.';
+      return 'Set two portals on the same axis. Drag either to adjust.';
+    }
+    if (selected?.kind === 3 && (mode === 5 || mode === 6)) return 'Click a start and end · Enter builds and continues from the end';
+    if (selected?.kind === 3 && mode === 7) return 'Pin the start, bend handle and end · Drag pins to adjust';
+    if (selected?.kind === 3 && mode === 1) return 'Click to add pins · Drag to move · R flips bend · Right-click removes last';
+    if (selected?.kind === 3 && mode === 4) return 'Click a street between junctions. Click farther along to extend.';
+    if (freeform()) return 'Drag to draw · Release to review · Enter builds';
+    if (layout()) return 'Drag out the corners. Drag either corner to resize.';
     if (guided()) return 'Place pins, then choose Build.';
     if (dragging()) return 'Drag across parcels and release to build.';
     if (selected?.kind === 5) return 'Choose a sidewalk spot on a straight street.';
@@ -714,11 +777,16 @@ try {
 
   function updatePlanActions() {
     planBuild.hidden = !guided() || pendingCut !== null;
-    planBuild.disabled = !enoughPins();
+    planBuild.disabled = !enoughPins() || !preview?.valid || !preview.changed;
     planRemove.hidden = !guided() || !pins.length || pendingCut !== null;
     planConfirm.hidden = pendingCut === null;
-    planCancel.hidden = !pins.length && pendingCut === null;
-    for (const control of planOptions.querySelectorAll('input, select, button')) control.disabled = pendingCut !== null;
+    planCancel.hidden = !guided() && pendingCut === null;
+    planCancel.disabled = !pins.length && pendingCut === null;
+    planSnap.hidden = !guided() || selected?.kind === 4 || pendingCut !== null;
+    planSnap.setAttribute('aria-pressed', String(snap));
+    for (const control of planOptions.querySelectorAll('input, select, button')) {
+      control.disabled = pendingCut !== null || control.dataset.locked === 'true';
+    }
   }
 
   function clearDraft() {
@@ -729,6 +797,7 @@ try {
     pendingCut = null;
     pointer = null;
     preview = null;
+    showPlanDetails(null);
     updatePlanActions();
     if (selected?.kind < 6) message(instructions());
   }
@@ -757,49 +826,82 @@ try {
     return option(label, checkbox);
   }
 
-  function number(label, name, min, max, value, change) {
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.id = name;
-    input.min = min;
-    input.max = max;
-    input.value = value;
-    input.addEventListener('change', () => {
-      const requested = input.valueAsNumber;
-      const current = Math.max(min, Math.min(max, Number.isFinite(requested) ? Math.round(requested) : value));
-      input.value = current;
-      change(current);
-    });
-    return option(label, input);
+  function stepper(name, suffix, min, max, value, change) {
+    const output = document.createElement('output');
+    function control(step, glyph, label) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = glyph;
+      button.setAttribute('aria-label', label);
+      button.addEventListener('click', () => {
+        value += step;
+        refresh();
+        change(value);
+        queuePreview(hovered);
+      });
+      return button;
+    }
+    const down = control(-1, '−', `Decrease ${name}`);
+    const up = control(1, '+', `Increase ${name}`);
+    function refresh() {
+      output.value = `${value} ${suffix}`;
+      down.disabled = value <= min;
+      up.disabled = value >= max;
+    }
+    refresh();
+    planAdjustments.append(down, output, up);
   }
 
   function showPlanOptions() {
     planControls.hidden = !selected || selected.kind >= 6;
     planOptions.replaceChildren();
+    planAdjustments.replaceChildren();
     if (planControls.hidden) return;
-    planControls.classList.toggle('road-planner', selected.kind === 3);
+    planHelp.hidden = !(guided() && selected.kind !== 4);
+    planHelp.textContent = planHelp.hidden ? '' : instructions();
+    if (!planHelp.hidden && planMessage.textContent === planHelp.textContent) message('');
+    planControls.classList.toggle('road-planner', selected.kind === 2 || selected.kind === 3);
+    planControls.classList.toggle('quick-planner', selected.kind === 3 && mode === 0);
+    planControls.classList.toggle('crossing-planner', selected.kind === 2);
+    planControls.classList.toggle('replace-planner', selected.kind === 3 && mode === 4);
     planTool.textContent = selected.name;
-    if (selected.kind === 2 && selected.tool >= 124 && selected.tool <= 126 && selected.maxRise > selected.minRise) {
-      planOptions.append(number('Rise (m)', 'plan-rise', selected.minRise, selected.maxRise, rise, value => {
-        rise = value;
-        queuePreview(hovered);
-      }));
+    if (selected.kind === 2) {
+      const tabs = document.createElement('div');
+      tabs.className = 'route-tabs crossing-tabs';
+      for (const [tool, label] of crossings) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.crossing = tool;
+        button.textContent = label;
+        button.dataset.locked = String(!toolbar.crossingEnabled(tool));
+        button.disabled = button.dataset.locked === 'true';
+        button.setAttribute('aria-pressed', String(selected.tool === tool));
+        button.addEventListener('click', () => {
+          toolbar.pickCrossing(tool);
+          planOptions.querySelector(`[data-crossing="${tool}"]`)?.focus({ preventScroll: true });
+        });
+        tabs.append(button);
+      }
+      planOptions.append(tabs);
+      if (selected.maxRise > selected.minRise) {
+        stepper('rise', 'm rise', selected.minRise, selected.maxRise, rise, value => { rise = value; });
+      }
     }
     if (selected.kind === 3) {
       for (const indexes of [[5, 6, 7, 8, 0], [1, 2, 3, 4]]) {
         const tabs = document.createElement('div');
-        tabs.className = 'route-tabs';
+        tabs.className = `route-tabs ${indexes.length === 5 ? 'street-tabs' : 'layout-tabs'}`;
         for (const index of indexes) {
-          if (index === 4 && selected.tool === 33) continue;
           const button = document.createElement('button');
           button.type = 'button';
           button.dataset.route = index;
           button.textContent = index === 4 ? 'Replace' : streetModes[index];
           button.setAttribute('aria-pressed', String(index === mode));
           button.addEventListener('click', () => {
-            mode = index;
+            mode = index === 4 && selected.tool === 33 ? 0 : index;
             clearDraft();
             showPlanOptions();
+            updatePlanActions();
             planOptions.querySelector(`[data-route="${index}"]`).focus({ preventScroll: true });
             queuePreview(hovered);
           });
@@ -808,28 +910,25 @@ try {
         planOptions.append(tabs);
       }
       if (mode === 3) {
-        planOptions.append(number('Spacing (parcels)', 'plan-spacing', 2, 16, spacing, value => {
-          spacing = value;
-          queuePreview(hovered);
-        }));
+        stepper('spacing', 'parcels', 2, 16, spacing, value => { spacing = value; });
       }
     }
     if (selected.kind === 4) {
-      planOptions.append(toggle('Waypoints', 'utility-waypoints', waypoints, value => {
-        waypoints = value;
-        clearDraft();
-        queuePreview(hovered);
-      }));
-      planOptions.append(toggle('Flip bend', 'utility-flip', flip, value => {
+      planOptions.append(toggle('Flip bend [R]', 'utility-flip', flip, value => {
         flip = value;
         queuePreview(hovered);
       }));
       if ([18, 26].includes(selected.tool)) {
-        planOptions.append(toggle('Follow streets', 'utility-follow', follow, value => {
+        planOptions.append(toggle('Follow streets [F]', 'utility-follow', follow, value => {
           follow = value;
           queuePreview(hovered);
         }));
       }
+      planOptions.append(toggle('Waypoints [G]', 'utility-waypoints', waypoints, value => {
+        waypoints = value;
+        clearDraft();
+        queuePreview(hovered);
+      }));
     }
     if (selected.kind === 5) {
       planOptions.append(choice('Sidewalk spot', 'sidewalk-spot',
@@ -840,7 +939,8 @@ try {
     }
   }
 
-  function chooseTool(card) {
+  function chooseTool(card, retainPins = false) {
+    const previousPins = retainPins && selected?.kind === 2 ? pins : [];
     selected = card;
     if (card) closeInspection();
     mode = 0;
@@ -851,12 +951,14 @@ try {
     follow = false;
     waypoints = false;
     clearDraft();
+    pins = previousPins;
     layerColors = null;
     const cutawayCard = card?.group === 7 && card.tool === tunnelLayer;
     setCutaway(cutawayCard || (tunnelCutaway && (card?.kind === 2 || card?.tool === 54)));
     layerLegend.hidden = !tunnelCutaway;
     if (card?.kind === 6 && !cutawayCard) showLayer(card);
     showPlanOptions();
+    updatePlanActions();
     draw(hovered);
     queuePreview(hovered);
   }
@@ -875,11 +977,37 @@ try {
     const [valid, changed, committed, cost, blocked, upkeep] = new Int32Array(core.memory.buffer, core.ur_plan_result(), 6);
     const explanation = readString(core, core.ur_plan_message());
     const tiles = new Uint8Array(core.memory.buffer, core.ur_plan_tiles(), width * depth).slice();
-    return { valid, changed, committed, cost, blocked, upkeep, explanation, tiles };
+    const impacts = readString(core, core.ur_plan_impacts());
+    const clearance = readString(core, core.ur_plan_clearance());
+    const profile = core.ur_plan_profile();
+    const samples = profile ? new Float32Array(core.memory.buffer, profile, 46 * 3).slice() : null;
+    return { valid, changed, committed, cost, blocked, upkeep, explanation, tiles, impacts, clearance, samples };
+  }
+
+  function showPlanDetails(report) {
+    for (const [element, value] of [[planImpacts, report?.impacts], [planClearance, report?.clearance]]) {
+      if (element.textContent !== (value ?? '')) element.textContent = value ?? '';
+      element.hidden = !value;
+    }
+    const samples = report?.samples;
+    planProfile.hidden = !samples;
+    if (!samples) return;
+    const ctx = planProfile.getContext('2d');
+    ctx.clearRect(0, 0, planProfile.width, planProfile.height);
+    for (let i = 0; i < samples.length; i += 3) {
+      const x = i / 3 * 8.6;
+      const ground = samples[i], deck = samples[i + 1];
+      ctx.fillStyle = samples[i + 2] > 0 ? 'rgb(20% 37% 34% / .93)' : 'rgb(15% 42% 57% / .93)';
+      ctx.fillRect(x, ground, 8.8, 47 - ground);
+      ctx.fillStyle = 'rgb(55% 95% 86%)';
+      ctx.fillRect(x, deck, 8.8, 2);
+    }
   }
 
   function showPlan(report) {
     preview = report;
+    updatePlanActions();
+    showPlanDetails(report);
     if (!report) {
       message(instructions());
       return;
@@ -971,7 +1099,7 @@ try {
     if (!document.documentElement.dataset.sceneReady) return -1;
     const aspect = rect.width / rect.height;
     const lot = render.desktop.pick(u, v, camera, aspect);
-    if (lot >= 0 || selected || !founded) return lot;
+    if (lot >= 0 || buildingTool() || !founded) return lot;
     // The sea is rendered separately from the parcel meshes.
     const [rawX, rawZ] = parcelRay(camera, u, v, aspect);
     const x = Math.floor(rawX), z = Math.floor(rawZ);
@@ -989,14 +1117,65 @@ try {
     } else pins.push(point);
   }
 
-  function pointAt(event) {
-    const lot = pick(event);
+  function pointAt(event, lot = pick(event), movingPin = pointer?.pin) {
     if (event.shiftKey !== bypassSnap) {
       bypassSnap = event.shiftKey;
       queuePreview(lot);
     }
-    return lot;
+    if (lot < 0 || !guided() || selected?.kind === 4 || pendingCut) return lot;
+    const straight = selected.kind === 3 && mode === 5;
+    const from = (straight && movingPin !== 0 ? pins[0] : pins.at(-1))?.lot ?? -1;
+    const aligned = straight ? straightParcel(from, lot) : lot;
+    if (!snap || bypassSnap) return aligned;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const match = relief ? core.ur_scene_road_snap(aligned, from, rect.width, rect.height,
+      camera.cx, camera.cz, camera.zoom, camera.yaw, x, y, Number(straight)) :
+      planningSnap(rect, aligned, from, x, y, straight);
+    return match < 0 ? aligned : match;
   }
+
+  function straightParcel(from, to) {
+    if (from < 0) return to;
+    const fx = from % width, fz = Math.floor(from / width);
+    const tx = to % width, tz = Math.floor(to / width);
+    return Math.abs(tx - fx) >= Math.abs(tz - fz) ? fz * width + tx : tz * width + fx;
+  }
+
+  function planningSnap(rect, base, from, x, y, straight) {
+    const { parcels } = snapshot();
+    const bx = base % width, bz = Math.floor(base / width);
+    const limit = Math.max(5, Math.min(18, rect.width / (width * mapView.span) * 0.36));
+    let best = -1, distance = limit * limit;
+    function consider(col, row) {
+      const lot = row * width + col;
+      if (!parcels[lot * 3] || (straight && straightParcel(from, lot) !== lot)) return;
+      const sx = ((col + 0.5) / width - mapView.left) / mapView.span * rect.width;
+      const sy = ((row + 0.5) / depth - mapView.top) / mapView.span * rect.height;
+      const square = (x - sx) ** 2 + (y - sy) ** 2;
+      if (square < distance || (square === distance && (best < 0 || lot < best))) {
+        best = lot;
+        distance = square;
+      }
+    }
+    for (let row = Math.max(0, bz - 1); row <= Math.min(depth - 1, bz + 1); row++) {
+      for (let col = Math.max(0, bx - 1); col <= Math.min(width - 1, bx + 1); col++) {
+        if (parcels[(row * width + col) * 3 + 1]) consider(col, row);
+      }
+    }
+    if (best < 0 && !straight && from >= 0) {
+      const fx = from % width, fz = Math.floor(from / width);
+      if (Math.abs(fz - bz) <= 1) consider(bx, fz);
+      if (Math.abs(fx - bx) <= 1) consider(fx, bz);
+    }
+    return best;
+  }
+
+  canvas.addEventListener('contextmenu', event => {
+    if (!guided() || !pins.length || pendingCut) return;
+    event.preventDefault();
+    removePin();
+  });
 
   canvas.addEventListener('pointermove', event => {
     const lot = pointAt(event);
@@ -1022,10 +1201,11 @@ try {
 
   canvas.addEventListener('pointerdown', event => {
     if (failed || event.button !== 0 || pointer || pendingCut) return;
-    const lot = pointAt(event);
+    const raw = pick(event);
+    const pin = guided() && !freeform() ? pins.findIndex(point => point.lot === raw) : -1;
+    const lot = pin >= 0 ? raw : pointAt(event, raw, pin);
     if (lot < 0) return;
     const stroke = freeform() || selected?.tool === 53 ? [{ lot, flip }] : [];
-    const pin = guided() && !freeform() ? pins.findIndex(point => point.lot === lot) : -1;
     pointer = { id: event.pointerId, start: lot, pin, stroke };
     canvas.setPointerCapture(event.pointerId);
     if (event.pointerType !== 'touch') canvas.focus({ preventScroll: true });
@@ -1045,7 +1225,7 @@ try {
       if (lot === active.start) foundHarbour(lot);
       return;
     }
-    if (!selected) {
+    if (!buildingTool()) {
       if (lot === active.start) {
         try {
           refreshInspection(lot);
@@ -1085,7 +1265,13 @@ try {
     seaLevel: () => core.ur_sea_storms(),
     setSea: level => core.ur_set_sea_storms(level),
     regionSeed: () => core.ur_region_seed(),
-    traceDetail: rasterSun ? null : render.desktop?.setTraceDetail,
+    lightingAvailable: render.desktop?.lightingAvailable,
+    setLighting: values => render.desktop?.setLighting?.(values),
+    commitLighting: values => {
+      if (!render.desktop?.lightingAvailable?.[6] || !core.ur_set_window_lamps?.(values[6]) || !meshBatches) return;
+      if (sceneUpdating) rebuildScene();
+      else rebuildScene(true, true);
+    },
     changed: () => { lastFrame = undefined; },
   });
   if (!render.desktop) {
@@ -1128,6 +1314,11 @@ try {
   staffingDecrease.addEventListener('click', () => editFacility(facilityAction.decrease));
   staffingIncrease.addEventListener('click', () => editFacility(facilityAction.increase));
   planBuild.addEventListener('click', commitPins);
+  planSnap.addEventListener('click', () => {
+    snap = !snap;
+    updatePlanActions();
+    queuePreview(hovered);
+  });
   planRemove.addEventListener('click', removePin);
   planConfirm.addEventListener('click', () => {
     if (!pendingCut) return;
@@ -1194,6 +1385,7 @@ try {
     const action = event.target.closest('[data-camera]')?.dataset.camera;
     if (action) moveCamera(action);
   });
+  window.addEventListener('resize', () => { if (!settling) draw(hovered); });
   canvas.addEventListener('wheel', event => {
     if (!relief || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
@@ -1208,6 +1400,20 @@ try {
       return;
     }
     if (event.ctrlKey || event.metaKey) return;
+    const key = event.key.toLowerCase();
+    if (key === 'n' && !planSnap.hidden) {
+      event.preventDefault();
+      planSnap.click();
+      return;
+    }
+    if (selected?.kind === 4 && (key === 'f' || key === 'g')) {
+      const target = document.querySelector(key === 'f' ? '#utility-follow' : '#utility-waypoints');
+      if (target && !target.disabled) {
+        event.preventDefault();
+        target.click();
+        return;
+      }
+    }
     if (event.key.toLowerCase() === 't' && founded && render.desktop) {
       event.preventDefault();
       const active = !tunnelCutaway;

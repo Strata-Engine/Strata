@@ -21,15 +21,21 @@ const lights = [
   ['Light reach', 0, ['4 m', '8 m', '12 m', '16 m']],
 ];
 const maxSeed = 2147483646;
-const lightingKey = 'ur-trace-detail';
+const lightingKey = 'ur-lighting';
 
-function savedTraceDetail() {
+function savedLighting() {
+  let stored;
   try {
-    const value = localStorage.getItem(lightingKey);
-    return /^[012]$/.test(value ?? '') ? Number(value) : 1;
-  } catch {
-    return 1;
-  }
+    stored = JSON.parse(localStorage.getItem(lightingKey));
+    if (!Array.isArray(stored)) {
+      const detail = localStorage.getItem('ur-trace-detail');
+      if (/^[012]$/.test(detail ?? '')) stored = [0, 1, Number(detail)];
+    }
+  } catch { /* A storage failure leaves the desktop defaults in use. */ }
+  return lights.map(([, initial, choices], i) => {
+    const value = stored?.[i];
+    return Number.isInteger(value) && value >= 0 && value < choices.length ? value : initial;
+  });
 }
 
 function slider(id, name, min, value, names, enabled = true) {
@@ -42,7 +48,7 @@ function slider(id, name, min, value, names, enabled = true) {
   track.className = 'setting-slider';
   const input = document.createElement('input');
   Object.assign(input, { id, type: 'range', min, max: min + names.length - 1, value, disabled: !enabled });
-  if (!enabled) input.title = 'This setting requires the desktop renderer.';
+  if (!enabled) input.title = 'Unavailable in the current view.';
   const output = document.createElement('output');
   output.htmlFor = id;
   function update() {
@@ -73,15 +79,17 @@ export function makeGameMenu(dialog, actions) {
   let saved = actions.saved;
   const sliders = setup.map(([name, min, value, names], i) => slider(`setup-${i}`, name, min, value, names));
   find('#setup-rows').replaceChildren(...sliders.map(row => row.row));
-  const traceDetail = savedTraceDetail();
-  const lighting = lights.map(([name, value, choices], i) =>
-    slider(`light-${i}`, name, 0, i === 2 ? traceDetail : value, choices, i === 2 && actions.traceDetail));
+  const values = savedLighting();
+  const lighting = lights.map(([name, , choices], i) =>
+    slider(`light-${i}`, name, 0, values[i], choices, Boolean(actions.lightingAvailable?.[i])));
   find('#lighting-rows').replaceChildren(...lighting.map(row => row.row));
-  actions.traceDetail?.(traceDetail);
-  lighting[2].input.addEventListener('input', () => {
-    const value = lighting[2].input.valueAsNumber;
-    actions.traceDetail?.(value);
-    try { localStorage.setItem(lightingKey, value); } catch { /* The active session still keeps the setting. */ }
+  actions.setLighting?.(values);
+  actions.commitLighting?.(values);
+  lighting.forEach(({ input }, index) => {
+    input.addEventListener('input', () => {
+      values[index] = input.valueAsNumber;
+      actions.setLighting?.(values);
+    });
   });
 
   function refresh() {
@@ -135,6 +143,10 @@ export function makeGameMenu(dialog, actions) {
 
   function back() {
     if (busy) return;
+    if (page === 'lighting') {
+      actions.commitLighting?.(values);
+      try { localStorage.setItem(lightingKey, JSON.stringify(values)); } catch { /* The active session keeps the settings. */ }
+    }
     if (page !== 'main') show('main');
     else if (!boot) close();
   }

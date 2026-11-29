@@ -3,6 +3,10 @@ const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_
 const accents = ['#b0d1f0', '#8fc7f2', '#a8db8a', '#fab866', '#73dcc6', '#c2bdfa', '#dbc291', '#b0d1f0'];
 const spansByGroup = [1, 7, 5, 4, 9, 6, 7, 8];
 const tilePrice = new Set([53, 127, 155]);
+const hoverNotes = {
+  155: 'Choose a clear shore or a waterfront pedestrian street. Drag along the bank for a continuous planted quay.',
+  156: 'Click a straight canal parcel to join its sidewalks with a footbridge.',
+};
 
 export { readString };
 
@@ -27,7 +31,7 @@ export async function loadToolArt() {
   const cache = new Map();
   return icon => {
     if (cache.has(icon)) return cache.get(icon)?.cloneNode();
-    const spans = icons[icon] ?? icons[{ harbour: 'ferry', housing: 'homes' }[icon]];
+    const spans = icons[icon];
     if (!spans) {
       cache.set(icon, null);
       return null;
@@ -79,12 +83,15 @@ export function makeToolbar(root, art, onChoose) {
   let page = 0;
   let chosen = null;
   let founded = false;
+  let treasury = 0;
   let expanded = false;
   const narrow = matchMedia('(max-width: 719px), (max-width: 1000px) and (pointer: coarse)');
 
   function fitDrawer() {
     if (drawer.hidden) return;
-    const span = group === 1 && page === 1 ? 8 : spansByGroup[group];
+    const section = rows.find(row => row.group === group && row.page === page && row.tool === -1) ??
+      rows.find(row => row.group === group && row.page === -1 && row.tool === -1);
+    const span = section?.rise || (group === 1 && page === 1 ? 8 : spansByGroup[group]);
     const tabs = pages.childElementCount;
     const { clientWidth: width, clientHeight: height } = document.documentElement;
     const inside = Math.min(width - 24, Math.max(span * 148, tabs * 96) + 16) - 16;
@@ -115,15 +122,21 @@ export function makeToolbar(root, art, onChoose) {
       if (summary) {
         const details = document.createElement('span');
         details.className = 'tool-caption';
+        details.toggleAttribute('data-unaffordable', row.cost > treasury);
         details.textContent = summary;
         element.append(details);
       }
-      if (!canUse(row)) {
-        const reason = row.lock || 'This view is unavailable in the browser.';
+      const usable = canUse(row);
+      const reason = usable ? hoverNotes[row.tool] : row.lock || 'This view is unavailable in the browser.';
+      if (!usable) {
         element.setAttribute('aria-disabled', 'true');
         element.title = reason;
+      }
+      if (reason) {
         element.addEventListener('focus', () => { note.textContent = reason; });
         element.addEventListener('mouseenter', () => { note.textContent = reason; });
+        element.addEventListener('blur', () => { note.textContent = ''; });
+        element.addEventListener('mouseleave', () => { note.textContent = ''; });
       }
     }
     element.addEventListener('click', action);
@@ -170,14 +183,14 @@ export function makeToolbar(root, art, onChoose) {
     if (previousFocus) root.querySelector(`[data-catalog-key="${previousFocus}"]`)?.focus({ preventScroll: true });
   }
 
-  function select(row) {
+  function select(row, retainPins = false) {
     chosen = row;
     if (row) {
       group = row.group;
       page = row.page;
     }
     draw();
-    onChoose(row);
+    onChoose(row, retainPins);
   }
 
   root.querySelector('#tool-close').addEventListener('click', () => {
@@ -188,10 +201,11 @@ export function makeToolbar(root, art, onChoose) {
   });
 
   return {
-    update(nextRows, harbourFounded) {
+    update(nextRows, harbourFounded, cash) {
       const justFounded = !founded && harbourFounded;
       const selectedKey = chosen && keyFor(chosen);
       rows = nextRows;
+      treasury = cash;
       founded = harbourFounded;
       if (justFounded) {
         const road = rows.find(row => row.group === 1 && row.tool === 1 && canUse(row));
@@ -206,6 +220,13 @@ export function makeToolbar(root, art, onChoose) {
       }
       draw();
       return chosen;
+    },
+    pickCrossing(tool) {
+      const row = rows.find(item => item.tool === tool && item.kind === 2);
+      if (row && canUse(row) && (!chosen || keyFor(row) !== keyFor(chosen))) select(row, true);
+    },
+    crossingEnabled(tool) {
+      return rows.some(row => row.tool === tool && row.kind === 2 && canUse(row));
     },
     shortcut(tool) {
       if (!founded) return false;

@@ -87,7 +87,14 @@ channel.game.city.roads[1093] = 0;
 tunnelSaves.load(new TextEncoder().encode(JSON.stringify(channel)));
 assert.equal(tunnelCore.ur_add_pin(1090, 0), 1);
 assert.equal(tunnelCore.ur_add_pin(1095, 0), 1);
+assert.equal(tunnelCore.ur_plan(52, -1, -1, 0, 4, 4, 0, 0, 0), 1);
+const tunnelProfile = tunnelCore.ur_plan_profile();
+assert.ok(tunnelProfile, 'valid tunnel preview must publish a crossing profile');
+const samples = new Float32Array(tunnelCore.memory.buffer, tunnelProfile, 46 * 3);
+assert.ok(samples.every(Number.isFinite));
+assert.ok(samples.some((value, i) => i % 3 === 2 && value === 0), 'profile must show the water above the tunnel');
 assert.equal(tunnelCore.ur_plan(52, 1090, 1095, 0, 4, 4, 0, 0, 1), 1);
+assert.equal(tunnelCore.ur_plan_profile(), 0, 'building the tunnel clears the preview');
 assert.equal(new Int32Array(tunnelCore.memory.buffer, tunnelCore.ur_plan_result(), 3)[2], 1);
 function tunnelBatch(side) {
   const count = tunnelCore.ur_scene_batch(1092, 0.9, 0, side);
