@@ -65,6 +65,8 @@ function slider(id, name, min, value, names, enabled = true) {
 export function makeGameMenu(dialog, actions) {
   const find = selector => dialog.querySelector(selector);
   const main = find('#menu-main');
+  const challenges = find('#menu-challenges');
+  const challengeNotice = find('#challenge-notice');
   const title = find('#menu-title');
   const subtitle = find('#menu-subtitle');
   const notice = find('#menu-notice');
@@ -116,9 +118,12 @@ export function makeGameMenu(dialog, actions) {
     notice.textContent = '';
     dialog.dataset.page = next;
     main.hidden = next !== 'main';
+    challenges.hidden = next !== 'challenges';
+    challengeNotice.textContent = '';
     find('#menu-setup').hidden = next !== 'setup';
     find('#menu-lighting').hidden = next !== 'lighting';
-    title.textContent = next === 'setup' ? 'New island region' : next === 'lighting' ? 'Lighting' : boot ? 'UR' : 'Game menu';
+    title.textContent = next === 'setup' ? 'New island region' : next === 'challenges' ? 'New game' :
+      next === 'lighting' ? 'Lighting' : boot ? 'UR' : 'Game menu';
     subtitle.hidden = !boot || next !== 'main';
     refresh();
     if (next === 'setup' && matchMedia('(pointer: fine)').matches) seed.focus({ preventScroll: true });
@@ -147,7 +152,8 @@ export function makeGameMenu(dialog, actions) {
       actions.commitLighting?.(values);
       try { localStorage.setItem(lightingKey, JSON.stringify(values)); } catch { /* The active session keeps the settings. */ }
     }
-    if (page !== 'main') show('main');
+    if (page === 'setup') show('challenges');
+    else if (page !== 'main') show('main');
     else if (!boot) close();
   }
 
@@ -163,6 +169,10 @@ export function makeGameMenu(dialog, actions) {
       notice.textContent = 'Click New game again to start over.';
       return;
     }
+    show('challenges');
+  });
+  find('#new-region').addEventListener('click', () => {
+    if (busy) return;
     for (let i = 0; i < sliders.length; i++) {
       sliders[i].input.value = setup[i][2];
       sliders[i].update();
@@ -170,6 +180,21 @@ export function makeGameMenu(dialog, actions) {
     newSeed();
     show('setup');
   });
+  for (const button of challenges.querySelectorAll('[data-scenario]')) {
+    button.addEventListener('click', async () => {
+      if (busy) return;
+      busy = true;
+      button.disabled = true;
+      try {
+        await new Promise(requestAnimationFrame);
+        if (actions.startScenario(Number(button.dataset.scenario), button.querySelector('small').textContent)) close();
+        else challengeNotice.textContent = 'Could not start the scenario.';
+      } finally {
+        button.disabled = false;
+        busy = false;
+      }
+    });
+  }
   seed.addEventListener('input', () => seed.setCustomValidity(''));
   find('#new-seed').addEventListener('click', () => { newSeed(); seed.setCustomValidity(''); });
   find('#create-region').addEventListener('click', async event => {
