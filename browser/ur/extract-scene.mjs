@@ -38,25 +38,28 @@ const adapters = {
 const emissive = [...definition('palette').matchAll(
   /^(?: +)(\d+) -> Strata\.Blocks\.with_emission\(d, (\d+), (\d+), (\d+), (\d+)\)/gm)];
 assert.ok(emissive.length, 'Ur.Scene has no emissive materials');
-// The desktop piece walk paints a material volume. The browser records its
-// occupancy and lamp voxels separately while using the same clipped geometry.
+// Keep the desktop's clipping and lamp order. Once the terrain is in the
+// browser buffer, append pieces there without copying a March mesh per face.
 function browserPieces() {
   const source = definition('pieces');
   const paint = /          let emissive = [^\n]+\n          let volume_piece = [^\n]+\n          let a = paint\(a, volume_piece, low, high, p\.x, p\.z\)/;
+  const box = 'let m = box(m, p.x, low, p.z, p.w, high - low, p.d, p.material)';
   const lamp = /          -- Write the lamp[^\n]+\n          if ([^\n]+) do\n            let \(m, a\) = pieces\([^\n]+\)\n            (let index = [^\n]+)\n            \(m, NativeArray\.set_u8\(a, index, p\.material \+ 1\)\)/;
   assert.match(source, paint, 'Ur.Scene.pieces no longer paints an occupancy volume');
+  assert.ok(source.includes(box), 'Ur.Scene.pieces no longer emits a box');
   assert.match(source, lamp, 'Ur.Scene.pieces no longer writes its lamp voxel separately');
   return source
-    .replace('a : NativeU8Arr, ', '')
+    .replace('m : Ur.SceneMesh.Mesh, a : NativeU8Arr, ', '')
     .replace('y : Int, window', 'x : Int, y : Int, z : Int, window')
-    .replace(' : (Ur.SceneMesh.Mesh, NativeU8Arr)', ' : Ur.SceneMesh.Mesh')
-    .replace('Nil -> (m, a)', 'Nil -> m')
+    .replace(' : (Ur.SceneMesh.Mesh, NativeU8Arr)', ' : Unit')
+    .replace('Nil -> (m, a)', 'Nil -> ()')
     .replace(paint, '          if y < 128 do browser_volume_box(p.x, low, p.z, p.w, high, p.d) else () end')
+    .replace(box, 'browser_piece(x, y, z, p.x, low, p.z, p.w, high - low, p.d, p.material)')
     .replace(lamp, `          if $1 do
             $2
             browser_static_lamp(x, y, z, index, p.material, if every do 1 else 0 end)
-            pieces(m, rest, x, y, z, window || use_window, shop || use_shop, every)`)
-    .replaceAll('pieces(m, a, rest, y,', 'pieces(m, rest, x, y, z,');
+            pieces(rest, x, y, z, window || use_window, shop || use_shop, every)`)
+    .replaceAll('pieces(m, a, rest, y,', 'pieces(rest, x, y, z,');
 }
 const adapted = names.filter(name => functions.has(name)).map(name => {
   if (Object.hasOwn(local, name)) return local[name];
@@ -88,6 +91,7 @@ writeFileSync(output, `mod Ur.BrowserScene do
 ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection'].map(name => definition(name, 'type')).join('\n')}
   extern "browser_scene" : Cap(IO.Foreign) do
     fn browser_mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
+    fn browser_quad(x : Int, y : Int, z : Int, word0 : Int, word1 : Int) : Unit = "ur_scene_quad"
     fn browser_emission(id : Int, r : Int, g : Int, b : Int, strength : Int) : Unit = "ur_scene_emission"
     fn browser_texture(id : Int, bytes : NativeU8Arr) : Unit = "ur_scene_texture"
     fn browser_begin(slot : Int, x : Int, y : Int, z : Int, posed : Int) : Unit = "ur_scene_begin"
@@ -148,6 +152,17 @@ ${emissive.map(([, id, r, g, b, strength]) => `    browser_emission(${id}, ${r},
     end
   end
 
+  pfn browser_piece(ox : Int, oy : Int, oz : Int, x : Int, y : Int, z : Int, w : Int, h : Int, d : Int, tex : Int) : Unit do
+    -- Same six faces and order as Ur.SceneMesh.box.
+    let material = Q.pack1(tex, 255, tex + 1)
+    browser_quad(ox, oy, oz, Q.pack0(x, y + h - 1, z, w, d, 0), material)
+    browser_quad(ox, oy, oz, Q.pack0(x, y, z, w, d, 1), material)
+    browser_quad(ox, oy, oz, Q.pack0(x + w - 1, y, z, d, h, 2), material)
+    browser_quad(ox, oy, oz, Q.pack0(x, y, z, d, h, 3), material)
+    browser_quad(ox, oy, oz, Q.pack0(x, y, z + d - 1, w, h, 4), material)
+    browser_quad(ox, oy, oz, Q.pack0(x, y, z, w, h, 5), material)
+  end
+
 ${browserPieces()}
 
   fn layers(c : Ur.Sim.City, x : Int, z : Int, hs : NativeIntArr, peak : Int, parts : List(Ur.Architecture.Piece), layer : Int, every : Bool) : Unit do
@@ -156,9 +171,10 @@ ${browserPieces()}
       if peak > y || occupied(parts, y) do
         if layer < 4 do browser_volume_begin(x, y, z, hs) else () end
         let volcanic = S.volcanic_highland(c, x / 32, z / 32)
-        let m = pieces(surface(c, empty(), hs, x, z, volcanic, y, 0), parts, x, y, z, false, false, every)
+        let terrain = surface(c, empty(), hs, x, z, volcanic, y, 0)
+        browser_mesh(x, y, z, terrain.words, terrain.quads)
+        pieces(parts, x, y, z, false, false, every)
         if every do browser_flush_lamps(x, y, z) else () end
-        browser_mesh(x, y, z, m.words, m.quads)
       else () end
       layers(c, x, z, hs, peak, parts, layer + 1, every)
     end
