@@ -27,6 +27,11 @@ int64_t march_poly_compare(void *left, void *right) {
 
 /* Roots retained between commands. */
 static void *city, *motion, *day_work, *coast, *coast_work;
+static void *restore_trips, *restore_route;
+static int restoring_save;
+static int emergency_flags, emergency_streets, emergency_ms;
+static uint8_t eruption_lots[2640];
+static uint32_t eruption_revision;
 static uint32_t wave_samples;
 enum { DAY_ADVANCE = 0, REFRESH_SETTLED_CITY = 8 };
 enum { UNDO_LIMIT = 16 };
@@ -38,6 +43,22 @@ static int cut_side;
 static double clock_phase, prior_phase, street_clock, traffic_time, traffic_dt;
 void *ur_load_motion(void) { return motion; }
 void ur_save_motion(void *value) { motion = value; }
+int64_t ur_restoring_save(void) { return restoring_save; }
+void *ur_restore_trips(void) { return restore_trips; }
+void *ur_restore_route(void) { return restore_route; }
+void ur_emergency_flags(int64_t flags) { emergency_flags = (int)flags; }
+void ur_clear_eruption(void) {
+    memset(eruption_lots, 0, sizeof(eruption_lots));
+    eruption_revision++;
+}
+void ur_mark_eruption(int64_t lot) {
+    if (lot >= 0 && lot < 2640) eruption_lots[lot] = 1;
+}
+int64_t ur_emergency_streets(void) { return emergency_streets; }
+int64_t ur_emergency_ms(void) { return emergency_ms; }
+int64_t ur_history_length(void) { return undo_count; }
+void *ur_history_city(int64_t index) { return undo_cities[index]; }
+void ur_update_history(int64_t index, void *next) { undo_cities[index] = next; }
 int64_t ur_scene_tick(void) { return mesh_tick; }
 int64_t ur_prior_scene_tick(void) { return prior_mesh_tick; }
 int64_t ur_scene_cut_side(void) { return cut_side; }
@@ -56,9 +77,9 @@ static int32_t parcels[2640 * 3], buildings[2640];
 static uint8_t landings[2640];
 static uint32_t snapshot_revision;
 static void collect_city(void) {
-    void *roots[5 + UNDO_LIMIT] = { city, motion, day_work, coast, coast_work };
-    for (unsigned i = 0; i < undo_count; i++) roots[5 + i] = undo_cities[i];
-    march_wasm_heap_collect(roots, 5 + undo_count);
+    void *roots[7 + UNDO_LIMIT] = { city, motion, day_work, coast, coast_work, restore_trips, restore_route };
+    for (unsigned i = 0; i < undo_count; i++) roots[7 + i] = undo_cities[i];
+    march_wasm_heap_collect(roots, 7 + undo_count);
 }
 
 __attribute__((export_name("ur_live_bytes")))
@@ -201,7 +222,8 @@ EXPORT(ur_buildings) uintptr_t ur_buildings(void) { return (uintptr_t)buildings;
 EXPORT(ur_landings) uintptr_t ur_landings(void) { return (uintptr_t)landings; }
 
 enum { TOOLBAR_COMMAND = 9, BUILD_COMMAND = 10, LAYER_COMMAND = 11, REFRESH_COMMAND = 12,
-       SAVE_COMMAND = 13, LOAD_COMMAND = 14, RESTORE_COMMAND = 15, INSPECT_COMMAND = 16, FACILITY_EDIT_COMMAND = 17 };
+       SAVE_COMMAND = 13, LOAD_COMMAND = 14, RESTORE_COMMAND = 15, INSPECT_COMMAND = 16, FACILITY_EDIT_COMMAND = 17,
+       EMERGENCY_COMMAND = 18 };
 enum { TOOLBAR_ROWS = 256, PIN_LIMIT = 24 };
 static int32_t toolbar_rows[TOOLBAR_ROWS][12];
 static char toolbar_text[32768];
@@ -477,6 +499,7 @@ static char save_data[MAX_SAVE_BYTES + 1];
 static char save_error[1024];
 static double saved_camera[4];
 static int desktop_paused = 1, desktop_speed = 1;
+int64_t ur_event_speed(void) { return desktop_speed; }
 static unsigned save_length;
 static int load_pending, load_ok;
 
@@ -507,9 +530,13 @@ void ur_browser_load_camera(double cx, double cz, double zoom, double yaw) {
     saved_camera[2] = zoom;
     saved_camera[3] = yaw;
 }
-void ur_browser_restore_city(void *next, int64_t clock) {
+void ur_browser_restore_city(void *next, int64_t clock, void *trips, void *route) {
     city = next;
     street_clock = clock / 1000.0;
+    restore_trips = trips;
+    restore_route = route;
+    restoring_save = 1;
+    traffic_time = 0;
     undo_count = 0;
     load_ok = 1;
 }
@@ -518,7 +545,7 @@ EXPORT(ur_save_city) unsigned ur_save_city(double cx, double cz, double zoom, do
     save_length = 0;
     save_error[0] = '\0';
     load_pending = 0;
-    if (!has_idle_city() || info[0] < 0) return 0;
+    if (!has_idle_city() || (info[0] < 0 && !(emergency_flags & 2))) return 0;
     ur_browser_load_camera(cx, cz, zoom, yaw);
     run_command(SAVE_COMMAND);
     return save_length;
@@ -543,7 +570,27 @@ EXPORT(ur_load_city) int ur_load_city(void) {
     load_pending = load_ok = 0;
     run_command(LOAD_COMMAND);
     if (load_ok) run_command(RESTORE_COMMAND);
+    restoring_save = 0;
+    restore_trips = restore_route = NULL;
     return load_ok;
+}
+
+EXPORT(ur_active_emergencies) int ur_active_emergencies(void) { return emergency_flags; }
+EXPORT(ur_eruption_lots) uintptr_t ur_eruption_lots(void) { return (uintptr_t)eruption_lots; }
+EXPORT(ur_eruption_revision) uint32_t ur_eruption_revision(void) { return eruption_revision; }
+EXPORT(ur_emergencies_paused) int ur_emergencies_paused(void) { return desktop_paused; }
+EXPORT(ur_emergency_speed) int ur_emergency_speed(void) { return desktop_speed; }
+EXPORT(ur_pause_emergencies) void ur_pause_emergencies(int paused) {
+    if (has_idle_city() && emergency_flags) desktop_paused = paused != 0;
+}
+EXPORT(ur_step_emergencies) int ur_step_emergencies(unsigned milliseconds, int streets) {
+    if (!has_idle_city() || !emergency_flags || desktop_paused || !milliseconds || milliseconds > 100) return 0;
+    emergency_ms = (int)milliseconds;
+    emergency_streets = streets != 0;
+    if (emergency_streets) traffic_time += milliseconds * desktop_speed / 1000.0;
+    const uint32_t revision = snapshot_revision;
+    run_command(EMERGENCY_COMMAND);
+    return revision != snapshot_revision;
 }
 /* Each batch covers four parcels, six layers of at most 4096 quads each.
  * A GPU instance carries the original two words plus its chunk origin. */
@@ -811,6 +858,11 @@ EXPORT(ur_set_street_clock) void ur_set_street_clock(double phase) {
 
 EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double phase, int side) {
     if (!has_idle_city() || side < 0 || side > 4) return 0;
+    if (emergency_flags && desktop_paused) {
+        time = traffic_time;
+        dt = 0;
+        phase = street_clock;
+    }
     tool = 5;
     cut_side = side;
     scene_count = lamp_count = 0;

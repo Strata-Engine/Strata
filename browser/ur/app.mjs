@@ -1,4 +1,4 @@
-import { makeRenderer } from './render.mjs?v=8';
+import { makeRenderer } from './render.mjs?v=9';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs';
 import { readSavedCity, writeSavedCity } from './city-save.mjs';
@@ -17,6 +17,8 @@ const starterInstruction = document.querySelector('#starter-instruction');
 const starterDetail = document.querySelector('#starter-detail');
 const parcel = document.querySelector('#parcel');
 const monthButton = document.querySelector('#month');
+const emergencyButton = document.querySelector('#emergency-pause');
+const emergencyStatus = document.querySelector('#emergency-status');
 const undoButton = document.querySelector('#undo');
 const newCityButton = document.querySelector('#new-city');
 const saveButton = document.querySelector('#save-city');
@@ -97,6 +99,7 @@ try {
   let pins = [], pointer = null, pendingCut = null;
   let previewTimer = 0, previewRequest = null;
   let preview = null, layerColors = null, hovered = -1;
+  let eruption, eruptionRevision = -1;
   let inspectedLot = -1, inspectedHour = -1, timedInspection = false;
   let bypassSnap = false;
   const toolbar = makeToolbar(toolbarPanel, art, chooseTool);
@@ -224,12 +227,15 @@ try {
 
   function updateActions(harbour) {
     const locked = failed || settling;
+    const emergencies = core.ur_active_emergencies();
     monthButton.disabled = locked || saving || loading || harbour < 0;
+    monthButton.title = emergencies ? 'Live emergencies hold their progress during monthly settlement.' : '';
     viewButton.disabled = locked || !render.desktop;
+    updateEmergencyActions();
     if (!comparison) {
       undoButton.disabled = locked || core.ur_undo_count() === 0;
       loadButton.disabled = Boolean(demo) || locked || saving || loading;
-      saveButton.disabled = loadButton.disabled || harbour < 0;
+      saveButton.disabled = loadButton.disabled || (harbour < 0 && !(emergencies & 2));
       exportButton.disabled = saveButton.disabled;
       newCityButton.disabled = saveButton.disabled;
       inspectButton.disabled = locked || harbour < 0;
@@ -237,12 +243,37 @@ try {
     }
   }
 
+  function updateEmergencyActions() {
+    const active = core.ur_active_emergencies();
+    const paused = Boolean(core.ur_emergencies_paused());
+    const events = [];
+    if (active & 1) events.push('Evacuation in progress');
+    if (active & 2) events.push(active & 4 ? 'Eruption in progress' : 'Volcano quiet');
+    const description = events.join(' · ');
+    if (emergencyStatus.textContent !== description) emergencyStatus.textContent = description;
+    emergencyStatus.hidden = emergencyButton.hidden = comparison || !active;
+    emergencyButton.disabled = failed || settling || loading || saving;
+    const label = paused ? 'Resume emergencies' : 'Pause emergencies';
+    if (emergencyButton.textContent !== label) emergencyButton.textContent = label;
+  }
+
   function draw(hover = -1) {
     const { stats, parcels } = snapshot();
     const [harbour, month, cash] = stats;
     updateCaption(month, cash);
     updateActions(harbour);
-    render(parcels, harbour, hover, landing, relief, camera, { preview, layerColors, inspectedLot });
+    updateEruptionMap();
+    render(parcels, harbour, hover, landing, relief, camera, { preview, layerColors, eruption, inspectedLot });
+  }
+
+  function updateEruptionMap() {
+    const revision = core.ur_eruption_revision();
+    if (revision === eruptionRevision) return false;
+    eruptionRevision = revision;
+    eruption = core.ur_active_emergencies() & 4
+      ? new Uint8Array(core.memory.buffer, core.ur_eruption_lots(), width * depth).slice()
+      : undefined;
+    return true;
   }
 
   function closeInspection() {
@@ -307,9 +338,20 @@ try {
     const dt = lastFrame === undefined ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
     lastFrame = now;
     try {
-      const step = founded ? dt : 0;
+      const active = core.ur_active_emergencies();
+      const running = active && !core.ur_emergencies_paused();
+      const step = founded && (!active || running) ? dt * (running ? core.ur_emergency_speed() : 1) : 0;
       motionTime += step;
       clock += step * clockRate;
+      if (running && dt > 0) {
+        core.ur_set_street_clock(clock);
+        if (core.ur_step_emergencies(Math.round(dt * 1000), Number(!relief))) {
+          refreshToolbar();
+          refreshInspection();
+          rebuildScene();
+          draw(hovered);
+        }
+      }
       if (relief) {
         const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
         const memory = core.memory.buffer;
@@ -320,6 +362,7 @@ try {
       } else {
         core.ur_set_street_clock(clock);
       }
+      if (active) updateEmergencyActions();
       const currentHour = hour(clock), meshHour = hour(meshPhase);
       if (timedInspection && currentHour !== inspectedHour) refreshInspection();
       const lightingChanged = currentHour !== meshHour && (night(currentHour) || night(meshHour));
@@ -328,7 +371,8 @@ try {
       }
       const { stats, parcels } = snapshot();
       updateCaption(stats[1], stats[2]);
-      if (relief) render(parcels, stats[0], hovered, landing, relief, camera, { preview, layerColors, inspectedLot });
+      const eruptionChanged = updateEruptionMap();
+      if (relief || eruptionChanged) render(parcels, stats[0], hovered, landing, relief, camera, { preview, layerColors, eruption, inspectedLot });
     } catch (error) {
       animationFailed = true;
       status.textContent = error.message;
@@ -486,7 +530,9 @@ try {
       settling = true;
       canvas.inert = inspector.inert = toolbarPanel.inert = true;
       clearDraft();
-      status.textContent = 'Settling the month…';
+      status.textContent = core.ur_active_emergencies()
+        ? 'Settling the month… Live emergencies hold their progress until settlement finishes.'
+        : 'Settling the month…';
       updateActions(snapshot().stats[0]);
       sceneVersion++;
       sceneUpdating = false;
@@ -978,6 +1024,11 @@ try {
     draw();
   });
   monthButton.addEventListener('click', advanceMonth);
+  emergencyButton.addEventListener('click', () => {
+    core.ur_pause_emergencies(Number(!core.ur_emergencies_paused()));
+    lastFrame = undefined;
+    updateEmergencyActions();
+  });
   undoButton.addEventListener('click', undoCity);
   newCityButton.addEventListener('click', newCity);
   saveButton.addEventListener('click', saveCity);

@@ -1,7 +1,7 @@
-import { desktopRenderer } from './desktop-render.mjs?v=7';
+import { desktopRenderer } from './desktop-render.mjs?v=8';
 import { cameraProjection } from './camera.mjs';
 
-function paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, inspectedLot = -1 }) {
+function paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, eruption, inspectedLot = -1 }) {
   for (let i = 0; i < colors.length / 4; i++) {
     const height = parcels[i * 3], road = parcels[i * 3 + 1], zone = parcels[i * 3 + 2];
     const shade = Math.min(height / 70, 0.32);
@@ -19,6 +19,7 @@ function paintParcels(colors, parcels, harbour, hover, landing, { preview, layer
       green = green * (1 - alpha) + layerColors[offset + 1] / 255 * alpha;
       blue = blue * (1 - alpha) + layerColors[offset + 2] / 255 * alpha;
     }
+    if (eruption?.[i]) { red = 0.88; green = 0.34; blue = 0.12; }
     if (preview?.blocked === i) { red = 0.91; green = 0.31; blue = 0.19; }
     else if (preview?.tiles[i]) {
       red = red * 0.4 + (preview.valid ? 0.18 : 0.53);
@@ -115,10 +116,10 @@ export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers)
   let frame = 0;
   let priorCamera;
 
-  function render(parcels, harbour, hover, landing, isRelief, camera, { preview, layerColors, inspectedLot = -1 } = {}) {
-    if (isRelief) desktop.preview(preview, inspectedLot);
+  function render(parcels, harbour, hover, landing, isRelief, camera, { preview, layerColors, eruption, inspectedLot = -1 } = {}) {
+    if (isRelief) desktop.preview(preview, inspectedLot, eruption);
     if (!isRelief) {
-      paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, inspectedLot });
+      paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, eruption, inspectedLot });
       device.queue.writeBuffer(buffer, 0, colors);
     }
     view.set([width, depth, 0, frame++]);

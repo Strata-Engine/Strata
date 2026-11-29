@@ -91,14 +91,6 @@ assert.equal(exported().game.paused, false);
 assert.equal(exported().game.speed, 3);
 assert.deepEqual(exported().game.city.fish, json.game.city.fish, 'loading must restore fish stocks');
 assert.deepEqual(exported().game.city.sea_heights, waves, 'loading must restore local waves');
-const eruption = { ...desktop, game: { ...desktop.game, city: { ...desktop.game.city, volcanic: true, volcano_ms: 5000 } } };
-assert.throws(() => transferable.load(encode(eruption)), /eruption.*desktop/i);
-const evacuation = [{ id: 0, home: 523, shelter: 524, activity: 8, location: 524, target: 524,
-  route: [], previous: -1, progress: 0, wait: 0,
-  travel: { work: -1, study: -1, qualification: 0, position: 0, parking: 0, arrival: 0, car: 0, transit: 0, board: -1, alight: -1 } }];
-assert.throws(() => transferable.load(encode({ ...desktop, evacuation })), /evacuation.*desktop/i);
-assert.deepEqual(snapshot(city), saved, 'unsupported session replaced the open city');
-assert.equal(exported().game.speed, 3, 'a failed import changed the open city’s settings');
 
 const reopened = await openCity();
 assert.equal(load(reopened, bytes), 1);
