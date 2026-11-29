@@ -123,4 +123,30 @@ referenceSaves.load(pausedAtThree);
 assert.equal(reference.ur_game_paused(), 1);
 assert.equal(reference.ur_game_speed(), 3, 'a paused save retains its selected speed');
 
+const gate = await instantiateUr(readFileSync(path));
+const gateCommands = bindCommands(gate);
+const gateSaves = bindSaves(gate);
+assert.equal(gateCommands.start(0), 1);
+assert.equal(gateCommands.found(462), 1);
+assert.equal(gate.ur_set_sea_storms(0), 1);
+const gateCity = () => JSON.parse(new TextDecoder().decode(gateSaves.save(camera))).game.city;
+const gateSave = JSON.parse(new TextDecoder().decode(gateSaves.save(camera)));
+gateSave.game.city.canals ??= Array(2640).fill(0);
+gateSave.game.city.canals[464] = 6;
+gateSaves.load(new TextEncoder().encode(JSON.stringify(gateSave)));
+const closedGate = gateCity();
+assert.equal(closedGate.canals[464], 6);
+assert.equal(closedGate.flood_active, false);
+assert.equal(gateCommands.beginDay(), 1);
+let gateProgress;
+for (let phase = 0; phase < 10000; phase++) {
+  gateProgress = gateCommands.stepDay();
+  if (gateProgress !== dayProgress.pending) break;
+}
+assert.equal(gateProgress, dayProgress.settled);
+const openGate = gateCity();
+assert.equal(openGate.canals[464], 5, 'the automatic gate reopens on a calm day');
+assert.equal(openGate.flood_active, false);
+assert.equal(gate.ur_day_scene_changed(), 1, 'a reopened gate must refresh the scene');
+
 console.log('Versioned browser commands passed validation, construction, settlement and undo.');
