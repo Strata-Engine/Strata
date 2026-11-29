@@ -6,7 +6,8 @@ From the Ur root, run:
 ./scripts/browser-preview.sh
 ```
 
-Open [Ur](http://127.0.0.1:8765/ur/) in your browser. Click a
+Open [Ur](http://127.0.0.1:8765/ur/) and choose **New game** or **Load city**.
+New regions use the desktop seed and setup options. Click a
 highlighted shoreline parcel to found a harbour. The desktop toolbar provides
 Roads, Zoning, Transit, Utilities, Civic, Terrain, and Layers. Use the tool
 preview to see costs and placement rules. Drag for quick building or use pins
@@ -33,9 +34,9 @@ planning map. Both views edit the same city. Browsers without WebGPU open the
 planning map directly.
 The 3D view uses the desktop orthographic camera. Focus the map and use
 the arrow keys to pan, Q/E to orbit, and Home to reset. Scroll or use +/− to zoom.
-On narrow screens, use the arrow, zoom, and reset buttons above the map in
-either view. The rotation buttons appear in 3D. Use **Remove pin** to back up
-one step while editing a route.
+On narrow screens, use the on-screen arrow, zoom, and reset buttons in either
+view. The rotation buttons appear in 3D. Tap a tool to select it and fold the
+drawer away. Use **Remove pin** to back up one step while editing a route.
 Choose **Tunnel cutaway** in Layers or press **T** to expose road tunnels in 3D.
 Choose **Inspect** and click a parcel in either view to see its simulation
 details. Eligible facilities show controls for their operations or staffing.
@@ -45,9 +46,9 @@ planning tool.
 recent building or facility edit. The preview keeps up to 16 edits in the
 current session.
 **Save city** writes a snapshot in Ur's desktop save format to this browser's
-storage. The main preview resumes the latest snapshot on reload. Use **Export
-city** to download a save, and **Load file** to open a desktop or browser save.
-**New city** returns to an unclaimed map and keeps the previous browser save
+storage. Use **Load city** to resume it from the title menu. The **⋯** button
+in the game opens **Export city** and **Load file** for portable saves.
+**New game** returns to the region setup and keeps the previous browser save
 available until you save again.
 Active evacuations and eruptions resume after import. Use **Resume emergencies**
 when loading a paused save. Orange parcels show the active eruption footprint

@@ -57,6 +57,7 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   const response = await fetch(new URL('./desktop.wgsl', import.meta.url), { cache: 'no-cache' });
   if (!response.ok) throw new Error('Could not load the Ur WebGPU shader.');
   const shader = device.createShaderModule({ code: await response.text() });
+  let traceSide = 2;
   const shadowPipeline = rasterSun ? await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module: shader, entryPoint: 'shadowVertex' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 },
@@ -281,7 +282,8 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       historyValid = false;
       shadowDirty = true;
     },
-    historyState(sameCamera) { return [Number(historyValid), movingSun ? 4 : 64, Number(sameCamera), 0]; },
+    setTraceDetail(value) { traceSide = [4, 2, 1][value]; },
+    historyState(sameCamera) { return [Number(historyValid), movingSun ? 4 : 64, Number(sameCamera), traceSide]; },
     historyAttachment() {
       return { view: history[1 - historyIndex], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] };
     },

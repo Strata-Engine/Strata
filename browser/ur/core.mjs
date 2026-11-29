@@ -3,7 +3,7 @@ export async function instantiateUr(source) {
   const encoder = new TextEncoder();
   let memory;
   const imports = {
-    math: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2, exp: Math.exp },
+    math: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2, exp: Math.exp, pow: Math.pow },
     numbers: {
       parse(pointer, length) {
         if (length === 0) return NaN;
@@ -16,11 +16,22 @@ export async function instantiateUr(source) {
       },
     },
   };
-  const { instance } = await (source instanceof Response
-    ? WebAssembly.instantiateStreaming(source, imports)
-    : WebAssembly.instantiate(source, imports));
+  let binary = source;
+  if (source instanceof Response) {
+    if (!source.ok) throw new Error('Could not download the Ur game.');
+    binary = await source.arrayBuffer();
+  }
+  const { instance } = await WebAssembly.instantiate(binary, imports);
   memory = instance.exports.memory;
   return instance.exports;
+}
+
+export function withDeadline(promise, milliseconds, message) {
+  let timer;
+  const timeLimit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), milliseconds);
+  });
+  return Promise.race([promise, timeLimit]).finally(() => clearTimeout(timer));
 }
 
 const abiVersion = 1;

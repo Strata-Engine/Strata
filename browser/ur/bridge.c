@@ -76,6 +76,12 @@ static int32_t info[3];
 static int settling;
 static int32_t pending_month;
 static int32_t sand_day;
+static int sea_storms = 2;
+static int next_sea_storms;
+static int new_region_seed;
+static int64_t region_seed = -1;
+enum { REGION_OPTIONS = 8 };
+static int region_options[REGION_OPTIONS];
 static int initial_clock;
 static int32_t parcels[2640 * 3], buildings[2640];
 static uint8_t landings[2640];
@@ -108,6 +114,14 @@ int64_t ur_parcel(void) { return selected; }
 int64_t ur_end_parcel(void) { return end_parcel; }
 void ur_crossing_built(int64_t built) { crossing_built = built != 0; }
 void *ur_load(void) { return city; }
+int64_t ur_new_region_seed(void) { return new_region_seed; }
+int64_t ur_region_option(int64_t index) { return region_options[index]; }
+void ur_hold_region(void *next) { city = next; }
+int64_t ur_next_sea_storms(void) { return next_sea_storms; }
+void ur_store_sea_storms(void *next, int64_t storms) {
+    city = next;
+    sea_storms = (int)storms;
+}
 int64_t ur_has_coast(void) { return coast != NULL; }
 void *ur_load_coast(void) { return coast; }
 void ur_save_coast(void *survey, int64_t samples) {
@@ -142,16 +156,19 @@ void ur_publish_landings(const void *array) {
 }
 
 void ur_publish(void *next, const void *heights, const void *roads, const void *zones, const void *levels,
-                int64_t harbour, int64_t month, int64_t cash, int64_t clock, int64_t shaped_day) {
+                int64_t harbour, int64_t month, int64_t cash, int64_t clock, int64_t shaped_day, int64_t storms,
+                int64_t seed) {
     if (tool >= 1 && tool <= 3 && city && info[0] < 0 && harbour >= 0) remember_city();
     /* Edits, undo and loaded cities can change the coast. */
     if (tool != REFRESH_SETTLED_CITY) {
-        coast = NULL;
+        coast = coast_work = NULL;
         wave_samples = 0;
     }
     city = next;
     initial_clock = (int)clock;
     sand_day = (int32_t)shaped_day;
+    sea_storms = (int)storms;
+    region_seed = seed;
     info[0] = (int32_t)harbour;
     info[1] = (int32_t)month;
     info[2] = (int32_t)cash;
@@ -230,7 +247,19 @@ EXPORT(ur_landings) uintptr_t ur_landings(void) { return (uintptr_t)landings; }
 
 enum { TOOLBAR_COMMAND = 9, BUILD_COMMAND = 10, LAYER_COMMAND = 11, REFRESH_COMMAND = 12,
        SAVE_COMMAND = 13, LOAD_COMMAND = 14, RESTORE_COMMAND = 15, INSPECT_COMMAND = 16, FACILITY_EDIT_COMMAND = 17,
-       EMERGENCY_COMMAND = 18 };
+       EMERGENCY_COMMAND = 18, NEW_REGION_COMMAND = 19, SURVEY_REGION_COMMAND = 20, SET_SEA_STORMS_COMMAND = 21 };
+
+EXPORT(ur_sea_storms) int ur_sea_storms(void) { return sea_storms; }
+EXPORT(ur_region_seed) double ur_region_seed(void) { return (double)region_seed; }
+EXPORT(ur_set_sea_storms) int ur_set_sea_storms(int level) {
+    if (!has_idle_city() || level < 0 || level > 4) return 0;
+    if (level != sea_storms) {
+        next_sea_storms = level;
+        run_command(SET_SEA_STORMS_COMMAND);
+    }
+    return 1;
+}
+
 enum { TOOLBAR_ROWS = 256, PIN_LIMIT = 24 };
 static int32_t toolbar_rows[TOOLBAR_ROWS][12];
 static char toolbar_text[32768];
@@ -895,6 +924,43 @@ EXPORT(ur_scene_emission_ptr) uintptr_t ur_scene_emission_ptr(void) { return (ui
 EXPORT(ur_initial_clock) int ur_initial_clock(void) { return initial_clock; }
 EXPORT(ur_scene_lamps) uintptr_t ur_scene_lamps(void) { return (uintptr_t)lamps; }
 
+EXPORT(ur_start_region) int ur_start_region(int seed, int size, int islands, int temperature, int founders,
+                                           int mountains, int rainfall, int resources, int storms) {
+    if (settling || seed < 0 || seed > 2147483646 ||
+        islands < 1 || islands > 4 || founders < 16 || founders > 48 || founders % 8 != 0 ||
+        size < 0 || size > 4 || temperature < 0 || temperature > 4 || mountains < 0 || mountains > 4 ||
+        rainfall < 0 || rainfall > 4 || resources < 0 || resources > 4 || storms < 0 || storms > 4) return 0;
+
+    /* The native setup array stores Resources at 4 and Mountains at 6. */
+    const int options[REGION_OPTIONS] = { size, islands, temperature, founders, resources, rainfall, mountains, storms };
+    memcpy(region_options, options, sizeof options);
+    new_region_seed = seed;
+
+    city = motion = day_work = coast = coast_work = emergency_coast = restore_trips = restore_route = NULL;
+    undo_count = wave_samples = 0;
+    restoring_save = load_pending = load_ok = 0;
+    emergency_ms = emergency_streets = 0;
+    desktop_paused = desktop_speed = 1;
+    save_length = 0;
+    save_error[0] = '\0';
+    memset(saved_camera, 0, sizeof saved_camera);
+    pin_count = facility_changed = 0;
+    facility_message[0] = plan_message[0] = layer_legend[0] = '\0';
+    memset(plan_result, 0, sizeof plan_result);
+    memset(plan_tiles, 0, sizeof plan_tiles);
+    memset(layer_colors, 0, sizeof layer_colors);
+    memset(inspector_controls, 0, sizeof inspector_controls);
+    traffic_time = traffic_dt = 0.0;
+    scene_count = lamp_count = static_lamp_count = footprint_count[0] = footprint_count[1] = 0;
+    collect_city();
+
+    run_command(NEW_REGION_COMMAND);
+    /* Keep each coast phase within the browser heap's collection limit. */
+    do { run_command(SURVEY_REGION_COMMAND); } while (coast_work);
+    street_clock = clock_phase = prior_phase = initial_clock / 1000.0;
+    return 1;
+}
+
 /* The freestanding March runtime lowers these operations to libm. */
 __attribute__((import_module("math"), import_name("atan2")))
 double ur_host_atan2(double y, double x);
@@ -903,3 +969,7 @@ double atan2(double y, double x) { return ur_host_atan2(y, x); }
 __attribute__((import_module("math"), import_name("exp")))
 double ur_host_exp(double x);
 double exp(double x) { return ur_host_exp(x); }
+
+__attribute__((import_module("math"), import_name("pow")))
+double ur_host_pow(double x, double y);
+double pow(double x, double y) { return ur_host_pow(x, y); }

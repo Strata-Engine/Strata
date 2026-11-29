@@ -15,6 +15,11 @@ mod UrBrowser do
     fn end_parcel() : Int = "ur_end_parcel"
     fn parcel() : Int = "ur_parcel"
     fn load() : Ur.Sim.City = "ur_load"
+    fn new_region_seed() : Int = "ur_new_region_seed"
+    fn region_option(index : Int) : Int = "ur_region_option"
+    fn hold_region(city : Ur.Sim.City) : Unit = "ur_hold_region"
+    fn next_sea_storms() : Int = "ur_next_sea_storms"
+    fn store_sea_storms(city : Ur.Sim.City, level : Int) : Unit = "ur_store_sea_storms"
     fn load_motion() : Motion = "ur_load_motion"
     fn save_motion(motion : Motion) : Unit = "ur_save_motion"
     fn motion_time() : Float = "ur_motion_time"
@@ -58,7 +63,8 @@ mod UrBrowser do
     fn store_day_work(work : Ur.Session.SessionDayWork) : Unit = "ur_store_day_work"
     fn publish_day(city : Ur.Sim.City, month : Int) : Unit = "ur_publish_day"
     fn publish_landings(landings : NativeU8Arr) : Unit = "ur_publish_landings"
-    fn publish(city : Ur.Sim.City, heights : NativeIntArr, roads : NativeIntArr, zones : NativeIntArr, buildings : NativeIntArr, harbour : Int, month : Int, cash : Int, clock : Int, sand_day : Int) : Unit = "ur_publish"
+    fn publish(city : Ur.Sim.City, heights : NativeIntArr, roads : NativeIntArr, zones : NativeIntArr, buildings : NativeIntArr,
+      harbour : Int, month : Int, cash : Int, clock : Int, sand_day : Int, sea_storms : Int, seed : Int) : Unit = "ur_publish"
     fn publish_overview(step : Int, residents : Int, employed : Int, jobs : Int, housing : Int, shops : Int, work : Int,
       title : String, instruction : String, detail : String) : Unit = "ur_publish_overview"
   end
@@ -127,7 +133,17 @@ mod UrBrowser do
 
   fn publish_city(c : Ur.Sim.City) : Unit do
     let view = Ur.Session.snapshot(c)
-    publish(c, view.heights, view.roads, view.zones, view.buildings, view.harbour, view.month, view.cash, view.clock_ms, c.sand_day)
+    publish(c, view.heights, view.roads, view.zones, view.buildings, view.harbour, view.month, view.cash, view.clock_ms,
+      c.sand_day, CitySim.sea_storms(c), c.world_seed)
+  end
+
+  pfn publish_start(c : Ur.Sim.City) : Unit do
+    let clock = Ur.Session.clock_seconds(c)
+    let eruption = Ur.Session.resume_eruption(c, None)
+    let c = if Ur.Session.has_vent(c) do Ur.Session.eruption_shade(c, eruption, clock) else c end
+    if c.harbour < 0 do publish_landings(landing_lots(c, 0, NativeArray.make_u8(CitySim.count(), 0))) else () end
+    init_motion(c, Nil, None, eruption, clock)
+    publish_city(c)
   end
 
   pfn start(tool : Int) : Unit do
@@ -136,9 +152,15 @@ mod UrBrowser do
     let c = if tool == -4 do Ur.Scenario.connected_region()
       else if tool == -3 do Ur.BrowserFixture.city()
       else if tool == -2 do CitySim.new() else Ur.Session.new() end end end
-    if c.harbour < 0 do publish_landings(landing_lots(c, 0, NativeArray.make_u8(CitySim.count(), 0))) else () end
-    init_motion(c, Nil, None, Ur.Session.resume_eruption(c, None), Ur.Session.clock_seconds(c))
-    publish_city(c)
+    publish_start(c)
+  end
+
+  pfn start_region() : Unit do
+    Scene.palette()
+    Scene.textures(0)
+    let setup = List.fold_left(List.range(0, 8), CitySim.default_setup(), fn (setup, index) ->
+      NativeArray.set_int(setup, index, region_option(index)))
+    hold_region(Ur.Session.new_seeded(new_region_seed(), setup))
   end
 
   pfn step_streets(c : Ur.Sim.City, m : Motion, clock : Float, time : Float, dt : Float) : Motion do
@@ -232,6 +254,20 @@ mod UrBrowser do
     end
   end
 
+  pfn survey_region(c : Ur.Sim.City) : Unit do
+    if has_coast_work() == 0 do save_coast_work(SurveyCoast(Ur.Ocean.begin_field(c))) else
+      match load_coast_work() do
+        SurveyCoast(work) -> save_coast_work(step_coast_field(work))
+        MeasureCoast(field) ->
+          let seeded = Ur.Subsea.seed(c, field, false)
+          if seeded.subsea_vent != c.subsea_vent do
+            hold_region(seeded)
+            save_coast_work(SurveyCoast(Ur.Ocean.begin_field(seeded)))
+          else publish_start(Ur.Ocean.with_shoals(c, field)) end
+      end
+    end
+  end
+
   pfn step_emergencies(c : Ur.Sim.City, motion : Motion) : Unit do
     if has_emergency_coast() != 0 do
       match load_emergency_coast() do
@@ -306,6 +342,11 @@ mod UrBrowser do
       Ur.BrowserInspector.inspect(load(), motion.stats, parcel(), inspection_hour())
     else if tool == 17 do Ur.BrowserInspector.edit_facility(load(), parcel(), facility_action())
     else if tool == 18 do step_emergencies(load(), load_motion())
+    else if tool == 19 do start_region()
+    else if tool == 20 do survey_region(load())
+    else if tool == 21 do
+      let level = next_sea_storms()
+      store_sea_storms(CitySim.set_sea_storms(load(), level), level)
     else if tool == 13 do
       let m = load_motion()
       let trips = if Citizens.has_evacuation(m.citizens) do Citizens.evacuation_trips(Citizens.snapshot(m.citizens)) else Nil end
@@ -361,6 +402,6 @@ mod UrBrowser do
       else CitySim.act(city, parcel(), tool) end
       let clock = if city.harbour < 0 do Ur.Session.clock_seconds(next) else street_clock() end
       publish_edit(next, previous, clock)
-    end end end end end end end end end end end end end end end end
+    end end end end end end end end end end end end end end end end end end end
   end
 end

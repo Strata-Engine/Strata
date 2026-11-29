@@ -1,8 +1,9 @@
-import { makeRenderer } from './render.mjs?v=10';
+import { makeRenderer } from './render.mjs?v=11';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs';
-import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs';
+import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=2';
+import { makeGameMenu } from './game-menu.mjs';
 import { readSavedCity, writeSavedCity } from './city-save.mjs';
-import { bindCommands, bindSaves, bindSnapshot, instantiateUr, monthProgress, readOverview } from './core.mjs?v=6';
+import { bindCommands, bindSaves, bindSnapshot, instantiateUr, monthProgress, readOverview, withDeadline } from './core.mjs?v=7';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
 
 const canvas = document.querySelector('#world');
@@ -20,9 +21,8 @@ const monthButton = document.querySelector('#month');
 const emergencyButton = document.querySelector('#emergency-pause');
 const emergencyStatus = document.querySelector('#emergency-status');
 const undoButton = document.querySelector('#undo');
-const newCityButton = document.querySelector('#new-city');
 const saveButton = document.querySelector('#save-city');
-const loadButton = document.querySelector('#load-city');
+const loadButton = document.querySelector('#menu-load-file');
 const exportButton = document.querySelector('#export-city');
 const cityFile = document.querySelector('#city-file');
 const viewButton = document.querySelector('#view');
@@ -39,6 +39,9 @@ const staffingIncrease = document.querySelector('#staffing-increase');
 const cameraControls = document.querySelector('#camera-controls');
 const mapControls = document.querySelector('#map-controls');
 const orbitButtons = mapControls.querySelectorAll('[data-camera^="orbit-"]');
+const webMenu = document.querySelector('#menu-web');
+const webActions = document.querySelector('#menu-web-actions');
+const gameMenuButton = document.querySelector('#menu-open');
 const layerLegend = document.querySelector('#layer-legend');
 const planControls = document.querySelector('#plan-controls');
 const planTool = document.querySelector('#plan-tool');
@@ -66,7 +69,8 @@ try {
   }
   const comparison = params.has('compare');
   if (comparison) document.body.classList.add('comparison');
-  const core = await instantiateUr(await fetch('../.build/ur/core.wasm', { cache: 'no-cache' }));
+  const response = fetch(new URL('../.build/ur/core.wasm', import.meta.url), { cache: 'no-cache' });
+  const core = await withDeadline(response.then(instantiateUr), 30000, 'Downloading Ur took too long.');
   const commands = bindCommands(core);
   const saves = bindSaves(core);
   const { width, depth, read: snapshot, landings: readLandings } = bindSnapshot(core);
@@ -74,24 +78,23 @@ try {
   const rasterSun = params.get('sun') === 'raster';
   const demo = comparison || params.has('traffic') ? 'traffic' :
     params.has('showcase') ? 'starter' : null;
-  for (const button of [newCityButton, saveButton, loadButton, exportButton]) button.hidden = Boolean(demo);
+  for (const button of [loadButton, exportButton]) button.hidden = Boolean(demo);
   const preset = { traffic: 2, starter: 1 }[demo] ?? 0;
   if (!commands.start(preset)) throw new Error('Ur could not start.');
-  let resumed = null, resumeError = '';
+  let saveNotice = '', savedCity = false;
   if (!demo && !fresh) {
     try {
-      const bytes = await readSavedCity();
-      if (bytes !== undefined) resumed = saves.load(bytes);
+      savedCity = Boolean(await readSavedCity());
     } catch (error) {
-      resumeError = `Could not resume a saved city. ${error.message}`;
+      saveNotice = `Could not check for a saved city. ${error.message}`;
     }
   }
   let foundingLots = readLandings();
   const landing = lot => foundingLots[lot] !== 0;
   const materialCount = core.ur_scene_material_count();
   const [render, art] = await Promise.all([
-    makeRenderer(canvas, width, depth, rasterSun, materialCount),
-    comparison ? Promise.resolve(() => null) : loadToolArt(),
+    makeRenderer(canvas, width, depth, rasterSun, materialCount, params.get('view') === '2d'),
+    comparison ? Promise.resolve(() => null) : withDeadline(loadToolArt(), 10000, 'Downloading the toolbar took too long.'),
   ]);
   let selected = null;
   let founded = false;
@@ -218,8 +221,6 @@ try {
   if (demo) {
     initialCamera = demo === 'traffic' ? trafficCamera : { ...regionCamera, cx: 76, cz: 156, zoom: 42 };
     Object.assign(camera, initialCamera);
-  } else if (resumed) {
-    restoreCamera(resumed.camera, snapshot().stats[0]);
   }
 
   let lastCaption = '';
@@ -240,9 +241,10 @@ try {
     if (!comparison) {
       undoButton.disabled = locked || core.ur_undo_count() === 0;
       loadButton.disabled = Boolean(demo) || locked || saving || loading;
-      saveButton.disabled = loadButton.disabled || (harbour < 0 && !(emergencies & 2));
+      webMenu.disabled = loadButton.disabled;
+      saveButton.disabled = !canSave(harbour);
       exportButton.disabled = saveButton.disabled;
-      newCityButton.disabled = saveButton.disabled;
+      gameMenuButton.disabled = locked || saving || loading;
       inspectButton.disabled = locked || harbour < 0;
       inspectButton.setAttribute('aria-pressed', String(!inspectButton.disabled && !selected));
     }
@@ -340,7 +342,7 @@ try {
     if (!comparison) requestAnimationFrame(animate);
     if (settling || document.hidden) { lastFrame = undefined; return; }
     if (lastFrame !== undefined && now - lastFrame < 50) return;
-    const dt = lastFrame === undefined ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
+    const dt = lastFrame === undefined || gameMenu.isOpen() ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
     lastFrame = now;
     try {
       const active = core.ur_active_emergencies();
@@ -427,26 +429,69 @@ try {
     console.error(error);
   }
 
+  function canSave(harbour = snapshot().stats[0]) {
+    return !demo && !failed && !settling && !saving && !loading &&
+      (harbour >= 0 || Boolean(core.ur_active_emergencies() & 2));
+  }
+
   async function saveCity() {
-    if (saveButton.disabled) return;
+    if (!canSave()) return false;
     saving = true;
     updateActions(snapshot().stats[0]);
     try {
       await writeSavedCity(saves.save(camera));
       status.textContent = 'City saved in this browser.';
+      return true;
     } catch (error) {
       status.textContent = `Could not save the city. ${error.message}`;
+      return false;
     } finally {
       saving = false;
       updateActions(snapshot().stats[0]);
     }
   }
 
-  function newCity() {
-    if (newCityButton.disabled || !window.confirm('Start a new city? Unsaved edits will be lost. Your browser save stays available until you save again.')) return;
-    const next = new URL(location.href);
-    next.searchParams.set('new', '1');
-    location.replace(next);
+  function resetCity(cityCamera, message) {
+    const [harbour] = snapshot().stats;
+    clock = core.ur_initial_clock() / 1000;
+    motionTime = 0;
+    lastFrame = undefined;
+    foundingLots = readLandings();
+    hovered = -1;
+    parcel.textContent = '';
+    clearDraft();
+    closeInspection();
+    toolbar.clear();
+    restoreCamera(cityCamera, harbour);
+    refreshToolbar();
+    status.textContent = message;
+    rebuildScene();
+    draw();
+  }
+
+  function newRegion(...settings) {
+    try {
+      if (!core.ur_start_region(...settings)) return false;
+      resetCity(null, foundingMessage);
+      return true;
+    } catch (error) {
+      stopSimulation(error);
+      return false;
+    }
+  }
+
+  async function loadBrowserCity() {
+    try {
+      const bytes = await readSavedCity();
+      if (!bytes) return false;
+      const loaded = saves.load(bytes);
+      resetCity(loaded.camera, 'Saved city resumed.');
+      return true;
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) stopSimulation(error);
+      else status.textContent = `Could not load the city. ${error.message}`;
+      return false;
+    }
   }
 
   function exportCity() {
@@ -477,20 +522,8 @@ try {
       if (failed || (founded && !window.confirm('Replace the current city with this file? Unsaved edits will be lost.'))) return;
       const loaded = saves.load(bytes);
       const [harbour] = snapshot().stats;
-      clock = core.ur_initial_clock() / 1000;
-      motionTime = 0;
-      lastFrame = undefined;
-      foundingLots = readLandings();
-      hovered = -1;
-      parcel.textContent = '';
-      clearDraft();
-      closeInspection();
-      toolbar.clear();
-      restoreCamera(loaded.camera, harbour);
-      refreshToolbar();
-      status.textContent = harbour < 0 ? 'City file loaded. Choose a highlighted shoreline parcel.' : 'City file loaded.';
-      rebuildScene();
-      draw();
+      if (gameMenu.isOpen()) gameMenu.close();
+      resetCity(loaded.camera, harbour < 0 ? `City file loaded. ${foundingMessage}` : 'City file loaded.');
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) stopSimulation(error);
       else status.textContent = `Could not load the city. ${error.message}`;
@@ -535,7 +568,7 @@ try {
       const sandDay = core.ur_sand_day();
       if (!commands.beginMonth()) throw new Error('The game could not start monthly settlement.');
       settling = true;
-      canvas.inert = inspector.inert = toolbarPanel.inert = true;
+      canvas.inert = inspector.inert = toolbarPanel.inert = planControls.inert = true;
       clearDraft();
       status.textContent = core.ur_active_emergencies()
         ? 'Settling the month… Live emergencies hold their progress until settlement finishes.'
@@ -566,7 +599,7 @@ try {
       stopSimulation(error);
     } finally {
       settling = false;
-      canvas.inert = inspector.inert = toolbarPanel.inert = false;
+      canvas.inert = inspector.inert = toolbarPanel.inert = planControls.inert = false;
       updateActions(snapshot().stats[0]);
     }
   }
@@ -606,6 +639,7 @@ try {
 
   function setRelief(value) {
     relief = value;
+    document.body.classList.toggle('planning', !relief);
     viewButton.setAttribute('aria-pressed', String(value));
     cameraControls.hidden = !relief;
     for (const button of orbitButtons) button.hidden = !relief;
@@ -684,7 +718,7 @@ try {
     planRemove.hidden = !guided() || !pins.length || pendingCut !== null;
     planConfirm.hidden = pendingCut === null;
     planCancel.hidden = !pins.length && pendingCut === null;
-    for (const control of planOptions.querySelectorAll('input, select')) control.disabled = pendingCut !== null;
+    for (const control of planOptions.querySelectorAll('input, select, button')) control.disabled = pendingCut !== null;
   }
 
   function clearDraft() {
@@ -743,6 +777,7 @@ try {
     planControls.hidden = !selected || selected.kind >= 6;
     planOptions.replaceChildren();
     if (planControls.hidden) return;
+    planControls.classList.toggle('road-planner', selected.kind === 3);
     planTool.textContent = selected.name;
     if (selected.kind === 2 && selected.tool >= 124 && selected.tool <= 126 && selected.maxRise > selected.minRise) {
       planOptions.append(number('Rise (m)', 'plan-rise', selected.minRise, selected.maxRise, rise, value => {
@@ -751,15 +786,27 @@ try {
       }));
     }
     if (selected.kind === 3) {
-      const modes = streetModes.map((name, index) => [index, name])
-        .filter(([index]) => selected.tool !== 33 || index !== 4);
-      planOptions.append(choice('Route', 'street-mode', modes, mode, value => {
-        mode = value;
-        clearDraft();
-        showPlanOptions();
-        document.querySelector('#street-mode').focus({ preventScroll: true });
-        queuePreview(hovered);
-      }));
+      for (const indexes of [[5, 6, 7, 8, 0], [1, 2, 3, 4]]) {
+        const tabs = document.createElement('div');
+        tabs.className = 'route-tabs';
+        for (const index of indexes) {
+          if (index === 4 && selected.tool === 33) continue;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.route = index;
+          button.textContent = index === 4 ? 'Replace' : streetModes[index];
+          button.setAttribute('aria-pressed', String(index === mode));
+          button.addEventListener('click', () => {
+            mode = index;
+            clearDraft();
+            showPlanOptions();
+            planOptions.querySelector(`[data-route="${index}"]`).focus({ preventScroll: true });
+            queuePreview(hovered);
+          });
+          tabs.append(button);
+        }
+        planOptions.append(tabs);
+      }
       if (mode === 3) {
         planOptions.append(number('Spacing (parcels)', 'plan-spacing', 2, 16, spacing, value => {
           spacing = value;
@@ -922,7 +969,7 @@ try {
       return z * width + x;
     }
     if (!document.documentElement.dataset.sceneReady) return -1;
-    const aspect = canvas.width / canvas.height;
+    const aspect = rect.width / rect.height;
     const lot = render.desktop.pick(u, v, camera, aspect);
     if (lot >= 0 || selected || !founded) return lot;
     // The sea is rendered separately from the parcel meshes.
@@ -981,7 +1028,7 @@ try {
     const pin = guided() && !freeform() ? pins.findIndex(point => point.lot === lot) : -1;
     pointer = { id: event.pointerId, start: lot, pin, stroke };
     canvas.setPointerCapture(event.pointerId);
-    canvas.focus({ preventScroll: true });
+    if (event.pointerType !== 'touch') canvas.focus({ preventScroll: true });
     queuePreview(lot);
   });
 
@@ -1033,6 +1080,14 @@ try {
     queuePreview(-1);
   });
 
+  const gameMenu = makeGameMenu(document.querySelector('#game-menu'), {
+    saved: savedCity, canSave, create: newRegion, save: saveCity, load: loadBrowserCity,
+    seaLevel: () => core.ur_sea_storms(),
+    setSea: level => core.ur_set_sea_storms(level),
+    regionSeed: () => core.ur_region_seed(),
+    traceDetail: rasterSun ? null : render.desktop?.setTraceDetail,
+    changed: () => { lastFrame = undefined; },
+  });
   if (!render.desktop) {
     setRelief(false);
     viewButton.title = '3D terrain requires WebGPU';
@@ -1051,8 +1106,11 @@ try {
     updateEmergencyActions();
   });
   undoButton.addEventListener('click', undoCity);
-  newCityButton.addEventListener('click', newCity);
-  saveButton.addEventListener('click', saveCity);
+  gameMenuButton.addEventListener('click', () => gameMenu.open());
+  webMenu.addEventListener('click', () => {
+    webActions.hidden = !webActions.hidden;
+    webMenu.setAttribute('aria-expanded', String(!webActions.hidden));
+  });
   exportButton.addEventListener('click', exportCity);
   loadButton.addEventListener('click', () => cityFile.click());
   cityFile.addEventListener('change', loadCityFile);
@@ -1142,7 +1200,7 @@ try {
     if (event.deltaY) zoomBy(event.deltaY < 0 ? 1.14 : 1 / 1.14);
   }, { passive: false });
   document.addEventListener('keydown', event => {
-    if (failed || settling || comparison || event.altKey || event.defaultPrevented) return;
+    if (failed || settling || comparison || gameMenu.isOpen() || event.altKey || event.defaultPrevented) return;
     if (event.target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)) return;
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !undoButton.disabled) {
       event.preventDefault();
@@ -1173,6 +1231,11 @@ try {
       dismissInspection();
       return;
     }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      gameMenu.open();
+      return;
+    }
     if (event.key === 'Backspace' && pins.length && !pendingCut) {
       event.preventDefault();
       removePin();
@@ -1200,15 +1263,15 @@ try {
     moveCamera(action);
   });
   const foundingMessage = 'Click a highlighted shoreline parcel to found your harbour.';
-  status.textContent = demo ? 'Explore the city or select a planning tool.' :
-    resumed ? 'Saved city resumed.' : resumeError ? `${resumeError} ${foundingMessage}` : foundingMessage;
+  status.textContent = demo ? 'Explore the city or select a planning tool.' : foundingMessage;
   refreshToolbar();
   mapControls.hidden = false;
   animate(performance.now());
   draw();
+  if (!demo && !fresh) gameMenu.open(true, saveNotice || (savedCity ? '' : 'No saved city yet.'));
   document.documentElement.dataset.ready = 'true';
   rebuildScene();
 } catch (error) {
   status.textContent = error.message;
-  console.error(error);
+  throw error;
 }
