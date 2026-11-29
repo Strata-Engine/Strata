@@ -1,7 +1,56 @@
+const detailsFont = '"Ur Noto Sans", "Noto Sans", sans-serif';
+let detailsMeasureContext;
+
+function detailsContext() {
+  if (typeof document === 'undefined') return null;
+  detailsMeasureContext ??= document.createElement('canvas').getContext('2d');
+  return detailsMeasureContext;
+}
+
+function wrapDetailsLine(line, limit, measure) {
+  if (limit <= 0 || measure(line) <= limit) return [line.trimEnd()];
+  const lines = [];
+  let current = '';
+  for (const word of line.trim().split(/\s+/u)) {
+    const next = current ? current + ' ' + word : word;
+    if (current && measure(next) > limit) {
+      lines.push(current);
+      current = '';
+    }
+    if (measure(word) > limit) {
+      for (const character of word) {
+        if (current && measure(current + character) > limit) {
+          lines.push(current);
+          current = '';
+        }
+        current += character;
+      }
+    } else {
+      current = current ? current + ' ' + word : word;
+    }
+  }
+  lines.push(current);
+  return lines;
+}
+
+// The text bridge and the Details canvas use the same face, wrapping, and
+// ascent. Node can run the game's transport checks without a canvas.
+export function layoutDetailsText(value, size, wrap, context = detailsContext()) {
+  if (context) context.font = `${size}px ${detailsFont}`;
+  const measure = context ? text => context.measureText(text).width : text => [...text].length * size * 0.55;
+  const font = context?.measureText('Mg');
+  const ascent = font?.fontBoundingBoxAscent || size * 1.069;
+  const descent = font?.fontBoundingBoxDescent || size * 0.293;
+  const lines = value.split('\n').flatMap(line => wrapDetailsLine(line, wrap, measure));
+  const width = lines.reduce((widest, line) => Math.max(widest, measure(line)), 0);
+  return { lines, width, ascent, lineHeight: ascent + descent };
+}
+
 export async function instantiateUr(source) {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let memory;
+  let lastDetailsMeasure;
   const imports = {
     math: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2, exp: Math.exp, pow: Math.pow },
     numbers: {
@@ -13,6 +62,18 @@ export async function instantiateUr(source) {
         const bytes = encoder.encode(Number.isFinite(value) ? String(value) : 'null');
         new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
         return bytes.length;
+      },
+    },
+    details: {
+      measure(pointer, length, size, wrap, metric) {
+        const value = decoder.decode(new Uint8Array(memory.buffer, pointer, length));
+        const fontLoaded = typeof document !== 'undefined' && document.fonts.check(`${size}px "Ur Noto Sans"`);
+        if (!lastDetailsMeasure || lastDetailsMeasure.value !== value || lastDetailsMeasure.size !== size ||
+            lastDetailsMeasure.wrap !== wrap || lastDetailsMeasure.fontLoaded !== fontLoaded) {
+          lastDetailsMeasure = { value, size, wrap, fontLoaded, layout: layoutDetailsText(value, size, wrap) };
+        }
+        const { lines, width, lineHeight } = lastDetailsMeasure.layout;
+        return [width, lineHeight * lines.length, lines.length][metric];
       },
     },
   };

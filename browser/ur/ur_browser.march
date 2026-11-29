@@ -78,6 +78,20 @@ mod UrBrowser do
       weekday : String, weather : String) : Unit = "ur_publish_calendar"
     fn publish_overview(step : Int, residents : Int, employed : Int, jobs : Int, housing : Int, shops : Int, work : Int,
       title : String, instruction : String, detail : String, unemployed : Int, projected_net : Int, revenue : Int) : Unit = "ur_publish_overview"
+    fn details_operation() : Int = "ur_details_operation"
+    fn details_argument() : Int = "ur_details_argument"
+    fn details_layer() : Int = "ur_details_layer"
+    fn details_field(index : Int) : Int = "ur_details_field"
+    fn details_position(index : Int) : Float = "ur_details_position"
+    fn details_write_state(tab : Int, month : Int, lines : Int, stock : Int, crime : Int, council : Int,
+      parcel : Int, site : Int, choice : Int) : Unit = "ur_details_write_state"
+    fn details_report(committed : Int, lot : Int, layer : Int, tool_id : Int, close : Int) : Unit = "ur_details_report"
+    fn details_commit(city : Ur.Sim.City, undo : Int, message : String) : Unit = "ur_details_commit"
+    fn details_ui_publish(words : NativeF32Arr, count : Int) : Unit = "ur_details_ui_publish"
+    fn details_has_activity() : Int = "ur_details_has_activity"
+    fn details_read_activity() : List(Ur.Activity.NeighborhoodEvent) = "ur_details_activity"
+    fn details_store_activity(events : List(Ur.Activity.NeighborhoodEvent)) : Unit = "ur_details_store_activity"
+    fn game_is_paused() : Int = "ur_details_game_paused"
   end
 
   pfn landing_lots(c : Ur.Sim.City, lot : Int, mask : NativeU8Arr) : NativeU8Arr do
@@ -249,6 +263,7 @@ mod UrBrowser do
       if terrain || CitySim.solar_shade_changed(c, next) do
         if terrain do preserve_eruption_history(step, 0, history_length()) else () end
         let next = Ur.Session.evacuation_demand(next, m.citizens)
+        let _ = if terrain do update_activity(c, next) else () end
         refresh_motion(next, m, step.eruption, clock)
         publish_city(next)
       else
@@ -375,19 +390,74 @@ mod UrBrowser do
     end
   end
 
+  pfn recent_activity() : List(Ur.Activity.NeighborhoodEvent) do
+    if details_has_activity() == 0 do Nil else details_read_activity() end
+  end
+
+  pfn update_activity(before : Ur.Sim.City, after : Ur.Sim.City) : Unit do
+    details_store_activity(Ur.Activity.record(before, after, recent_activity()))
+  end
+
+  pfn read_details() : Ur.BrowserDetails.State do
+    { tab: details_field(0), finance_month: details_field(1), finance_lines: details_field(2) != 0,
+      finance_stock: details_field(3), crime_focus: details_field(4), council_focus: details_field(5),
+      parcel_focus: details_field(6), religion_site: details_field(7), religion_choice: details_field(8) }
+  end
+
+  pfn write_details(view : Ur.BrowserDetails.State) : Unit do
+    details_write_state(view.tab, view.finance_month, if view.finance_lines do 1 else 0 end, view.finance_stock,
+      view.crime_focus, view.council_focus, view.parcel_focus, view.religion_site, view.religion_choice)
+  end
+
+  pfn details_panel(c : Ur.Sim.City, motion : Motion) : Unit do
+    let view = read_details()
+    let operation = details_operation()
+    let w = details_position(0)
+    let h = details_position(1)
+    let mx = details_position(2)
+    let my = details_position(3)
+    let clock = street_phase(street_clock())
+    if operation == 0 do
+      let shown = { c with hour: CitySim.street_hour(clock) }
+      let reason = if CitySim.valid(view.parcel_focus) do CitySim.reason_with(shown, view.parcel_focus, motion.stats)
+        else "Select a parcel to inspect development" end
+      let ui = Ur.BrowserHud.sidebar(Strata.Ui.begin(w, h, 1.0, 1.0), shown, motion.stats, w, h, true, view.tab,
+        Ur.BrowserDetails.finance_view(view), view.crime_focus, view.council_focus, view.religion_site, view.religion_choice,
+        details_layer(), view.parcel_focus, reason, mx, my, game_is_paused() != 0, recent_activity())
+      details_ui_publish(Strata.Ui.quads(ui), Strata.Ui.quad_count(ui))
+    else if operation == 1 do
+      let result = Ur.BrowserDetails.click(c, motion.stats, recent_activity(), view, mx, my, w, h, clock)
+      let _ = write_details(result.details)
+      let _ = details_report(if result.committed do 1 else 0 end, result.target_lot, result.target_layer,
+        result.select_tool, if result.close do 1 else 0 end)
+      if result.committed do
+        let next = result.city
+        let message = if next.message == c.message do "" else next.message end
+        let _ = details_commit(next, result.undo, message)
+        let _ = update_activity(c, next)
+        publish_edit(next, motion, clock)
+      else () end
+    else if operation == 2 do write_details(Ur.BrowserDetails.select_tab(view, details_argument()))
+    else write_details(Ur.BrowserDetails.map_pick(c, view, details_argument(), details_layer())) end end end
+  end
+
   fn main() : Unit needs IO.Foreign do
     let tool = command()
     if tool == 0 do advance_day_step()
     else if tool == 8 || tool == 12 do
       let c = load()
       let previous = load_motion()
-      if tool == 12 do publish_edit(c, previous, street_clock()) else
+      if tool == 12 do
+        let _ = if history_length() > 0 do update_activity(history_city(0), c) else () end
+        publish_edit(c, previous, street_clock())
+      else
         refresh_motion(c, previous, previous.eruption, Ur.Session.clock_seconds(c))
         if track_day_scene() != 0 do
           let hour = CitySim.street_hour(street_phase(street_clock()))
           let before = prior_day_city()
           let changed = day_terrain_changed(before, c) ||
             day_scene_lot_changed(before, c, previous.stats, (load_motion()).stats, hour, 0)
+          let _ = update_activity(before, c)
           finish_day_scene(if changed do 1 else 0 end)
         else () end
         publish_city(c)
@@ -411,6 +481,7 @@ mod UrBrowser do
       let view = { w: road_snap_value(0), h: road_snap_value(1), cx: road_snap_value(2), cz: road_snap_value(3),
         zoom: road_snap_value(4), yaw: road_snap_value(5) }
       road_snap_result(Scene.road_snap(load(), view, parcel(), end_parcel(), road_snap_value(6), road_snap_value(7), road_snap_straight() != 0))
+    else if tool == 23 do details_panel(load(), load_motion())
     else if tool == 13 do
       let m = load_motion()
       let trips = if Citizens.has_evacuation(m.citizens) do Citizens.evacuation_trips(Citizens.snapshot(m.citizens)) else Nil end
@@ -467,6 +538,6 @@ mod UrBrowser do
       else CitySim.act(city, parcel(), tool) end
       let clock = if city.harbour < 0 do Ur.Session.clock_seconds(next) else street_clock() end
       publish_edit(next, previous, clock)
-    end end end end end end end end end end end end end end end end end end end end
+    end end end end end end end end end end end end end end end end end end end end end
   end
 end

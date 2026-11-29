@@ -49,10 +49,14 @@ else
     ln -sfn "$PWD/lib/strata" "$out/game-lib/strata"
     export MARCH_LIB_PATH="$out/generated:$out/game-lib"
     node browser/ur/extract-scene.mjs "$ur_root/lib/ur/scene.march" "$generated/browser_scene.march"
+    node browser/ur/extract-details.mjs "$ur_root/lib/ur" "$generated"
+    mkdir -p "$out/generated/strata"
+    ln -sfn "$PWD/browser/ur/browser_details_text.march" "$out/generated/strata/browser_details_text.march"
     ln -sfn "$PWD/browser/ur/fixture.march" "$generated/browser_fixture.march"
     ln -sfn "$PWD/browser/ur/browser_build.march" "$generated/browser_build.march"
     ln -sfn "$PWD/browser/ur/browser_save.march" "$generated/browser_save.march"
     ln -sfn "$PWD/browser/ur/browser_inspector.march" "$generated/browser_inspector.march"
+    ln -sfn "$PWD/browser/ur/browser_details_actions.march" "$generated/browser_details.march"
     cp browser/ur/ur_browser.march "$out/core.march"
     march --emit-llvm --target wasm32-unknown-unknown "$out/core.march"
     printf '%s\n' "$march_revision" > "$out/march-revision"
@@ -66,6 +70,6 @@ patch -s -o "$out/march_runtime_wasm.c" "$out/march_runtime_base.c" < browser/na
     -O2 -ffp-contract=off -fwrapv -Wl,--no-entry -Wl,--export-memory \
     -Dmarch_string_to_float=ur_unused_string_to_float -Dmarch_float_to_string=ur_unused_float_to_string \
     -Wl,--fatal-warnings -Wl,--max-memory=268435456 \
-    "$out/core.ll" browser/ur/bridge.c "$march_runtime/march_wasm_heap.c" browser/ur/browser_save_runtime.c \
+    "$out/core.ll" browser/ur/bridge.c browser/ur/browser_details_ui.c "$march_runtime/march_wasm_heap.c" browser/ur/browser_save_runtime.c \
     browser/native/arrays.c native/strata_noise.c "$out/march_runtime_wasm.c" -o "$out/core.wasm"
 node browser/ur/export-tool-icons.mjs "$ur_root/lib/ur/tool_icons.march" "$out/tool-icons.json"

@@ -19,6 +19,11 @@ The city overview uses Ur's shared startup guide and shows residents, jobs
 filled, and development demand. Use the × on the starter guide to hide tips
 for the current play session.
 
+Choose **Show details** to open the ten desktop Details tabs. The date opens
+Weather, and the demand meters open Market. On phones, the tab controls stay
+visible while the content scrolls. Where a tab uses a parcel or ward on the map,
+choose **Pick on map**, then tap the map to return to Details.
+
 The launcher builds the current Ur checkout. To build directly from Strata,
 run `browser/ur/build.sh` with `STRATA_UR_HOME` pointing at Ur. Ur's browser
 build uses upstream March's WASM LLVM output and tracing heap. Build the
@@ -32,11 +37,10 @@ The build uses Homebrew LLVM when available, or LLVM on `PATH`. It requires
 Clang with the wasm32 target and `wasm-ld`. Set `STRATA_WASM_CLANG` to choose
 a different Clang executable.
 
-On wide screens, toggle **3D terrain** to switch between the WebGPU relief
-view and the top-down planning map. Both views edit the same city. Browsers
-without WebGPU open the planning map directly. Focus the map and use the
-arrow keys to pan, Q/E to orbit in 3D, and Home to reset. Scroll or use +/−
-to zoom.
+Ur uses the 3D region on desktop and phones. It uses WebGPU for the desktop
+lighting and falls back to a simpler 3D renderer on browsers with WebGL 2.
+Layer overlays appear over the terrain. Focus the region and use the arrow keys
+to pan, Q/E to orbit, and Home to reset. Scroll or use +/− to zoom.
 On phones, drag the map to pan, tap a parcel to inspect it, and pinch to zoom.
 With a building tool selected, tap or drag to build and use two fingers to
 move the camera. Tap the selected tool again to put it away. **Undo** is on the
@@ -117,6 +121,7 @@ The build regression exercises the shared toolbar catalog and planner.
 
 ```sh
 node ../strata/browser/ur/test-build.mjs .march/browser-preview/site/.build/ur/core.wasm
+node ../strata/browser/ur/test-details.mjs .march/browser-preview/site/.build/ur/core.wasm
 node ../strata/browser/ur/test-session.mjs .march/browser-preview/site/.build/ur/core.wasm
 node ../strata/browser/ur/test-inspector.mjs .march/browser-preview/site/.build/ur/core.wasm
 node ../strata/browser/ur/test-command-abi.mjs .march/browser-preview/site/.build/ur/core.wasm

@@ -2,7 +2,7 @@ import { parcelRay } from './camera.mjs';
 import { buildDeckGrid } from './sun-volumes.mjs';
 
 // Desktop Ur emits two Strata quad words and a chunk origin in quarter metres.
-const wordsPerQuad = 8;
+export const wordsPerQuad = 8;
 const atlasSide = 16;
 const mipLevels = 1 + Math.log2(atlasSide);
 const maxQuads = 1 << 20;
@@ -72,6 +72,71 @@ function downsampleAtlas(bytes, side, atlasLayers) {
     }
   }
   return result;
+}
+
+export function makeParcelOverlay(width, depth, uploadMarks, uploadLayer) {
+  const marks = new Uint8Array(width * depth);
+  const blankLayer = new Uint8Array(marks.length * 4);
+  let report, inspectedLot, eruption, hover, layer, cutMask, landingLots;
+
+  function refreshMarks() {
+    for (let i = 0; i < marks.length; i++) {
+      let mark = report?.tiles[i] ? (report.valid ? 1 : 2) : 0;
+      if (report?.blocked === i) mark = 3;
+      if (inspectedLot === i) mark = 4;
+      marks[i] = mark | (cutMask?.[i] ? 8 : 0) | (eruption?.[i] ? 16 : 0) |
+        (hover === i ? 32 : 0) | (landingLots?.[i] ? 64 : 0);
+    }
+    uploadMarks(marks);
+  }
+
+  return {
+    preview(nextReport, inspection, nextEruption, nextHover, nextLayer) {
+      if (report !== nextReport || inspectedLot !== inspection || eruption !== nextEruption || hover !== nextHover) {
+        report = nextReport;
+        inspectedLot = inspection;
+        eruption = nextEruption;
+        hover = nextHover;
+        refreshMarks();
+      }
+      if (layer !== nextLayer) {
+        layer = nextLayer;
+        uploadLayer(layer ?? blankLayer);
+      }
+    },
+    cutaway(mask) {
+      cutMask = mask;
+      refreshMarks();
+    },
+    landings(lots) {
+      if (landingLots === lots) return;
+      landingLots = lots;
+      refreshMarks();
+    },
+  };
+}
+
+export function indexSceneBatches(parcels, width, batches, pickState) {
+  parcels.clear();
+  pickState.minY = 0;
+  pickState.maxY = 6;
+  for (const words of batches) {
+    const lotOf = offset => words[offset + 4] / 32 + width * words[offset + 6] / 32;
+    for (let start = 0; start < words.length;) {
+      const lot = lotOf(start);
+      let end = start + wordsPerQuad;
+      while (end < words.length && lotOf(end) === lot) end += wordsPerQuad;
+      for (let i = start; i < end; i += wordsPerQuad) {
+        if (words[i + 3]) continue;
+        const base = (words[i + 5] | 0) / 32;
+        pickState.minY = Math.min(pickState.minY, base);
+        // A quad can reach across two 32-voxel layers.
+        pickState.maxY = Math.max(pickState.maxY, base + 2);
+      }
+      parcels.set(lot, words.subarray(start, end));
+      start = end;
+    }
+  }
 }
 
 export async function desktopRenderer(device, format, viewBuffer, width, depth, rasterSun, canvas, atlasLayers) {
@@ -146,13 +211,16 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   const planning = device.createTexture({
     size: [width, depth], format: 'r8uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
-  const planningBinding = { binding: 16, resource: planning.createView() };
+  const layer = device.createTexture({
+    size: [width, depth], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  const parcelBindings = [{ binding: 16, resource: planning.createView() }, { binding: 20, resource: layer.createView() }];
   const bufferAt = (binding, buffer) => ({ binding, resource: { buffer } });
   const bind = (pipeline, entries) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });
   const tiles = [{ binding: 2, resource: atlasView }, { binding: 3, resource: nearest },
     { binding: 12, resource: filtered }];
   function seaBindings() {
-    const entries = [bufferAt(1, viewBuffer), bufferAt(5, light), ...tiles, planningBinding];
+    const entries = [bufferAt(1, viewBuffer), bufferAt(5, light), ...tiles, ...parcelBindings];
     if (!rasterSun) entries.push(bufferAt(4, poses), bufferAt(9, emission), bufferAt(13, volumeBuffer),
       bufferAt(14, deckBuffer), bufferAt(17, lightingBuffer), bufferAt(18, materialBuffer));
     return bind(seaPipeline, entries);
@@ -165,7 +233,7 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       color: (rasterSun ? [null] : history).map(previous => {
         const color = [bufferAt(0, quads), bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light),
           ...tiles, bufferAt(8, lamps), bufferAt(9, emission), bufferAt(10, lampCells), bufferAt(11, lampList),
-          planningBinding, bufferAt(13, volumeBuffer), bufferAt(14, deckBuffer), bufferAt(17, lightingBuffer)];
+          ...parcelBindings, bufferAt(13, volumeBuffer), bufferAt(14, deckBuffer), bufferAt(17, lightingBuffer)];
         if (rasterSun) {
           color.push({ binding: 6, resource: shadow }, { binding: 7, resource: shadowSampler });
         } else {
@@ -270,12 +338,12 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   const parcels = new Map();
   const pickState = { minY: 0, maxY: 6, cutMask: null };
   let staticPoses;
-  const marks = new Uint8Array(width * depth);
-  const cutawayBit = 8;
-  const uploadMarks = () => device.queue.writeTexture({ texture: planning }, marks, { bytesPerRow: width }, [width, depth]);
-  let previousPreview = null, previousInspection = -1, previousEruption;
+  const overlay = makeParcelOverlay(width, depth,
+    marks => device.queue.writeTexture({ texture: planning }, marks, { bytesPerRow: width }, [width, depth]),
+    colors => device.queue.writeTexture({ texture: layer }, colors, { bytesPerRow: width * 4 }, [width, depth]));
   const renderer = {
     lightingAvailable,
+    usesSunVolumes: !rasterSun,
     setLighting(values) {
       const next = lightingDefaults.map((value, i) => lightingAvailable[i]
         ? Math.max(0, Math.min(lightingMaxima[i], Math.trunc(values[i] ?? value) || 0)) : value);
@@ -295,25 +363,10 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
         building, metres * 4, 0, 0]));
       if (resetHistory) historyValid = false;
     },
-    preview(report, inspectedLot, eruption) {
-      report ??= null;
-      if (report === previousPreview && inspectedLot === previousInspection && eruption === previousEruption) return;
-      previousPreview = report;
-      previousInspection = inspectedLot;
-      previousEruption = eruption;
-      for (let i = 0; i < marks.length; i++) marks[i] &= cutawayBit;
-      if (report) {
-        for (let i = 0; i < marks.length; i++) if (report.tiles[i]) marks[i] |= report.valid ? 1 : 2;
-        if (report.blocked >= 0 && report.blocked < marks.length) marks[report.blocked] = (marks[report.blocked] & cutawayBit) | 3;
-      }
-      if (inspectedLot >= 0) marks[inspectedLot] = (marks[inspectedLot] & cutawayBit) | 4;
-      if (eruption) for (let i = 0; i < marks.length; i++) if (eruption[i]) marks[i] |= 16;
-      uploadMarks();
-    },
+    preview: overlay.preview,
     cutaway(mask) {
       pickState.cutMask = mask;
-      for (let i = 0; i < marks.length; i++) marks[i] = (marks[i] & ~cutawayBit) | (mask?.[i] ? cutawayBit : 0);
-      uploadMarks();
+      overlay.cutaway(mask);
     },
     configureSun(volumeStride, deckStride) {
       if (volumeStride !== volumeWords || deckStride !== deckWords) throw new Error('Incompatible Ur sunlight volume layout.');
@@ -369,10 +422,14 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       } });
       if (sunlit) {
         pass.setPipeline(shadowPipeline);
-        pass.setBindGroup(0, stationary.shadow);
-        pass.draw(6, count);
-        pass.setBindGroup(0, moving.shadow);
-        pass.draw(6, movingCount);
+        if (count) {
+          pass.setBindGroup(0, stationary.shadow);
+          pass.draw(6, count);
+        }
+        if (movingCount) {
+          pass.setBindGroup(0, moving.shadow);
+          pass.draw(6, movingCount);
+        }
       }
       pass.end();
     },
@@ -381,27 +438,9 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       if (wordCount / wordsPerQuad > maxQuads) throw new Error('Ur scene exceeds the browser mesh capacity.');
       const instances = new Uint32Array(wordCount);
       let offset = 0;
-      parcels.clear();
-      pickState.minY = 0;
-      pickState.maxY = 6;
+      overlay.landings(landingLots);
+      indexSceneBatches(parcels, width, batches, pickState);
       for (const words of batches) {
-        // Keep each parcel's range for geometry-based mouse picking.
-        let start = 0;
-        while (start < words.length) {
-          const lot = words[start + 4] / 32 + width * words[start + 6] / 32;
-          let end = start + wordsPerQuad;
-          while (end < words.length && words[end + 4] / 32 + width * words[end + 6] / 32 === lot) end += wordsPerQuad;
-          for (let i = start; i < end; i += wordsPerQuad) {
-            if (landingLots) words[i + 2] = landingLots[lot];
-            if (words[i + 3]) continue;
-            const base = (words[i + 5] | 0) / 32;
-            pickState.minY = Math.min(pickState.minY, base);
-            // A packed quad starts in a 32-voxel layer and can extend by 32 more voxels.
-            pickState.maxY = Math.max(pickState.maxY, base + 2);
-          }
-          parcels.set(lot, words.subarray(start, end));
-          start = end;
-        }
         instances.set(words, offset);
         offset += words.length;
       }
@@ -418,10 +457,14 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
     },
     draw(pass) {
       pass.setPipeline(pipeline);
-      pass.setBindGroup(0, stationary.color[historyIndex]);
-      pass.draw(6, count);
-      pass.setBindGroup(0, moving.color[historyIndex]);
-      pass.draw(6, movingCount);
+      if (count) {
+        pass.setBindGroup(0, stationary.color[historyIndex]);
+        pass.draw(6, count);
+      }
+      if (movingCount) {
+        pass.setBindGroup(0, moving.color[historyIndex]);
+        pass.draw(6, movingCount);
+      }
       pass.setPipeline(seaPipeline);
       pass.setBindGroup(0, sea);
       pass.draw(6);

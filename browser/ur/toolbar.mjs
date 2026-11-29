@@ -71,7 +71,7 @@ function caption(card) {
 const keyFor = row => `${row.group}/${row.page}/${row.tool}`;
 const canUse = row => !row.lock && row.kind !== 7;
 
-export function makeToolbar(root, art, onChoose, narrow) {
+export function makeToolbar(root, art, onChoose, narrow, onLocked) {
   const categories = root.querySelector('#tool-categories');
   const drawer = root.querySelector('#tool-drawer');
   const title = root.querySelector('#tool-drawer-title');
@@ -171,7 +171,7 @@ export function makeToolbar(root, art, onChoose, narrow) {
     cards.replaceChildren(...rows.filter(row => row.group === group && row.page === page && row.tool >= 0).map(row =>
       button(row, chosen !== null && keyFor(row) === keyFor(chosen), () => {
         if (!canUse(row)) {
-          note.textContent = row.lock || 'This view is unavailable in the browser.';
+          if (!onLocked?.(row)) note.textContent = row.lock || 'This view is unavailable in the browser.';
           return;
         }
         const isActive = chosen && keyFor(row) === keyFor(chosen);
@@ -220,6 +220,14 @@ export function makeToolbar(root, art, onChoose, narrow) {
       }
       draw();
       return chosen;
+    },
+    activate(tool, group) {
+      const row = rows.find(item => item.tool === tool &&
+        (group === undefined ? item.kind < 6 && item.group !== 7 : item.group === group));
+      if (!row || !canUse(row)) return false;
+      expanded = !narrow.matches && row.group !== 7;
+      select(row);
+      return true;
     },
     pickCrossing(tool) {
       const row = rows.find(item => item.tool === tool && item.kind === 2);
