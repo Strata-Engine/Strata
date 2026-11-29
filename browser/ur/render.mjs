@@ -1,8 +1,6 @@
 import { desktopRenderer } from './desktop-render.mjs?v=10';
-import { cameraProjection } from './camera.mjs';
+import { cameraProjection, fullMap } from './camera.mjs?v=2';
 import { withDeadline } from './core.mjs?v=7';
-
-const fullMap = { left: 0, top: 0, span: 1 };
 
 function paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, eruption, inspectedLot = -1 }) {
   for (let i = 0; i < colors.length / 4; i++) {
@@ -56,8 +54,9 @@ function canvasMap(canvas, width, depth) {
     paintParcels(colors, parcels, harbour, hover, landing, options);
     for (let i = 0; i < colors.length; i++) pixels.data[i] = colors[i] * 255;
     gridContext.putImageData(pixels, 0, 0);
-    const { left, top, span } = options.mapView ?? fullMap;
-    context.drawImage(grid, left * width, top * depth, span * width, span * depth, 0, 0, canvas.width, canvas.height);
+    const mapView = options.mapView ?? fullMap;
+    context.drawImage(grid, mapView.left * width, mapView.top * depth, mapView.width * width, mapView.height * depth,
+      0, 0, canvas.width, canvas.height);
   }
   return Object.assign(render, { desktop: null });
 }
@@ -108,7 +107,7 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
       let corner = array(0u, 1u, 2u, 2u, 1u, 3u)[v];
       let c = vec2f(f32(corner & 1u), f32(corner >> 1u));
       let mapUV = (cell + c * 0.98) / vec2f(${width}.0, ${depth}.0);
-      let uv = (mapUV - mapWindow.xy) / mapWindow.z;
+      let uv = (mapUV - mapWindow.xy) / mapWindow.zw;
       return Vertex(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), colors[i]);
     }
     @fragment fn fragment(v: Vertex) -> @location(0) vec4f { return v.color; }
@@ -148,7 +147,8 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
       device.queue.writeBuffer(buffer, 0, colors);
       mapWindow[0] = mapView.left;
       mapWindow[1] = mapView.top;
-      mapWindow[2] = mapView.span;
+      mapWindow[2] = mapView.width;
+      mapWindow[3] = mapView.height;
       device.queue.writeBuffer(mapBuffer, 0, mapWindow);
     }
     view.set([width, depth, 0, frame++]);

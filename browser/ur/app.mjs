@@ -1,6 +1,6 @@
-import { makeRenderer } from './render.mjs?v=12';
-import { parcelRay, regionCamera, trafficCamera } from './camera.mjs';
-import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=3';
+import { makeRenderer } from './render.mjs?v=13';
+import { fullMap, parcelRay, planningViewport, regionCamera, trafficCamera } from './camera.mjs?v=2';
+import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=4';
 import { makeGameMenu } from './game-menu.mjs?v=2';
 import { readSavedCity, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, instantiateUr, monthProgress, readOverview, withDeadline } from './core.mjs?v=7';
@@ -21,6 +21,9 @@ const monthButton = document.querySelector('#month');
 const emergencyButton = document.querySelector('#emergency-pause');
 const emergencyStatus = document.querySelector('#emergency-status');
 const undoButton = document.querySelector('#undo');
+const desktopActions = undoButton.parentElement;
+const toolDock = document.querySelector('.tool-dock');
+const narrow = matchMedia('(max-width: 719px), (max-width: 1000px) and (pointer: coarse)');
 const saveButton = document.querySelector('#save-city');
 const loadButton = document.querySelector('#menu-load-file');
 const exportButton = document.querySelector('#export-city');
@@ -38,8 +41,6 @@ const staffingControls = document.querySelector('#staffing-controls');
 const staffingDecrease = document.querySelector('#staffing-decrease');
 const staffingIncrease = document.querySelector('#staffing-increase');
 const cameraControls = document.querySelector('#camera-controls');
-const mapControls = document.querySelector('#map-controls');
-const orbitButtons = mapControls.querySelectorAll('[data-camera^="orbit-"]');
 const webMenu = document.querySelector('#menu-web');
 const webActions = document.querySelector('#menu-web-actions');
 const gameMenuButton = document.querySelector('#menu-open');
@@ -83,7 +84,7 @@ try {
   const commands = bindCommands(core);
   const saves = bindSaves(core);
   const { width, depth, read: snapshot, landings: readLandings } = bindSnapshot(core);
-  const mapView = { left: 0, top: 0, span: 1 };
+  let mapView = fullMap;
   const rasterSun = params.get('sun') === 'raster';
   const demo = comparison || params.has('traffic') ? 'traffic' :
     params.has('showcase') ? 'starter' : null;
@@ -118,7 +119,7 @@ try {
   let eruption, eruptionRevision = -1;
   let inspectedLot = -1, inspectedHour = -1, timedInspection = false;
   let bypassSnap = false, snap = true;
-  const toolbar = makeToolbar(toolbarPanel, art, chooseTool);
+  const toolbar = makeToolbar(toolbarPanel, art, chooseTool, narrow);
   render.desktop?.textures(new Uint8Array(core.memory.buffer, core.ur_scene_textures(), materialCount * 1024),
     new Float32Array(core.memory.buffer, core.ur_scene_emission_ptr(), materialCount * 4));
   // Desktop advances one street hour per real second at 1× speed.
@@ -130,6 +131,7 @@ try {
   let meshPhase = -1, meshTick = 0, meshCutSide = 0, requestedCutSide = 0;
   let meshBatches, lampBatches;
   let tunnelCutaway = false;
+  let layerHadRelief = false;
   const cutSide = () => tunnelCutaway ? 1 + Number(Math.sin(camera.yaw) >= 0) + 2 * Number(Math.cos(camera.yaw) >= 0) : 0;
   const hour = time => Math.floor((time % day) * 24 / day);
   const signalTick = () => Math.floor(motionTime * 2);
@@ -245,7 +247,6 @@ try {
     monthButton.disabled = locked || saving || loading || harbour < 0;
     monthButton.title = emergencies ? 'Live emergencies hold their progress during monthly settlement.' : '';
     viewButton.disabled = locked || !render.desktop;
-    mapControls.disabled = locked || saving || loading;
     updateEmergencyActions();
     if (!comparison) {
       undoButton.disabled = locked || core.ur_undo_count() === 0;
@@ -317,8 +318,8 @@ try {
       x = rect.left + rect.width / 2 + (dx * cos - dz * sin + halfTile) * scale;
       y = rect.top + rect.height / 2 - (height * 0.795 - (dx * sin + dz * cos - halfTile) * 0.607) * scale;
     } else {
-      x = rect.left + ((col + 1) / width - mapView.left) / mapView.span * rect.width;
-      y = rect.top + (row / depth - mapView.top) / mapView.span * rect.height;
+      x = rect.left + ((col + 1) / width - mapView.left) / mapView.width * rect.width;
+      y = rect.top + (row / depth - mapView.top) / mapView.height * rect.height;
     }
     const panelWidth = w < 350 ? w - 16 : 326;
     const extra = staffingControls.hidden ? 0 : 50;
@@ -599,6 +600,7 @@ try {
       if (harbour < 0) {
         initialCamera = regionCamera;
         Object.assign(camera, initialCamera);
+        setMapView(0.5, 0.5, 1);
         status.textContent = 'Harbour founding undone. Choose a highlighted shoreline parcel.';
       } else {
         status.textContent = month < previousMonth ? `City restored to month ${month}.` : 'Last city edit undone.';
@@ -664,7 +666,7 @@ try {
   }
 
   function restoreCamera(savedCamera, harbour) {
-    setMapView(0, 0, 1);
+    focusPlanningMap(harbour);
     if (!savedCamera && harbour >= 0) focusOnHarbour(harbour);
     else {
       initialCamera = savedCamera ?? regionCamera;
@@ -681,8 +683,10 @@ try {
       const { stats } = snapshot();
       clock = core.ur_initial_clock() / 1000;
       focusOnHarbour(stats[0]);
+      focusPlanningMap(stats[0]);
       refreshToolbar();
-      status.textContent = 'Harbour founded. Drag a local street inland to give parcels frontage.';
+      status.textContent = narrow.matches ? 'Harbour founded. Open Roads to lay your first street.' :
+        'Harbour founded. Drag a local street inland to give parcels frontage.';
       rebuildScene();
       draw(lot);
     } catch (error) {
@@ -695,7 +699,7 @@ try {
     document.body.classList.toggle('planning', !relief);
     viewButton.setAttribute('aria-pressed', String(value));
     cameraControls.hidden = !relief;
-    for (const button of orbitButtons) button.hidden = !relief;
+    if (!value) resizePlanningMap();
     hovered = -1;
     parcel.textContent = '';
   }
@@ -726,7 +730,10 @@ try {
         38: 'Pale blue: lighter rain · Deeper blue: heavier rain',
       };
       layerLegend.textContent = parcelLegend[card.tool] ?? readString(core, core.ur_layer_legend());
-      if (relief) setRelief(false);
+      if (relief) {
+        layerHadRelief = true;
+        setRelief(false);
+      }
       layerLegend.hidden = !layerLegend.textContent;
     } else {
       layerColors = null;
@@ -954,6 +961,10 @@ try {
     pins = previousPins;
     layerColors = null;
     const cutawayCard = card?.group === 7 && card.tool === tunnelLayer;
+    if (layerHadRelief && (card?.kind !== 6 || card.tool === 0 || cutawayCard)) {
+      layerHadRelief = false;
+      if (narrow.matches) setRelief(true);
+    }
     setCutaway(cutawayCard || (tunnelCutaway && (card?.kind === 2 || card?.tool === 54)));
     layerLegend.hidden = !tunnelCutaway;
     if (card?.kind === 6 && !cutawayCard) showLayer(card);
@@ -1092,8 +1103,8 @@ try {
     const v = (event.clientY - rect.top) / rect.height;
     if (comparison || u < 0 || u >= 1 || v < 0 || v >= 1) return -1;
     if (!relief) {
-      const x = Math.floor((mapView.left + u * mapView.span) * width);
-      const z = Math.floor((mapView.top + v * mapView.span) * depth);
+      const x = Math.floor((mapView.left + u * mapView.width) * width);
+      const z = Math.floor((mapView.top + v * mapView.height) * depth);
       return z * width + x;
     }
     if (!document.documentElement.dataset.sceneReady) return -1;
@@ -1145,13 +1156,13 @@ try {
   function planningSnap(rect, base, from, x, y, straight) {
     const { parcels } = snapshot();
     const bx = base % width, bz = Math.floor(base / width);
-    const limit = Math.max(5, Math.min(18, rect.width / (width * mapView.span) * 0.36));
+    const limit = Math.max(5, Math.min(18, rect.width / (width * mapView.width) * 0.36));
     let best = -1, distance = limit * limit;
     function consider(col, row) {
       const lot = row * width + col;
       if (!parcels[lot * 3] || (straight && straightParcel(from, lot) !== lot)) return;
-      const sx = ((col + 0.5) / width - mapView.left) / mapView.span * rect.width;
-      const sy = ((row + 0.5) / depth - mapView.top) / mapView.span * rect.height;
+      const sx = ((col + 0.5) / width - mapView.left) / mapView.width * rect.width;
+      const sy = ((row + 0.5) / depth - mapView.top) / mapView.height * rect.height;
       const square = (x - sx) ** 2 + (y - sy) ** 2;
       if (square < distance || (square === distance && (best < 0 || lot < best))) {
         best = lot;
@@ -1177,7 +1188,52 @@ try {
     removePin();
   });
 
+  const touches = new Map();
+  let panning = false;
+
+  function touchCentre() {
+    const [first, second] = touches.values();
+    if (!second) return { x: first.x, y: first.y, spread: 0 };
+    return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2,
+      spread: Math.hypot(first.x - second.x, first.y - second.y) };
+  }
+
+  function cancelPointer() {
+    if (!pointer) return;
+    if (pins[pointer.pin]) pins[pointer.pin].lot = pointer.start;
+    pointer = null;
+    queuePreview(-1);
+  }
+
+  function moveTouch(event) {
+    const contact = touches.get(event.pointerId);
+    if (!contact) return true;
+    const previous = touchCentre();
+    contact.x = event.clientX;
+    contact.y = event.clientY;
+    const current = touchCentre();
+    if (panning) {
+      moveMap(previous, current);
+      return true;
+    }
+    if (pointer?.pin >= 0 || (pointer && (dragging() || layout() || freeform()))) return false;
+    if (Math.hypot(contact.x - contact.start.x, contact.y - contact.start.y) < 8) return true;
+    cancelPointer();
+    panning = true;
+    moveMap(contact.start, current);
+    return true;
+  }
+
+  function endTouch(event) {
+    if (event.pointerType !== 'touch') return false;
+    const preventPlacement = panning || !touches.has(event.pointerId);
+    touches.delete(event.pointerId);
+    if (touches.size === 0) panning = false;
+    return preventPlacement;
+  }
+
   canvas.addEventListener('pointermove', event => {
+    if (event.pointerType === 'touch' && moveTouch(event)) return;
     const lot = pointAt(event);
     if (lot === hovered) return;
     hovered = lot;
@@ -1200,19 +1256,33 @@ try {
   });
 
   canvas.addEventListener('pointerdown', event => {
-    if (failed || event.button !== 0 || pointer || pendingCut) return;
+    if (failed || settling || loading || saving || event.button !== 0 || comparison || pendingCut) return;
+    if (event.pointerType === 'touch') {
+      const x = event.clientX, y = event.clientY;
+      touches.set(event.pointerId, { x, y, start: { x, y, spread: 0 } });
+      canvas.setPointerCapture(event.pointerId);
+      if (touches.size > 1) {
+        cancelPointer();
+        panning = true;
+      }
+      if (panning) return;
+    }
+    if (pointer) return;
     const raw = pick(event);
     const pin = guided() && !freeform() ? pins.findIndex(point => point.lot === raw) : -1;
     const lot = pin >= 0 ? raw : pointAt(event, raw, pin);
     if (lot < 0) return;
     const stroke = freeform() || selected?.tool === 53 ? [{ lot, flip }] : [];
     pointer = { id: event.pointerId, start: lot, pin, stroke };
-    canvas.setPointerCapture(event.pointerId);
-    if (event.pointerType !== 'touch') canvas.focus({ preventScroll: true });
+    if (event.pointerType !== 'touch') {
+      canvas.setPointerCapture(event.pointerId);
+      canvas.focus({ preventScroll: true });
+    }
     queuePreview(lot);
   });
 
   canvas.addEventListener('pointerup', event => {
+    if (endTouch(event)) return;
     if (pointer?.id !== event.pointerId) return;
     const active = pointer;
     const lot = pointAt(event);
@@ -1254,11 +1324,12 @@ try {
     }
   });
 
-  canvas.addEventListener('pointercancel', event => {
-    if (pointer?.id !== event.pointerId) return;
-    pointer = null;
-    queuePreview(-1);
-  });
+  function cancelContact(event) {
+    endTouch(event);
+    if (pointer?.id === event.pointerId) cancelPointer();
+  }
+  canvas.addEventListener('pointercancel', cancelContact);
+  canvas.addEventListener('lostpointercapture', cancelContact);
 
   const gameMenu = makeGameMenu(document.querySelector('#game-menu'), {
     saved: savedCity, canSave, create: newRegion, save: saveCity, load: loadBrowserCity,
@@ -1341,17 +1412,45 @@ try {
     if (cutSide() !== requestedCutSide) rebuildScene();
     draw();
   }
-  function setMapView(left, top, span) {
-    mapView.left = Math.max(0, Math.min(1 - span, left));
-    mapView.top = Math.max(0, Math.min(1 - span, top));
-    mapView.span = span;
+  function mapAspect() {
+    return narrow.matches && canvas.clientHeight ? canvas.clientWidth * depth / (canvas.clientHeight * width) : 1;
+  }
+  function setMapView(cx, cz, span) {
+    mapView = planningViewport(cx, cz, span, mapAspect());
+  }
+  function resizePlanningMap() {
+    setMapView(mapView.left + mapView.width / 2, mapView.top + mapView.height / 2, mapView.span);
+  }
+  function focusPlanningMap(harbour) {
+    setMapView(harbour < 0 ? 0.5 : (harbour % width + 0.5) / width,
+      harbour < 0 ? 0.5 : (Math.floor(harbour / width) + 0.5) / depth, 1);
+  }
+  function moveMap(previous, current) {
+    if (failed || settling || loading || saving || gameMenu.isOpen()) return;
+    const rect = canvas.getBoundingClientRect();
+    const u0 = (previous.x - rect.left) / rect.width, v0 = (previous.y - rect.top) / rect.height;
+    const u1 = (current.x - rect.left) / rect.width, v1 = (current.y - rect.top) / rect.height;
+    const factor = previous.spread >= 8 && current.spread >= 8 ? current.spread / previous.spread : 1;
+    if (relief) {
+      const aspect = rect.width / rect.height;
+      const [x0, z0] = parcelRay(camera, u0, v0, aspect);
+      camera.zoom = Math.max(18, Math.min(380, camera.zoom / factor));
+      const [x1, z1] = parcelRay(camera, u1, v1, aspect);
+      camera.cx = Math.max(0, Math.min(width * 8, camera.cx + (x0 - x1) * 8));
+      camera.cz = Math.max(0, Math.min(depth * 8, camera.cz + (z0 - z1) * 8));
+    } else {
+      const span = Math.max(1 / 6, Math.min(1, mapView.span / factor));
+      const { width: visibleX, height: visibleZ } = planningViewport(0.5, 0.5, span, mapAspect());
+      setMapView(mapView.left + u0 * mapView.width + (0.5 - u1) * visibleX,
+        mapView.top + v0 * mapView.height + (0.5 - v1) * visibleZ, span);
+    }
+    redrawCamera();
   }
   function zoomBy(factor) {
     if (relief) camera.zoom = Math.max(18, Math.min(380, camera.zoom / factor));
     else {
       const span = Math.max(1 / 6, Math.min(1, mapView.span / factor));
-      const margin = (mapView.span - span) / 2;
-      setMapView(mapView.left + margin, mapView.top + margin, span);
+      setMapView(mapView.left + mapView.width / 2, mapView.top + mapView.height / 2, span);
     }
     redrawCamera();
   }
@@ -1365,15 +1464,15 @@ try {
         camera.cx = Math.max(0, Math.min(width * 8, camera.cx + distance * (right * c + forward * s)));
         camera.cz = Math.max(0, Math.min(depth * 8, camera.cz + distance * (-right * s + forward * c)));
       } else {
-        const distance = mapView.span * 0.16;
-        setMapView(mapView.left + right * distance, mapView.top + forward * distance, mapView.span);
+        setMapView(mapView.left + mapView.width * (0.5 + right * 0.16),
+          mapView.top + mapView.height * (0.5 + forward * 0.16), mapView.span);
       }
     } else if (action === 'orbit-left' || action === 'orbit-right') {
       if (!relief) return;
       camera.yaw += (action === 'orbit-left' ? -1 : 1) * Math.PI / 12;
     } else if (action === 'reset') {
       if (relief) Object.assign(camera, initialCamera);
-      else setMapView(0, 0, 1);
+      else focusPlanningMap(snapshot().stats[0]);
     } else {
       const factor = relief ? 1.14 : 1.4;
       zoomBy(action === 'zoom-in' ? factor : 1 / factor);
@@ -1381,13 +1480,17 @@ try {
     }
     redrawCamera();
   }
-  mapControls.addEventListener('click', event => {
-    const action = event.target.closest('[data-camera]')?.dataset.camera;
-    if (action) moveCamera(action);
+  function placeUndo() {
+    (narrow.matches ? toolDock : desktopActions).append(undoButton);
+  }
+  narrow.addEventListener('change', placeUndo);
+  placeUndo();
+  window.addEventListener('resize', () => {
+    resizePlanningMap();
+    if (!settling) draw(hovered);
   });
-  window.addEventListener('resize', () => { if (!settling) draw(hovered); });
   canvas.addEventListener('wheel', event => {
-    if (!relief || event.ctrlKey || event.metaKey) return;
+    if (comparison || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
     if (event.deltaY) zoomBy(event.deltaY < 0 ? 1.14 : 1 / 1.14);
   }, { passive: false });
@@ -1462,16 +1565,17 @@ try {
       queuePreview(hovered);
       return;
     }
-    if (!relief || document.activeElement !== canvas) return;
+    if (document.activeElement !== canvas) return;
     const action = Object.hasOwn(cameraKeys, event.key) ? cameraKeys[event.key] : null;
     if (!action) return;
     event.preventDefault();
     moveCamera(action);
   });
-  const foundingMessage = 'Click a highlighted shoreline parcel to found your harbour.';
+  const foundingMessage = narrow.matches ? 'Tap a highlighted shoreline parcel to found your harbour.' :
+    'Click a highlighted shoreline parcel to found your harbour.';
   status.textContent = demo ? 'Explore the city or select a planning tool.' : foundingMessage;
   refreshToolbar();
-  mapControls.hidden = false;
+  focusPlanningMap(snapshot().stats[0]);
   animate(performance.now());
   draw();
   if (!demo && !fresh) gameMenu.open(true, saveNotice || (savedCity ? '' : 'No saved city yet.'));
