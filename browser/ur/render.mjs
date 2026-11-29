@@ -1,5 +1,5 @@
-import { desktopRenderer } from './desktop-render.mjs?v=11';
-import { webglRenderer } from './webgl-render.mjs';
+import { desktopRenderer } from './desktop-render.mjs?v=12';
+import { webglRenderer } from './webgl-render.mjs?v=2';
 import { cameraProjection } from './camera.mjs?v=2';
 import { withDeadline } from './core.mjs?v=9';
 
