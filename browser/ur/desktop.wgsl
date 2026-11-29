@@ -324,7 +324,9 @@ fn sunlight(v: Vertex, normal: vec3f) -> vec2f {
     }
   }
   let tile = pixel >> vec2u(3);
-  let selected = ((tile.x & 1u) + 2u * (tile.y & 1u)) == (frame & 3u);
+  let side = max(1u, u32(view.history.w));
+  let mask = side - 1u;
+  let selected = ((tile.x & mask) + side * (tile.y & mask)) == (frame & (side * side - 1u));
   if old.y > 0 && !selected { return old; }
   let origin = v.world * 4 + normal * 0.02;
   let visible = select(1.0, 0.0, voxelBlocks(origin, sunToward(pixel, frame)));

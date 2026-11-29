@@ -1,5 +1,6 @@
-import { desktopRenderer } from './desktop-render.mjs?v=8';
+import { desktopRenderer } from './desktop-render.mjs?v=9';
 import { cameraProjection } from './camera.mjs';
+import { withDeadline } from './core.mjs?v=7';
 
 const fullMap = { left: 0, top: 0, span: 1 };
 
@@ -70,15 +71,30 @@ async function webgpuDevice() {
   }
 }
 
-// Draw one instance per parcel, with the same row order used for input picking.
-export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers) {
-  const device = await webgpuDevice();
+export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers, forcePlanning = false) {
+  if (forcePlanning) return canvasMap(canvas, width, depth);
+  const device = await withDeadline(webgpuDevice(), 3000, 'WebGPU did not respond.').catch(() => null);
   if (!device) return canvasMap(canvas, width, depth);
+  let attach;
+  try {
+    attach = await withDeadline(prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayers),
+      10000, 'WebGPU could not prepare the terrain.');
+  } catch {
+    device.destroy();
+    return canvasMap(canvas, width, depth);
+  }
   const context = canvas.getContext('webgpu');
-  if (!context) return canvasMap(canvas, width, depth);
-  device.addEventListener('uncapturederror', event => console.error(event.error.message));
+  if (!context) {
+    device.destroy();
+    return canvasMap(canvas, width, depth);
+  }
+  return attach(context);
+}
+
+// Draw one instance per parcel, with the same row order used for input picking.
+async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayers) {
   const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format });
+  let context;
   const parcelCount = width * depth;
   const shader = device.createShaderModule({ code: `
     @group(0) @binding(0) var<storage, read> colors: array<vec4f>;
@@ -137,7 +153,7 @@ export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers)
     }
     view.set([width, depth, 0, frame++]);
     view.copyWithin(20, 8, 20);
-    view.set(cameraProjection(camera, canvas.width / canvas.height), 4);
+    view.set(cameraProjection(camera, canvas.clientWidth / (canvas.clientHeight || 1)), 4);
     const sameCamera = priorCamera && camera.cx === priorCamera.cx && camera.cz === priorCamera.cz &&
       camera.yaw === priorCamera.yaw && camera.zoom === priorCamera.zoom;
     view.set(desktop.historyState(!!sameCamera), 32);
@@ -162,5 +178,10 @@ export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers)
     pass.end();
     device.queue.submit([encoder.finish()]);
   }
-  return Object.assign(render, { desktop });
+  return target => {
+    context = target;
+    context.configure({ device, format });
+    device.addEventListener('uncapturederror', event => console.error(event.error.message));
+    return Object.assign(render, { desktop });
+  };
 }

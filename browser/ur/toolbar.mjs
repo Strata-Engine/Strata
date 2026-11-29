@@ -1,6 +1,7 @@
 import { readString } from './core.mjs?v=3';
 const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-const accents = ['#b1c9d3', '#8bc8f3', '#acd987', '#edc680', '#87d3d0', '#c5bdf7', '#e6cb97', '#b2d0ea'];
+const accents = ['#b0d1f0', '#8fc7f2', '#a8db8a', '#fab866', '#73dcc6', '#c2bdfa', '#dbc291', '#b0d1f0'];
+const spansByGroup = [1, 7, 5, 4, 9, 6, 7, 8];
 const tilePrice = new Set([53, 127, 155]);
 
 export { readString };
@@ -19,7 +20,7 @@ export function readCatalog(core) {
 }
 
 export async function loadToolArt() {
-  const response = await fetch('../.build/ur/tool-icons.json');
+  const response = await fetch(new URL('../.build/ur/tool-icons.json', import.meta.url));
   if (!response.ok) throw new Error('Could not load the planning tool icons.');
   const { palette, icons } = await response.json();
   const colors = palette.map(([r, g, b, a]) => `rgba(${r * 255},${g * 255},${b * 255},${a})`);
@@ -78,6 +79,22 @@ export function makeToolbar(root, art, onChoose) {
   let page = 0;
   let chosen = null;
   let founded = false;
+  let expanded = false;
+  const narrow = matchMedia('(max-width: 719px), (max-width: 1000px) and (pointer: coarse)');
+
+  function fitDrawer() {
+    if (drawer.hidden) return;
+    const span = group === 1 && page === 1 ? 8 : spansByGroup[group];
+    const tabs = pages.childElementCount;
+    const { clientWidth: width, clientHeight: height } = document.documentElement;
+    const inside = Math.min(width - 24, Math.max(span * 148, tabs * 96) + 16) - 16;
+    const compact = width < 720 || height < 620;
+    root.style.setProperty('--tool-span', span);
+    root.style.setProperty('--tab-count', tabs);
+    root.style.setProperty('--tool-columns', Math.max(1, Math.min(span, Math.floor(inside / (compact ? 121 : 142)))));
+    root.style.setProperty('--tab-columns', Math.max(1, Math.min(tabs, Math.floor(inside / 94))));
+  }
+  window.addEventListener('resize', fitDrawer);
 
   function button(row, pressed, action, className, hasArt = false) {
     const element = document.createElement('button');
@@ -117,12 +134,18 @@ export function makeToolbar(root, art, onChoose) {
     const previousFocus = root.contains(document.activeElement) ? document.activeElement.dataset.catalogKey : '';
     categories.replaceChildren(...rows.filter(row => row.page === -1 && row.tool === -1).map(row =>
       button(row, row.group === group, () => {
+        if (group === row.group && narrow.matches) {
+          expanded = !expanded;
+          draw();
+          return;
+        }
         group = group === row.group ? 0 : row.group;
+        expanded = group > 0;
         page = 0;
         select(null);
       }, 'category-button', true)));
     const category = rows.find(row => row.group === group && row.page === -1 && row.tool === -1);
-    drawer.hidden = !category;
+    drawer.hidden = !category || !expanded;
     root.hidden = !founded;
     if (!category) return;
     root.style.setProperty('--tool-accent', accents[group] || accents[0]);
@@ -139,8 +162,10 @@ export function makeToolbar(root, art, onChoose) {
           note.textContent = row.lock || 'This view is unavailable in the browser.';
           return;
         }
+        if (narrow.matches) expanded = false;
         select(row.kind === 6 && row.tool !== 0 && chosen && keyFor(row) === keyFor(chosen) ? null : row);
       }, 'tool-card', true)));
+    fitDrawer();
     note.textContent = '';
     if (previousFocus) root.querySelector(`[data-catalog-key="${previousFocus}"]`)?.focus({ preventScroll: true });
   }
@@ -156,9 +181,10 @@ export function makeToolbar(root, art, onChoose) {
   }
 
   root.querySelector('#tool-close').addEventListener('click', () => {
-    group = 0;
-    select(null);
-    categories.firstElementChild?.focus({ preventScroll: true });
+    expanded = false;
+    if (narrow.matches) draw();
+    else { group = 0; select(null); }
+    (categories.querySelector('[aria-pressed="true"]') ?? categories.firstElementChild)?.focus({ preventScroll: true });
   });
 
   return {
@@ -173,6 +199,7 @@ export function makeToolbar(root, art, onChoose) {
           group = road.group;
           page = road.page;
           chosen = road;
+          expanded = !narrow.matches;
         }
       } else {
         chosen = selectedKey ? rows.find(row => keyFor(row) === selectedKey && canUse(row)) ?? null : null;
@@ -187,14 +214,17 @@ export function makeToolbar(root, art, onChoose) {
       if (!canUse(row)) {
         group = row.group;
         page = row.page;
+        expanded = true;
         select(null);
         note.textContent = row.lock;
         return true;
       }
+      expanded = !narrow.matches;
       select(row);
       return true;
     },
     clear() {
+      if (narrow.matches) expanded = false;
       select(null);
     },
   };
