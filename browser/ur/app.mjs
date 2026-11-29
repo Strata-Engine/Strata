@@ -435,7 +435,7 @@ try {
   function animate(now) {
     if (animationFailed || failed) return;
     if (!comparison) requestAnimationFrame(animate);
-    if (settling || document.hidden) { lastFrame = undefined; return; }
+    if (settling || document.hidden || !meshBatches) { lastFrame = undefined; return; }
     if (lastFrame !== undefined && now - lastFrame < 50) return;
     const dt = lastFrame === undefined || gameMenu.isOpen() || pointer || pendingCut || saving || loading
       ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
