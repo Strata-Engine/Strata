@@ -909,14 +909,23 @@ void ur_layer_cell(int64_t lot, int64_t material) {
     layer_colors[lot][3] = 210;
 }
 
+static inline void append_scene_quad(uint32_t x, uint32_t y, uint32_t z, uint32_t word0, uint32_t word1) {
+    uint32_t *quad = scene_words[scene_count++];
+    quad[0] = word0; quad[1] = word1;
+    quad[2] = quad[3] = quad[7] = 0;
+    quad[4] = x; quad[5] = y; quad[6] = z;
+}
+
+void ur_scene_quad(int64_t x, int64_t y, int64_t z, int64_t word0, int64_t word1) {
+    if (scene_count >= SCENE_LIMIT) __builtin_trap();
+    append_scene_quad((uint32_t)x, (uint32_t)y, (uint32_t)z, (uint32_t)word0, (uint32_t)word1);
+}
+
 void ur_scene_mesh(int64_t x, int64_t y, int64_t z, const void *mesh, int64_t count) {
     if (count < 0 || count > SCENE_LIMIT - scene_count) __builtin_trap();
     const uint32_t *words = (const uint32_t *)((const char *)mesh + 32);
     for (int64_t i = 0; i < count; ++i) {
-        uint32_t *quad = scene_words[scene_count++];
-        quad[0] = words[2*i]; quad[1] = words[2*i+1];
-        quad[2] = quad[3] = quad[7] = 0;
-        quad[4] = (uint32_t)x; quad[5] = (uint32_t)y; quad[6] = (uint32_t)z;
+        append_scene_quad((uint32_t)x, (uint32_t)y, (uint32_t)z, words[2*i], words[2*i+1]);
     }
 }
 void ur_scene_begin(int64_t slot, int64_t x, int64_t y, int64_t z, int64_t posed) {
