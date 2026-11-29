@@ -83,7 +83,10 @@ assert.equal(readInspector(ash.core, 912, 12)['Power output'], '40', 'active ash
 ash.core.ur_pause_emergencies(0);
 ash.core.ur_set_street_clock(0);
 ash.core.ur_step_emergencies(50, 0);
-assert.equal(readInspector(ash.core, 912, 12)['Power output'], '48', 'an hour change must refresh ash shade');
+assert.equal(readInspector(ash.core, 912, 0)['Power output'], '0', 'the array stops producing at night');
+ash.core.ur_set_street_clock(0.9);
+ash.core.ur_step_emergencies(50, 0);
+assert.equal(readInspector(ash.core, 912, 12)['Power output'], '40', 'daylight restores generation with the active ash loss');
 solar.volcano_ms = 65000;
 const quiet = await open(Buffer.from(JSON.stringify(shaded)));
 assert.equal(readInspector(quiet.core, 912, 12)['Power output'], '48', 'cooled volcano has no ash loss');
