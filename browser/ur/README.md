@@ -11,10 +11,13 @@ New regions use the desktop seed and setup options. Click a
 highlighted shoreline parcel to found a harbour. The desktop toolbar provides
 Roads, Zoning, Transit, Utilities, Civic, Terrain, and Layers. Use the tool
 preview to see costs and placement rules. Drag for quick building or use pins
-and **Build** for planned routes and crossings. The clock in the 3D view drives
-lighting and street activity. **Advance month** settles the economy.
+and **Build** for planned routes and crossings. Choose **Pause**, **1x**,
+**2x**, or **3x** in the top bar. At 1x, a day takes 24 seconds. Days and
+months settle automatically as the clock advances. With the map focused,
+Space toggles pause.
 The city overview uses Ur's shared startup guide and shows residents, jobs
-filled, and development demand.
+filled, and development demand. Use the × on the starter guide to hide tips
+for the current play session.
 
 The launcher builds the current Ur checkout. To build directly from Strata,
 run `browser/ur/build.sh` with `STRATA_UR_HOME` pointing at Ur. Ur's browser
@@ -37,9 +40,11 @@ to zoom.
 On phones, drag the map to pan, tap a parcel to inspect it, and pinch to zoom.
 With a building tool selected, tap or drag to build and use two fingers to
 move the camera. Tap the selected tool again to put it away. **Undo** is on the
-planning toolbar. Use **Remove pin** to back up one step while editing a route.
+planning toolbar. Streets open in **Straight** mode. Tap two endpoints and
+then **Build**, or choose **Quick bend** to draw a road by dragging.
+Use **Remove pin** to back up one step while editing a route.
 Choose **Tunnel cutaway** in Layers or press **T** to expose road tunnels in 3D.
-Choose **Inspect** and click a parcel in either view to see its simulation
+On desktop, choose **Inspect** and click a parcel to see its simulation
 details. Eligible facilities show controls for their operations or staffing.
 The selection stays highlighted until you close the inspector or choose a
 planning tool.
@@ -51,11 +56,10 @@ storage. Use **Load city** to resume it from the title menu. The **⋯** button
 in the game opens **Export city** and **Load file** for portable saves.
 **New game** returns to the region setup and keeps the previous browser save
 available until you save again.
-Active evacuations and eruptions resume after import. Use **Resume emergencies**
-when loading a paused save. Orange parcels show the active eruption footprint
-in both views. Browser saves retain evacuation trips and active lava routes.
-**Advance month** settles the calendar and holds live emergency clocks until
-settlement finishes.
+Active evacuations and eruptions use the game speed. Select a speed when
+loading a paused save. Orange parcels show the active eruption footprint in
+both views. Browser saves retain evacuation trips and active lava routes.
+The calendar and emergency clocks hold while a day's settlement finishes.
 Preset pages open their own fixtures.
 
 March's tracing heap reclaims unreachable blocks between commands and reuses them.
@@ -64,7 +68,7 @@ count, and the preview caps linear memory at 256 MiB. Monthly settlement
 runs the phases defined by the shared `Ur.Session` lifecycle. The bridge keeps
 one pending day and reclaims temporary allocations between phases, between
 energy samples, and between batches of monthly investment checks. The browser
-yields between groups of phases and updates the map once the month is settled.
+yields between groups of phases and publishes the map when a day is settled.
 Settlement surveys the coast for reefs and bars that limit ferry draft, and
 runs the shared daily fish simulation. Local waves use the day's forecast,
 coastal exposure, and refracted swell. They affect ferries, fishing, and

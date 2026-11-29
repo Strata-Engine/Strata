@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bindCommands, bindSaves, bindSnapshot, instantiateUr, readOverview } from './core.mjs';
+import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview } from './core.mjs';
 
 const path = process.argv[2] ?? 'browser/.build/ur/core.wasm';
 const core = await instantiateUr(readFileSync(path));
@@ -92,4 +92,35 @@ assert.equal(startup(), 2, 'undoing the street restores the road milestone');
 assert.equal(dispatch(1, 6), 1);
 assert.equal(startup(), 1, 'undoing the harbour restores the initial startup milestone');
 assert.equal(core.ur_apply_command(core.ur_command_capacity() + 1), 0);
+
+saves.load(beforeBytes);
+const calendarCommands = bindCommands(core);
+const { daysPerMonth } = readCalendar(core);
+for (let day = 0; day < daysPerMonth; day++) {
+  const beforeDay = core.ur_snapshot_revision();
+  assert.equal(readCalendar(core).day, day);
+  assert.equal(calendarCommands.beginDay(), 1);
+  assert.equal(calendarCommands.stepMonth(), 0, 'a day task must use the day command');
+  let phases = 0;
+  do {
+    assert.ok(++phases < 10000, 'the day did not finish');
+    assert.equal(core.ur_snapshot_revision(), beforeDay);
+    step = calendarCommands.stepDay();
+  } while (step === dayProgress.pending);
+  assert.equal(step, dayProgress.settled);
+  assert.equal(core.ur_snapshot_revision(), beforeDay + 1);
+}
+assert.equal(readCalendar(core).day, 0);
+assert.equal(info()[1], 1);
+assert.deepEqual(saves.save(camera), referenceSaves.save(camera), 'daily play must settle the same city as the monthly command');
+assert.equal(core.ur_day_scene_changed(), 1, 'month rollover needs a terrain refresh');
+
+assert.equal(core.ur_set_game_speed(3), 1);
+assert.equal(core.ur_game_paused(), 0);
+assert.equal(core.ur_set_game_speed(0), 1);
+const pausedAtThree = saves.save(camera);
+referenceSaves.load(pausedAtThree);
+assert.equal(reference.ur_game_paused(), 1);
+assert.equal(reference.ur_game_speed(), 3, 'a paused save retains its selected speed');
+
 console.log('Versioned browser commands passed validation, construction, settlement and undo.');

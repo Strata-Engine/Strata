@@ -37,8 +37,10 @@ export function withDeadline(promise, milliseconds, message) {
 const abiVersion = 1;
 const opcode = Object.freeze({
   start: 1, found: 2, advanceMonth: 3, plan: 4, facility: 5, undo: 6, beginMonth: 7, stepMonth: 8,
+  beginDay: 9, stepDay: 10,
 });
-export const monthProgress = Object.freeze({ pending: 1, settled: 2 });
+const settlementProgress = Object.freeze({ pending: 1, settled: 2 });
+export { settlementProgress as dayProgress, settlementProgress as monthProgress };
 const textDecoder = new TextDecoder();
 
 export function readString(core, pointer) {
@@ -69,6 +71,8 @@ export function bindCommands(core) {
     advanceMonth: () => send(opcode.advanceMonth),
     beginMonth: () => send(opcode.beginMonth),
     stepMonth: () => send(opcode.stepMonth),
+    beginDay: () => send(opcode.beginDay),
+    stepDay: () => send(opcode.stepDay),
     plan: ({ tool, anchor, target, mode, spacing, rise, spot, flags, points }, commit) =>
       send(opcode.plan, tool, anchor, target, mode, spacing, rise, spot, flags, commit,
         points.length, ...points.flatMap(point => [point.lot, Number(point.flip)])),
@@ -98,11 +102,20 @@ export function bindSnapshot(core) {
 }
 
 export function readOverview(core) {
-  const [step, residents, employed, jobs, housing, shops, work, title, instruction, detail] =
-    new Int32Array(core.memory.buffer, core.ur_overview(), 10);
+  const [step, residents, employed, jobs, housing, shops, work, title, instruction, detail, unemployed, projectedNet, revenue] =
+    new Int32Array(core.memory.buffer, core.ur_overview(), 13);
   return {
-    step, residents, employed, jobs, housing, shops, work,
+    step, residents, employed, jobs, housing, shops, work, unemployed, projectedNet, revenue,
     title: readString(core, title), instruction: readString(core, instruction), detail: readString(core, detail),
+  };
+}
+
+export function readCalendar(core) {
+  const [day, daysPerMonth, dayMs, temperature, soilMoisture, weekday, weather] =
+    new Int32Array(core.memory.buffer, core.ur_calendar(), 7);
+  return {
+    day, daysPerMonth, daySeconds: dayMs / 1000, temperature, soilMoisture,
+    weekday: readString(core, weekday), weather: readString(core, weather),
   };
 }
 

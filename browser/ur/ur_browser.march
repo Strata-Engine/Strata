@@ -66,13 +66,18 @@ mod UrBrowser do
     fn load_coast_work() : CoastWork = "ur_load_coast_work"
     fn save_coast_work(work : CoastWork) : Unit = "ur_save_coast_work"
     fn day_work() : Ur.Session.SessionDayWork = "ur_day_work"
+    fn track_day_scene() : Int = "ur_track_day_scene"
+    fn prior_day_city() : Ur.Sim.City = "ur_prior_day_city"
+    fn finish_day_scene(changed : Int) : Unit = "ur_finish_day_scene"
     fn store_day_work(work : Ur.Session.SessionDayWork) : Unit = "ur_store_day_work"
     fn publish_day(city : Ur.Sim.City, month : Int) : Unit = "ur_publish_day"
     fn publish_landings(landings : NativeU8Arr) : Unit = "ur_publish_landings"
     fn publish(city : Ur.Sim.City, heights : NativeIntArr, roads : NativeIntArr, zones : NativeIntArr, buildings : NativeIntArr,
       harbour : Int, month : Int, cash : Int, clock : Int, sand_day : Int, sea_storms : Int, seed : Int) : Unit = "ur_publish"
+    fn publish_calendar(day : Int, days : Int, day_ms : Int, temperature : Int, soil_moisture : Int,
+      weekday : String, weather : String) : Unit = "ur_publish_calendar"
     fn publish_overview(step : Int, residents : Int, employed : Int, jobs : Int, housing : Int, shops : Int, work : Int,
-      title : String, instruction : String, detail : String) : Unit = "ur_publish_overview"
+      title : String, instruction : String, detail : String, unemployed : Int, projected_net : Int, revenue : Int) : Unit = "ur_publish_overview"
   end
 
   pfn landing_lots(c : Ur.Sim.City, lot : Int, mask : NativeU8Arr) : NativeU8Arr do
@@ -114,13 +119,13 @@ mod UrBrowser do
     eruption : Ur.Session.Eruption, clock : Float) : Unit do
     let st = CitySim.stats(c)
     let (title, instruction, detail) = if st.startup_step > 0 do
-      Ur.Session.starter_guide(st.startup_step, "Advance a month so homes and workplaces can finish.")
+      Ur.Session.starter_guide(st.startup_step, "Let time run so homes and workplaces can finish.")
     else ("", "", "") end
-    let detail = if st.startup_step >= 3 && st.startup_step <= 5 do
-      detail ++ " Advance a month after ordering construction."
-    else detail end
+    let expenses = st.budget.infrastructure + st.budget.operations + Ur.Debt.debt_service(c) +
+      (if c.economy.listing_incentive do Ur.Market.incentive_cost() else 0 end)
     publish_overview(st.startup_step, st.people, st.labor.employed, st.work, CitySim.housing_demand(st),
-      CitySim.shop_demand(st), CitySim.jobs_demand(st), title, instruction, detail)
+      CitySim.shop_demand(st), CitySim.jobs_demand(st), title, instruction, detail, st.labor.unemployed,
+      st.budget.revenue - expenses, st.budget.revenue)
     let citizens = match saved do
       Some(trips) -> Citizens.restore_with(c, trips, st.routes, st.people, st.job_matches)
       None -> Citizens.refresh_with(c, previous, st.routes, st.people, st.job_matches)
@@ -140,6 +145,8 @@ mod UrBrowser do
   fn publish_city(c : Ur.Sim.City) : Unit do
     let view = Ur.Session.snapshot(c)
     publish_insolvency(if c.economy.insolvent do Ur.Session.insolvency_notice(c) else "" end)
+    publish_calendar(c.calendar_day, CitySim.days_per_month(), float_to_int(CitySim.day_seconds() *. 1000.0 +. 0.5),
+      CitySim.temperature(c), c.soil_moisture, CitySim.day_name(c.street_day), CitySim.weather_name(CitySim.current_weather(c)))
     publish(c, view.heights, view.roads, view.zones, view.buildings, view.harbour, view.month, view.cash, view.clock_ms,
       c.sand_day, CitySim.sea_storms(c), c.world_seed)
   end
@@ -297,6 +304,42 @@ mod UrBrowser do
     end
   end
 
+  pfn scheduled_street_changed(before : Ur.Sim.City, after : Ur.Sim.City, lot : Int) : Bool do
+    if !CitySim.valid(lot) do false
+    else if CitySim.car_free_now(before, lot) != CitySim.car_free_now(after, lot) do true
+    else scheduled_street_changed(before, after, lot + 1) end end
+  end
+
+  pfn day_terrain_changed(before : Ur.Sim.City, after : Ur.Sim.City) : Bool do
+    let weekend = before.street_day != after.street_day && (before.street_day >= 5 || after.street_day >= 5)
+    before.month != after.month || before.sand_day != after.sand_day ||
+      (weekend && scheduled_street_changed(before, after, 0)) ||
+      CitySim.public_work_visuals_changed(before, after) || CitySim.development_changed(after, before, 0) ||
+      CitySim.flood_differs(before, after) ||
+      CitySim.last_festival(before) != CitySim.last_festival(after) ||
+      CitySim.favor_god(before) != CitySim.favor_god(after) ||
+      CitySim.curse_god(before) != CitySim.curse_god(after) ||
+      CitySim.curse_stamp(before) != CitySim.curse_stamp(after) ||
+      CitySim.patron(before) != CitySim.patron(after) ||
+      CitySim.production_visuals_changed(before, after)
+  end
+
+  pfn powered(power : Ur.Sim.UtilityDelivery, lot : Int) : Bool do
+    if CitySim.get(power.demand, lot) > 0 do CitySim.get(power.delivered, lot) > 0
+    else CitySim.distance(power.connections, lot) >= 0 end
+  end
+
+  pfn day_scene_stats_changed(c : Ur.Sim.City, before : Ur.Sim.Stats, after : Ur.Sim.Stats, hour : Int, lot : Int) : Bool do
+    if !CitySim.valid(lot) do false else
+      let lit = CitySim.get(c.roads, lot) > 0 || CitySim.get(c.buildings, lot) > 0
+      let power_changed = lit && powered(before.utilities.electric, lot) != powered(after.utilities.electric, lot)
+      let lights_changed = power_changed && (Ur.Landscape.lights_with_power(c, lot, hour, true) != 0 ||
+        Ur.Landscape.lights_with_power(c, lot, 0, true) != 0)
+      if CitySim.get(before.junctions, lot) != CitySim.get(after.junctions, lot) || lights_changed do true
+      else day_scene_stats_changed(c, before, after, hour, lot + 1) end
+    end
+  end
+
   pfn advance_day_step() : Unit do
     if day_pending() == 0 do
       let city = load()
@@ -323,7 +366,9 @@ mod UrBrowser do
           let m = load_motion()
           let clock = Ur.Session.clock_seconds(day.city)
           let city = if Ur.Session.has_vent(day.city) do Ur.Session.eruption_shade(day.city, m.eruption, clock) else day.city end
-          if Citizens.has_evacuation(m.citizens) do refresh_motion(city, m, m.eruption, clock) else () end
+          if track_day_scene() == 0 && Citizens.has_evacuation(m.citizens) do
+            refresh_motion(city, m, m.eruption, clock)
+          else () end
           publish_day(city, city.month)
       end
     end
@@ -337,6 +382,12 @@ mod UrBrowser do
       let previous = load_motion()
       if tool == 12 do publish_edit(c, previous, street_clock()) else
         refresh_motion(c, previous, previous.eruption, Ur.Session.clock_seconds(c))
+        if track_day_scene() != 0 do
+          let hour = CitySim.street_hour(street_phase(street_clock()))
+          let changed = day_terrain_changed(prior_day_city(), c) ||
+            day_scene_stats_changed(c, previous.stats, (load_motion()).stats, hour, 0)
+          finish_day_scene(if changed do 1 else 0 end)
+        else () end
         publish_city(c)
       end
     else if tool == 9 do Ur.BrowserBuild.catalog(load(), 1)

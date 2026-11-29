@@ -3,22 +3,29 @@ import { fullMap, parcelRay, planningViewport, regionCamera, trafficCamera } fro
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=4';
 import { makeGameMenu } from './game-menu.mjs?v=2';
 import { readSavedCity, writeSavedCity } from './city-save.mjs';
-import { bindCommands, bindSaves, bindSnapshot, instantiateUr, monthProgress, readOverview, withDeadline } from './core.mjs?v=7';
+import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=8';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
 
 const canvas = document.querySelector('#world');
 const status = document.querySelector('#status');
 const city = document.querySelector('#city');
 const overview = document.querySelector('#city-overview');
-const cityMetrics = document.querySelector('#city-metrics');
-const cityDemand = document.querySelector('#city-demand');
+const cityResidents = document.querySelector('#city-residents');
+const cityJobs = document.querySelector('#city-jobs');
+const cityJobseekers = document.querySelector('#city-jobseekers');
+const cityTreasury = document.querySelector('#city-treasury');
+const cityNet = document.querySelector('#city-net');
+const cityRevenue = document.querySelector('#city-revenue');
+const housingDemand = document.querySelector('#city-housing-demand');
+const shopDemand = document.querySelector('#city-shop-demand');
+const jobDemand = document.querySelector('#city-job-demand');
 const starterGuide = document.querySelector('#starter-guide');
 const starterTitle = document.querySelector('#starter-title');
 const starterInstruction = document.querySelector('#starter-instruction');
 const starterDetail = document.querySelector('#starter-detail');
+const starterDismiss = document.querySelector('#starter-dismiss');
 const parcel = document.querySelector('#parcel');
-const monthButton = document.querySelector('#month');
-const emergencyButton = document.querySelector('#emergency-pause');
+const speedButtons = [...document.querySelectorAll('#game-speed [data-speed]')];
 const emergencyStatus = document.querySelector('#emergency-status');
 const undoButton = document.querySelector('#undo');
 const desktopActions = undoButton.parentElement;
@@ -65,6 +72,7 @@ const crossings = [[124, 'Bridge'], [125, 'Suspension'], [126, 'Drawbridge'],
 const maxPins = 24;
 const maxCityFileBytes = 8 * 1024 * 1024;
 const tunnelLayer = 35;
+const foundedNotice = 'Harbour founded.';
 let relief = true;
 let initialCamera = regionCamera;
 const camera = { ...initialCamera };
@@ -91,6 +99,8 @@ try {
   for (const button of [loadButton, exportButton]) button.hidden = Boolean(demo);
   const preset = { traffic: 2, starter: 1 }[demo] ?? 0;
   if (!commands.start(preset)) throw new Error('Ur could not start.');
+  if (demo === 'traffic' && !comparison) core.ur_set_game_speed(1);
+  let calendar = readCalendar(core);
   let saveNotice = '', savedCity = false;
   if (!demo && !fresh) {
     try {
@@ -108,6 +118,7 @@ try {
   ]);
   let selected = null;
   let founded = false;
+  let starterTipsHidden = false;
   let failed = false;
   let saving = false;
   let loading = false;
@@ -123,7 +134,7 @@ try {
   render.desktop?.textures(new Uint8Array(core.memory.buffer, core.ur_scene_textures(), materialCount * 1024),
     new Float32Array(core.memory.buffer, core.ur_scene_emission_ptr(), materialCount * 4));
   // Desktop advances one street hour per real second at 1× speed.
-  const day = 1.8;
+  const day = calendar.daySeconds;
   const clockRate = day / 24;
   let clock = comparison && params.get('compare') === 'night' ? 20 * clockRate :
     demo === 'starter' ? 9 * clockRate : core.ur_initial_clock() / 1000;
@@ -145,8 +156,8 @@ try {
   const volumeWords = core.ur_scene_volume_words();
   const deckWords = core.ur_scene_deck_words();
   render.desktop?.configureSun(volumeWords, deckWords);
-  let sceneVersion = 0, sceneUpdating = false;
-  function rebuildScene(relight = false, windowLamps = false) {
+  let sceneVersion = 0, sceneUpdating = false, deferredDayScene = false;
+  function rebuildScene(relight = false, windowLamps = false, keepReady = false) {
     if (!render.desktop) return;
     const version = ++sceneVersion;
     const phase = clock, tick = signalTick();
@@ -174,6 +185,10 @@ try {
     const landingLots = stats[0] < 0 ? foundingLots : null;
     function loadFrame() {
       if (version !== sceneVersion) return;
+      if (settling) {
+        requestAnimationFrame(loadFrame);
+        return;
+      }
       try {
         const start = performance.now();
         do {
@@ -201,7 +216,10 @@ try {
           if (!rasterSun) render.desktop.sunVolumes(volumes, relight ? null : decks);
           render.desktop.staticLights(lights);
           render.desktop.replace(pending, landingLots);
-          if (!relight) render.desktop.cutaway(cutMask);
+          if (!relight) {
+            render.desktop.cutaway(cutMask);
+            deferredDayScene = false;
+          }
           meshBatches = pending;
           lampBatches = lights;
           meshPhase = phase;
@@ -226,7 +244,7 @@ try {
       }
     }
     sceneUpdating = true;
-    if (!relight) delete document.documentElement.dataset.sceneReady;
+    if (!relight && !keepReady) delete document.documentElement.dataset.sceneReady;
     requestAnimationFrame(loadFrame);
   }
   if (demo) {
@@ -235,17 +253,31 @@ try {
   }
 
   let lastCaption = '';
-  function updateCaption(month, cash) {
+  function updateCaption(month) {
     const streetHour = String(hour(clock)).padStart(2, '0');
-    const caption = `Month ${month} · $${cash.toLocaleString()} · ${streetHour}:00`;
+    const caption = `M${month} · Day ${calendar.day + 1} · ${calendar.weekday}  ${streetHour}:00`;
     if (caption !== lastCaption) city.textContent = lastCaption = caption;
+  }
+
+  const activeSpeed = () => core.ur_game_paused() ? 0 : core.ur_game_speed();
+
+  function updateSpeedControls() {
+    const selected = activeSpeed();
+    for (const button of speedButtons) {
+      button.disabled = failed || settling || saving || loading;
+      button.setAttribute('aria-pressed', String(Number(button.dataset.speed) === selected));
+    }
+  }
+
+  function setSpeed(value) {
+    if (failed || settling || saving || loading || !core.ur_set_game_speed(value)) return;
+    lastFrame = undefined;
+    updateSpeedControls();
   }
 
   function updateActions(harbour) {
     const locked = failed || settling;
-    const emergencies = core.ur_active_emergencies();
-    monthButton.disabled = locked || saving || loading || harbour < 0;
-    monthButton.title = emergencies ? 'Live emergencies hold their progress during monthly settlement.' : '';
+    updateSpeedControls();
     viewButton.disabled = locked || !render.desktop;
     updateEmergencyActions();
     if (!comparison) {
@@ -262,22 +294,18 @@ try {
 
   function updateEmergencyActions() {
     const active = core.ur_active_emergencies();
-    const paused = Boolean(core.ur_emergencies_paused());
     const events = [];
     if (active & 1) events.push('Evacuation in progress');
     if (active & 2) events.push(active & 4 ? 'Eruption in progress' : 'Volcano quiet');
     const description = events.join(' · ');
     if (emergencyStatus.textContent !== description) emergencyStatus.textContent = description;
-    emergencyStatus.hidden = emergencyButton.hidden = comparison || !active;
-    emergencyButton.disabled = failed || settling || loading || saving;
-    const label = paused ? 'Resume emergencies' : 'Pause emergencies';
-    if (emergencyButton.textContent !== label) emergencyButton.textContent = label;
+    emergencyStatus.hidden = comparison || !active;
   }
 
   function draw(hover = -1) {
     const { stats, parcels } = snapshot();
-    const [harbour, month, cash] = stats;
-    updateCaption(month, cash);
+    const [harbour, month] = stats;
+    updateCaption(month);
     updateActions(harbour);
     updateEruptionMap();
     if (inspectedLot >= 0) placeInspection(parcels);
@@ -391,15 +419,18 @@ try {
     if (!comparison) requestAnimationFrame(animate);
     if (settling || document.hidden) { lastFrame = undefined; return; }
     if (lastFrame !== undefined && now - lastFrame < 50) return;
-    const dt = lastFrame === undefined || gameMenu.isOpen() ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
+    const dt = lastFrame === undefined || gameMenu.isOpen() || pointer || pendingCut || saving || loading
+      ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
     lastFrame = now;
     try {
-      const active = core.ur_active_emergencies();
-      const running = active && !core.ur_emergencies_paused();
-      const step = founded && (!active || running) ? dt * (running ? core.ur_emergency_speed() : 1) : 0;
+      const speed = activeSpeed();
+      const step = founded ? dt * speed : 0;
       motionTime += step;
-      clock += step * clockRate;
-      if (running && dt > 0) {
+      const elapsed = clock + step * clockRate;
+      const midnight = elapsed >= day && demo !== 'traffic';
+      clock = midnight ? day - 0.001 : elapsed % day;
+      const emergency = core.ur_active_emergencies();
+      if (dt > 0 && speed > 0 && emergency) {
         core.ur_set_street_clock(clock);
         if (core.ur_step_emergencies(Math.round(dt * 1000), Number(!relief))) {
           refreshToolbar();
@@ -407,6 +438,11 @@ try {
           rebuildScene();
           draw(hovered);
         }
+      }
+      if (emergency) updateEmergencyActions();
+      if (midnight) {
+        void settleDay(elapsed - day);
+        return;
       }
       if (relief) {
         const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
@@ -418,7 +454,6 @@ try {
       } else {
         core.ur_set_street_clock(clock);
       }
-      if (active) updateEmergencyActions();
       const currentHour = hour(clock), meshHour = hour(meshPhase);
       if (timedInspection && currentHour !== inspectedHour) refreshInspection();
       const lightingChanged = currentHour !== meshHour && (night(currentHour) || night(meshHour));
@@ -426,7 +461,7 @@ try {
         rebuildScene(true);
       }
       const { stats, parcels } = snapshot();
-      updateCaption(stats[1], stats[2]);
+      updateCaption(stats[1]);
       const eruptionChanged = updateEruptionMap();
       if (relief || eruptionChanged) {
         render(parcels, stats[0], hovered, landing, relief, camera, { preview, layerColors, eruption, inspectedLot, mapView });
@@ -440,9 +475,11 @@ try {
 
   function refreshToolbar() {
     const [harbour, , cash] = snapshot().stats;
+    calendar = readCalendar(core);
     founded = harbour >= 0;
     if (comparison) return;
-    refreshOverview();
+    city.title = `${calendar.weather} · ${calendar.temperature} °C · Soil moisture ${calendar.soilMoisture}%`;
+    refreshOverview(cash);
     const rows = founded ? readCatalog(core) : [];
     if (!render.desktop) {
       const tunnel = rows.find(row => row.group === 7 && row.tool === tunnelLayer);
@@ -457,16 +494,28 @@ try {
     }
   }
 
-  function refreshOverview() {
+  function refreshOverview(cash) {
+    const { step, residents, employed, jobs, housing, shops, work, unemployed, projectedNet, revenue,
+      title, instruction, detail } = readOverview(core);
+    const money = value => `${value < 0 ? '−' : ''}$${Math.abs(value).toLocaleString()}`;
+    cityResidents.textContent = residents.toLocaleString();
+    cityJobs.textContent = `${employed.toLocaleString()} / ${jobs.toLocaleString()}`;
+    cityJobseekers.textContent = `${unemployed.toLocaleString()} seeking work`;
+    cityTreasury.textContent = money(cash);
+    cityNet.textContent = `${projectedNet >= 0 ? '+' : ''}${money(projectedNet)}`;
+    cityNet.dataset.loss = String(projectedNet < 0);
+    cityRevenue.textContent = `Revenue ${money(revenue)}`;
     overview.hidden = !founded;
-    if (!founded) return;
-    const { step, residents, employed, jobs, housing, shops, work, title, instruction, detail } = readOverview(core);
-    cityMetrics.textContent = `${residents.toLocaleString()} residents · ${employed.toLocaleString()} / ${jobs.toLocaleString()} jobs filled`;
-    cityDemand.textContent = `Demand · Housing ${housing}% · Shops ${shops}% · Jobs ${work}%`;
-    starterGuide.hidden = step === 0;
-    if (starterTitle.textContent !== title) starterTitle.textContent = title;
-    starterInstruction.textContent = instruction;
-    starterDetail.textContent = detail;
+    housingDemand.value = housing;
+    shopDemand.value = shops;
+    jobDemand.value = work;
+    starterGuide.hidden = starterTipsHidden || (founded && step === 0);
+    if (starterGuide.hidden) return;
+    const heading = founded ? title : 'Found a harbour';
+    if (starterTitle.textContent !== heading) starterTitle.textContent = heading;
+    starterInstruction.textContent = founded ? instruction : foundingMessage;
+    starterDetail.textContent = !founded ? '' :
+      narrow.matches && step === 2 ? 'Tap two parcels inland from the harbour, then tap Build.' : detail;
   }
 
   function stopSimulation(error) {
@@ -570,9 +619,8 @@ try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (failed || (founded && !window.confirm('Replace the current city with this file? Unsaved edits will be lost.'))) return;
       const loaded = saves.load(bytes);
-      const [harbour] = snapshot().stats;
       if (gameMenu.isOpen()) gameMenu.close();
-      resetCity(loaded.camera, harbour < 0 ? `City file loaded. ${foundingMessage}` : 'City file loaded.');
+      resetCity(loaded.camera, 'City file loaded.');
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) stopSimulation(error);
       else status.textContent = `Could not load the city. ${error.message}`;
@@ -601,7 +649,7 @@ try {
         initialCamera = regionCamera;
         Object.assign(camera, initialCamera);
         setMapView(0.5, 0.5, 1);
-        status.textContent = 'Harbour founding undone. Choose a highlighted shoreline parcel.';
+        status.textContent = 'Harbour founding undone.';
       } else {
         status.textContent = month < previousMonth ? `City restored to month ${month}.` : 'Last city edit undone.';
       }
@@ -612,39 +660,46 @@ try {
     }
   }
 
-  async function advanceMonth() {
-    if (monthButton.disabled) return;
+  async function settleDay(remaining) {
+    const monthly = calendar.day + 1 === calendar.daysPerMonth;
+    const previousStatus = status.textContent;
     try {
       const sandDay = core.ur_sand_day();
       const wasInsolvent = Boolean(core.ur_insolvency_notice());
-      if (!commands.beginMonth()) throw new Error('The game could not start monthly settlement.');
+      if (!commands.beginDay()) throw new Error('The game could not start calendar settlement.');
       settling = true;
       canvas.inert = inspector.inert = toolbarPanel.inert = planControls.inert = true;
-      clearDraft();
-      status.textContent = core.ur_active_emergencies()
-        ? 'Settling the month… Live emergencies hold their progress until settlement finishes.'
-        : 'Settling the month…';
+      if (monthly) status.textContent = 'Settling the month…';
+      clearTimeout(previewTimer);
+      previewTimer = 0;
+      previewRequest = null;
       updateActions(snapshot().stats[0]);
-      sceneVersion++;
-      sceneUpdating = false;
 
-      let progress = monthProgress.pending;
-      while (progress === monthProgress.pending) {
+      let progress = dayProgress.pending;
+      while (progress === dayProgress.pending) {
         await new Promise(resolve => requestAnimationFrame(resolve));
         const deadline = performance.now() + 8;
         do {
-          progress = commands.stepMonth();
-        } while (progress === monthProgress.pending && performance.now() < deadline);
+          progress = commands.stepDay();
+        } while (progress === dayProgress.pending && performance.now() < deadline);
       }
-      if (progress !== monthProgress.settled) throw new Error('Monthly settlement stopped unexpectedly.');
+      if (progress !== dayProgress.settled) throw new Error('Calendar settlement stopped unexpectedly.');
 
       settling = false;
-      clock = core.ur_initial_clock() / 1000;
+      clock = core.ur_initial_clock() / 1000 + remaining;
+      core.ur_set_street_clock(clock);
       refreshToolbar();
       refreshInspection();
-      const settled = `Month ${snapshot().stats[1]} settled.`;
-      status.textContent = core.ur_sand_day() > sandDay ? `${settled} A coastal storm passed.` : settled;
-      rebuildScene();
+      const settled = monthly ? `Month ${snapshot().stats[1]} settled.` : previousStatus;
+      status.textContent = core.ur_sand_day() > sandDay ? 'A coastal storm passed.' : settled;
+      if (core.ur_day_scene_changed() && render.desktop) {
+        if (relief) rebuildScene(false, false, true);
+        else {
+          deferredDayScene = true;
+          sceneVersion++;
+          sceneUpdating = false;
+        }
+      }
       draw(hovered);
       if (!wasInsolvent) {
         const notice = readString(core, core.ur_insolvency_notice());
@@ -656,6 +711,7 @@ try {
       settling = false;
       canvas.inert = inspector.inert = toolbarPanel.inert = planControls.inert = false;
       updateActions(snapshot().stats[0]);
+      if (!failed) queuePreview(hovered);
     }
   }
 
@@ -685,8 +741,7 @@ try {
       focusOnHarbour(stats[0]);
       focusPlanningMap(stats[0]);
       refreshToolbar();
-      status.textContent = narrow.matches ? 'Harbour founded. Open Roads to lay your first street.' :
-        'Harbour founded. Drag a local street inland to give parcels frontage.';
+      status.textContent = starterTipsHidden ? '' : foundedNotice;
       rebuildScene();
       draw(lot);
     } catch (error) {
@@ -700,6 +755,7 @@ try {
     viewButton.setAttribute('aria-pressed', String(value));
     cameraControls.hidden = !relief;
     if (!value) resizePlanningMap();
+    else if (deferredDayScene) rebuildScene(false, false, true);
     hovered = -1;
     parcel.textContent = '';
   }
@@ -770,7 +826,11 @@ try {
       if (selected.tool === 124) return 'Pin two aligned streets. Rise is measured above the higher approach.';
       return 'Set two portals on the same axis. Drag either to adjust.';
     }
-    if (selected?.kind === 3 && (mode === 5 || mode === 6)) return 'Click a start and end · Enter builds and continues from the end';
+    if (selected?.kind === 3 && (mode === 5 || mode === 6)) {
+      if (!narrow.matches) return 'Click a start and end · Enter builds and continues from the end';
+      if (pins.length === 0) return 'Tap a parcel to start the road.';
+      return pins.length === 1 ? 'Tap where the road should end.' : 'Drag a pin to adjust. Tap Build to place the road.';
+    }
     if (selected?.kind === 3 && mode === 7) return 'Pin the start, bend handle and end · Drag pins to adjust';
     if (selected?.kind === 3 && mode === 1) return 'Click to add pins · Drag to move · R flips bend · Right-click removes last';
     if (selected?.kind === 3 && mode === 4) return 'Click a street between junctions. Click farther along to extend.';
@@ -783,6 +843,7 @@ try {
   }
 
   function updatePlanActions() {
+    if (!planHelp.hidden) planHelp.textContent = instructions();
     planBuild.hidden = !guided() || pendingCut !== null;
     planBuild.disabled = !enoughPins() || !preview?.valid || !preview.changed;
     planRemove.hidden = !guided() || !pins.length || pendingCut !== null;
@@ -950,7 +1011,7 @@ try {
     const previousPins = retainPins && selected?.kind === 2 ? pins : [];
     selected = card;
     if (card) closeInspection();
-    mode = 0;
+    mode = narrow.matches && card?.kind === 3 ? 5 : 0;
     spacing = 4;
     rise = card?.rise ?? 0;
     spot = 0;
@@ -1356,12 +1417,18 @@ try {
     setRelief(nextRelief);
     draw();
   });
-  monthButton.addEventListener('click', advanceMonth);
-  emergencyButton.addEventListener('click', () => {
-    core.ur_pause_emergencies(Number(!core.ur_emergencies_paused()));
-    lastFrame = undefined;
-    updateEmergencyActions();
+  for (const button of speedButtons) {
+    button.addEventListener('click', event => {
+      setSpeed(Number(button.dataset.speed));
+      if (event.detail > 0 && !narrow.matches) canvas.focus({ preventScroll: true });
+    });
+  }
+  starterDismiss.addEventListener('click', () => {
+    starterTipsHidden = true;
+    starterGuide.hidden = true;
+    if (status.textContent === foundedNotice) status.textContent = '';
   });
+  document.addEventListener('visibilitychange', () => { lastFrame = undefined; });
   undoButton.addEventListener('click', undoCity);
   gameMenuButton.addEventListener('click', () => gameMenu.open());
   webMenu.addEventListener('click', () => {
@@ -1423,7 +1490,8 @@ try {
   }
   function focusPlanningMap(harbour) {
     setMapView(harbour < 0 ? 0.5 : (harbour % width + 0.5) / width,
-      harbour < 0 ? 0.5 : (Math.floor(harbour / width) + 0.5) / depth, 1);
+      harbour < 0 ? 0.5 : (Math.floor(harbour / width) + 0.5) / depth,
+      narrow.matches && harbour >= 0 ? 0.5 : 1);
   }
   function moveMap(previous, current) {
     if (failed || settling || loading || saving || gameMenu.isOpen()) return;
@@ -1482,6 +1550,9 @@ try {
   }
   function placeUndo() {
     (narrow.matches ? toolDock : desktopActions).append(undoButton);
+    planBuild.textContent = narrow.matches ? 'Build' : 'Build [Enter]';
+    planSnap.textContent = narrow.matches ? 'Snap' : 'Snap [N]';
+    if (!planHelp.hidden) planHelp.textContent = instructions();
   }
   narrow.addEventListener('change', placeUndo);
   placeUndo();
@@ -1504,6 +1575,11 @@ try {
     }
     if (event.ctrlKey || event.metaKey) return;
     const key = event.key.toLowerCase();
+    if (key === ' ' && event.target.tagName !== 'BUTTON') {
+      event.preventDefault();
+      if (!event.repeat) setSpeed(activeSpeed() ? 0 : core.ur_game_speed());
+      return;
+    }
     if (key === 'n' && !planSnap.hidden) {
       event.preventDefault();
       planSnap.click();
@@ -1573,7 +1649,7 @@ try {
   });
   const foundingMessage = narrow.matches ? 'Tap a highlighted shoreline parcel to found your harbour.' :
     'Click a highlighted shoreline parcel to found your harbour.';
-  status.textContent = demo ? 'Explore the city or select a planning tool.' : foundingMessage;
+  status.textContent = '';
   refreshToolbar();
   focusPlanningMap(snapshot().stats[0]);
   animate(performance.now());
