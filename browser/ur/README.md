@@ -33,6 +33,9 @@ planning map. Both views edit the same city. Browsers without WebGPU open the
 planning map directly.
 The 3D view uses the desktop orthographic camera. Focus the map and use
 the arrow keys to pan, Q/E to orbit, and Home to reset. Scroll or use +/− to zoom.
+On narrow screens, use the arrow, zoom, and reset buttons above the map in
+either view. The rotation buttons appear in 3D. Use **Remove pin** to back up
+one step while editing a route.
 Choose **Tunnel cutaway** in Layers or press **T** to expose road tunnels in 3D.
 Choose **Inspect** and click a parcel in either view to see its simulation
 details. Eligible facilities show controls for their operations or staffing.
