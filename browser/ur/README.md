@@ -6,7 +6,7 @@ From the Ur root, run:
 ./scripts/browser-preview.sh
 ```
 
-Open [Ur](http://127.0.0.1:8765/ur/) and choose **New game** or **Load city**.
+Open [Ur](http://127.0.0.1:8765/) and choose **New game** or **Load city**.
 New regions use the desktop seed and setup options. Click a
 highlighted shoreline parcel to found a harbour. The desktop toolbar provides
 Roads, Zoning, Transit, Utilities, Civic, Terrain, and Layers. Use the tool
@@ -24,18 +24,15 @@ Weather, and the demand meters open Market. On phones, the tab controls stay
 visible while the content scrolls. Where a tab uses a parcel or ward on the map,
 choose **Pick on map**, then tap the map to return to Details.
 
-The launcher builds the current Ur checkout. To build directly from Strata,
-run `browser/ur/build.sh` with `STRATA_UR_HOME` pointing at Ur. Ur's browser
-build uses upstream March's WASM LLVM output and tracing heap. Build the
-March CLI and Forge from a revision that provides
-`march_wasm_heap_alloc_atomic` in `~/code/march-browser` with
-`dune build bin/main.exe forge/bin/main.exe`.
-Set `STRATA_UR_MARCH_HOME` to use a different browser checkout. The existing
-`STRATA_MARCH_HOME` override also works.
+The launcher builds the current Ur checkout and packages the browser game
+into `dist/`. It fetches the pinned Strata source automatically. Set
+`STRATA_WEB_ROOT` to test with a local Strata checkout.
 
-The build uses Homebrew LLVM when available, or LLVM on `PATH`. It requires
-Clang with the wasm32 target and `wasm-ld`. Set `STRATA_WASM_CLANG` to choose
-a different Clang executable.
+To build directly from Strata, run `browser/ur/build.sh` with
+`STRATA_UR_HOME` pointing at Ur. Use a March compiler with browser C FFI
+linking and `--wasm-tracing-heap` on PATH, or set `STRATA_UR_MARCH_HOME`
+to a built March checkout. The compiler needs LLVM Clang with the wasm32
+target and `wasm-ld`. Set `MARCH_WASM_CLANG` to select Clang explicitly.
 
 Ur uses the 3D region on desktop and phones. It uses WebGPU for the desktop
 lighting and falls back to a simpler 3D renderer on browsers with WebGL 2.
@@ -85,19 +82,19 @@ It settles 300 months with natural storms and checks both peak linear memory
 and the memory retained after collection.
 
 ```sh
-node ../strata/browser/ur/test-memory.mjs .march/browser-preview/site/.build/ur/core.wasm
+node ../strata/browser/ur/test-memory.mjs .march/browser-preview/build/core.wasm
 ```
 
-Use `browser/ur/build.sh --relink` to rebuild the C runtime and bridge
-against the last emitted Ur LLVM IR from the same March revision.
+Use `browser/ur/build.sh --relink` to reuse the generated March adapters
+while rebuilding the bridge. March manages its compiler and link cache.
 
 
-Open the [starter town](http://127.0.0.1:8765/ur/?showcase) to see houses
+Open the [starter town](http://127.0.0.1:8765/?showcase) to see houses
 and a workplace immediately. The 3D renderer draws quarter-metre pieces
 from Ur’s March architecture generator using the simulation’s building
 levels. Clicking a roof or facade targets its parcel.
 
-Open the [traffic preview](http://127.0.0.1:8765/ur/?traffic) for a
+Open the [traffic preview](http://127.0.0.1:8765/?traffic) for a
 compact city with an overpass and active commuters. This preset starts at
 09:00 and cycles through 24 street hours in 24 real seconds.
 
@@ -114,17 +111,17 @@ remesh only the batches that contain affected parcels.
 Run the scene regression check from the Ur root.
 
 ```sh
-node ../strata/browser/ur/test-scene.mjs .march/browser-preview/site/.build/ur/core.wasm
+node ../strata/browser/ur/test-scene.mjs .march/browser-preview/build/core.wasm
 ```
 
 The build regression exercises the shared toolbar catalog and planner.
 
 ```sh
-node ../strata/browser/ur/test-build.mjs .march/browser-preview/site/.build/ur/core.wasm
-node ../strata/browser/ur/test-details.mjs .march/browser-preview/site/.build/ur/core.wasm
-node ../strata/browser/ur/test-session.mjs .march/browser-preview/site/.build/ur/core.wasm
-node ../strata/browser/ur/test-inspector.mjs .march/browser-preview/site/.build/ur/core.wasm
-node ../strata/browser/ur/test-command-abi.mjs .march/browser-preview/site/.build/ur/core.wasm
+node ../strata/browser/ur/test-build.mjs .march/browser-preview/build/core.wasm
+node ../strata/browser/ur/test-details.mjs .march/browser-preview/build/core.wasm
+node ../strata/browser/ur/test-session.mjs .march/browser-preview/build/core.wasm
+node ../strata/browser/ur/test-inspector.mjs .march/browser-preview/build/core.wasm
+node ../strata/browser/ur/test-command-abi.mjs .march/browser-preview/build/core.wasm
 ```
 
 The browser sends start, founding, settlement, planner, facility, and undo
@@ -183,13 +180,13 @@ the Ur root, capture the native test log and pass it to the inspector test.
 ```sh
 source ../strata/scripts/env.sh
 forge test --release test/command_test.march > .march/command-native.log
-node ../strata/browser/ur/test-inspector.mjs .march/browser-preview/site/.build/ur/core.wasm .march/command-native.log
+node ../strata/browser/ur/test-inspector.mjs .march/browser-preview/build/core.wasm .march/command-native.log
 ```
 
 ## Inspect WebGPU lighting
 
-[Day](http://127.0.0.1:8765/ur/?compare=day) and
-[night](http://127.0.0.1:8765/ur/?compare=night) freeze the traffic fixture
+[Day](http://127.0.0.1:8765/?compare=day) and
+[night](http://127.0.0.1:8765/?compare=night) freeze the traffic fixture
 at 09:00 and 20:00, respectively. Both use the desktop orthographic camera
 and a 900 × 660 viewport. The browser traces sunlight through the lowest
 four voxel layers. It draws terrain and structures through six layers.
@@ -210,6 +207,6 @@ adapter with timestamp queries, run the live scene benchmark in both modes.
 It reports GPU submission duration and browser animation-frame cadence.
 
 ```sh
-node browser/ur/compare/capture.mjs day http://127.0.0.1:9229 'http://127.0.0.1:8765/ur/?gpuTiming=live&sun=raster'
-node browser/ur/compare/capture.mjs day http://127.0.0.1:9229 'http://127.0.0.1:8765/ur/?gpuTiming=live'
+node browser/ur/compare/capture.mjs day http://127.0.0.1:9229 'http://127.0.0.1:8765/?gpuTiming=live&sun=raster'
+node browser/ur/compare/capture.mjs day http://127.0.0.1:9229 'http://127.0.0.1:8765/?gpuTiming=live'
 ```

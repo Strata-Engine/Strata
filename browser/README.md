@@ -7,13 +7,14 @@ browser/build.sh
 node browser/test/core.mjs browser/.build/core.wasm browser/.build/native
 ```
 
-The build uses the March checkout selected by `scripts/env.sh`. The fixture
-was verified with March 0.7.0 at revision
-`f04f0dc0c6735362a05ce21331d333baa5182b9c`, Apple Clang 17.0.0 for the
-native build, Homebrew LLVM 22.1.8 and wasm-ld 22.1.8 for wasm32, and Node
-26.7.0. Set `STRATA_MARCH_HOME` for a different checkout location and
-`STRATA_WASM_CLANG` for a different LLVM install. The WASM clang needs
-`wasm-ld` on its search path.
+Set up March with browser C FFI linking and the `--wasm-tracing-heap` flag.
+The sandbox needs Node, LLVM Clang with a Wasm backend, and `wasm-ld`.
+Use March on PATH or set `STRATA_MARCH_HOME` to a built March checkout.
+Use `MARCH_WASM_CLANG` to select the LLVM Clang executable.
+
+Build the static sandbox with `browser/build-web.sh`. Serve `dist/terrain`
+with a local HTTP server or publish that directory to a static host. The
+same directory works at a host's root or below a project path.
 
 The same March entry uses Strata's existing FastNoiseLite binding to sample
 terrain at negative and positive coordinates, builds a 32³ chunk, and calls
@@ -35,20 +36,34 @@ JavaScript calls `init(seedLo, seedHi)` once, then reads `mesh_ptr()` and
 exposes the three fixture samples. The bridge copies the borrowed March
 array into a stable buffer before returning to the host.
 
-The browser compiler currently omits several native array declarations,
-emits an island entry call with the wrong signature for a capability-bearing
-`main`, and zero-extends tagged negative values on wasm32. The build uses
-explicit LLVM linking, a fixture-specific IR adapter, and freestanding
-implementations of the array operations and runtime symbols reached by the
-fixture. The sign fix covers values in the signed 31-bit immediate range.
-The seed stays on the typed i64 path. General March programs can require
-larger tagged values and additional runtime support.
+The native and WebAssembly builds use the same March fixture and C bridge.
+The WebAssembly build uses March's tracing heap and collects at the end of
+each mesh job. The bridge copies the published mesh into static memory
+before collecting, so the collector can run with no retained March roots.
 
-The browser keeps the editable cells, camera matrix and published mesh in
-static buffers. Each remesh uses the March allocator as scratch space and
-rewinds it after copying out the mesh. The generated code has literal
-caching disabled so the runtime does not retain a pointer into that
-scratch space. This scope applies to the fixture's mesher call graph.
+## Packaging a game
+
+A game can use the shared WebAssembly loader and WebGPU setup from
+`host.mjs`, and use `storage.mjs` for saves. Its entry point owns the
+game loop, controls and scene. The terrain sandbox uses the optional
+pointer-lock and audio helpers. Ur uses the same host and storage with its
+own rendering and controls.
+
+A web manifest maps output paths to static files relative to the manifest
+and generated files relative to the build directory. See
+`terrain.web.json` and `ur/web.json`. Set `entry` when the game HTML is
+nested. Build and package once, then test and deploy the same directory.
+
+```sh
+node browser/web.mjs GAME.web.json BUILD_DIR dist/GAME
+```
+
+The packager installs a directory named for the release's SHA-256 digest
+and writes the root launcher after the matching files exist. Keep older
+release directories for cached launchers. For a site that is already
+staged, use `node browser/package.mjs SITE_DIR OUTPUT_DIR [ENTRY_HTML]`.
+
+## Terrain verification
 
 The test runs 10,000 frame steps with 100 alternating edits, compares the
 restored mesh with native, and checks both consumed scratch bytes and
@@ -59,10 +74,10 @@ revision.
 To see the same fixture drawn by WebGPU, run:
 
 ```sh
-python3 -m http.server 8765 --bind 127.0.0.1 --directory browser
+python3 -m http.server 8765 --bind 127.0.0.1 --directory dist/terrain
 ```
 
-Open `http://127.0.0.1:8765/preview.html` in a WebGPU-capable browser.
+Open `http://127.0.0.1:8765/` in a WebGPU-capable browser.
 The preview opens in an isometric view. Select **Fly through terrain** to
 capture the mouse. Fly with WASD and Space or Left Shift, look with the
 mouse, and remove or place a block with the left or right button. Escape

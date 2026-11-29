@@ -10,11 +10,6 @@ extern void *memcpy(void *dst, const void *src, __SIZE_TYPE__ size);
 
 #include "march_wasm_heap.h"
 
-int64_t march_checked_shr(int64_t value, int64_t count) {
-    if (count < 0 || count >= 63) __builtin_trap();
-    return value >> count;
-}
-
 /* The erased comparison reachable here is Map.int_cmp. Decode its signed
  * tagged immediates at wasm32 pointer width. */
 int64_t march_poly_compare(void *left, void *right) {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [debugUrl = 'http://127.0.0.1:9229', previewUrl = 'http://127.0.0.1:8765/preview.html'] =
+const [debugUrl = 'http://127.0.0.1:9229', previewUrl = 'http://127.0.0.1:8765/'] =
   process.argv.slice(2);
 const tabs = await (await fetch(new URL('/json/list', debugUrl))).json();
 const target = tabs.find(tab => tab.type === 'page');

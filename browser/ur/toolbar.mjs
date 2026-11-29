@@ -24,7 +24,7 @@ export function readCatalog(core) {
 }
 
 export async function loadToolArt() {
-  const response = await fetch(new URL('../.build/ur/tool-icons.json', import.meta.url));
+  const response = await fetch(new URL('../assets/tool-icons.json', import.meta.url));
   if (!response.ok) throw new Error('Could not load the planning tool icons.');
   const { palette, icons } = await response.json();
   const colors = palette.map(([r, g, b, a]) => `rgba(${r * 255},${g * 255},${b * 255},${a})`);

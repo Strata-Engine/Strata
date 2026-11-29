@@ -8,10 +8,9 @@
 #define MESH_WORDS ((2 * CHUNK_SIDE * CHUNK_SIDE + EDIT_LIMIT) * 6 * 2)
 
 #ifdef __wasm__
+#include "march_wasm_heap.h"
 #include "stream.h"
-extern void march_start(void) __asm__("_start");
-extern void strata_browser_begin_mesh(void);
-extern void strata_browser_end_mesh(void);
+extern void march_entry(void) __asm__("_start");
 void strata_browser_init_camera(void);
 
 enum { CACHE_SIDE = 3, SLOT_COUNT = CACHE_SIDE * CACHE_SIDE * CACHE_SIDE };
@@ -37,15 +36,19 @@ static Edit edits[EDIT_LIMIT];
 static size_t edit_count;
 static ChunkSlot *building = &slots[0];
 static uint32_t revision;
+static uint32_t mesh_heap_reserved;
 static int initialized;
 static int editing;
 
 static void remesh(ChunkSlot *slot, int reuse_cells) {
     building = slot;
     editing = reuse_cells;
-    strata_browser_begin_mesh();
-    march_start();
-    strata_browser_end_mesh();
+    size_t start_pages = __builtin_wasm_memory_size(0);
+    march_entry();
+    size_t end_pages = __builtin_wasm_memory_size(0);
+    mesh_heap_reserved += (uint32_t)(end_pages - start_pages) * 65536u;
+    /* Published cells and meshes have been copied into the static slots. */
+    march_wasm_heap_collect(NULL, 0);
     slot->revision = ++revision;
     slot->live = 1;
     slot->refresh = CLEAN;
@@ -272,6 +275,10 @@ int init(uint32_t lo, uint32_t hi) {
 
 __attribute__((export_name("mesh_revision")))
 uint32_t mesh_revision(void) { return revision; }
+
+/* Linear-memory capacity reserved by mesh work, excluding host growth. */
+__attribute__((export_name("mesh_heap_high_water")))
+uint32_t mesh_heap_high_water(void) { return mesh_heap_reserved; }
 
 /* First-slot access for the native parity fixture. */
 __attribute__((export_name("mesh_ptr")))
