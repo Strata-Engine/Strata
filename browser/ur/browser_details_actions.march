@@ -1,0 +1,202 @@
+mod Ur.BrowserDetails do
+  alias Ur.Sim as S
+  alias Ur.BrowserHud as Hud
+  alias Ur.Council as Council
+
+  type DetailsView = { tab : Int, finance_month : Int, finance_lines : Bool, finance_stock : Int, crime_focus : Int,
+    council_focus : Int, parcel_focus : Int, religion_site : Int, religion_choice : Int }
+  -- Negative targets and tool IDs leave the view alone. Undo can keep the
+  -- existing stack (0), remember the previous city (1), or clear it (-1).
+  type ClickResult = { details : DetailsView, city : Ur.Sim.City, committed : Bool, undo : Int, target_lot : Int, target_layer : Int,
+    select_tool : Int, close : Bool }
+
+  fn select_tab(state : DetailsView, tab : Int) : DetailsView do
+    if tab < 0 || tab > 19 || tab == state.tab do state else { state with tab: tab, religion_choice: 0 } end
+  end
+
+  fn finance_view(state : DetailsView) : Ur.BrowserHud.FinanceView do
+    { month: state.finance_month, lines: state.finance_lines, stock: state.finance_stock }
+  end
+
+  fn map_pick(city : Ur.Sim.City, state : DetailsView, lot : Int, layer : Int) : DetailsView do
+    if !S.valid(lot) do state
+    else if (state.tab == 14 || state.tab == 15) && S.temple_tier(city, lot) > 0 do
+      { state with tab: 15, religion_site: lot, religion_choice: 0 }
+    else
+      match state.tab do
+        1 ->
+          let campus = S.campus_root(city, lot)
+          if S.valid(city.harbour) do { state with parcel_focus: if S.valid(campus) do campus else lot end } else state end
+        6 -> if S.get(city.heights, lot) > 0 do { state with crime_focus: lot } else state end
+        8 ->
+          let ward = if layer == 28 do Council.ward_at(city, lot) else -1 end
+          if ward >= 0 do { state with council_focus: ward } else state end
+        12 -> { state with parcel_focus: lot }
+        _ -> state
+      end
+    end end
+  end
+
+  pfn navigation(city : Ur.Sim.City, state : DetailsView, mx : Float, my : Float, w : Float, h : Float) : Int do
+    let tab = state.tab
+    let religion = Hud.religion_tab_at(city, mx, my, w, h, tab, state.parcel_focus)
+    let founded = S.valid(city.harbour)
+    let economy = if founded do Hud.economy_page_at(mx, my, w, h, tab) else -1 end
+    if religion >= 0 do religion
+    else if economy >= 0 do economy
+    else if tab == 0 && Hud.weather_button_at(mx, my, w, h) do 13
+    else if Hud.detail_button_at(mx, my, w, h) do
+      match tab do
+        0 -> if founded do 11 else tab end
+        2 -> 10
+        3 -> if founded do 11 else tab end
+        7 -> 12
+        10 -> 2
+        11 -> if founded do 0 else tab end
+        12 -> 7
+        _ -> tab
+      end
+    else
+      let selected = Hud.panel_tab_at(mx, my, w, h, true)
+      if selected >= 0 do selected else tab end
+    end end end end
+  end
+
+  pfn focus_map(result : ClickResult, lot : Int, layer : Int) : ClickResult do
+    if S.valid(lot) do
+      { result with target_lot: lot, target_layer: layer, select_tool: if layer >= 0 do 0 else -1 end, close: true }
+    else result end
+  end
+
+  pfn parcel(result : ClickResult, mx : Float, my : Float, w : Float, h : Float) : ClickResult do
+    let city = result.city
+    let lot = result.details.parcel_focus
+    if !S.valid(city.harbour) || !S.valid(lot) do result else
+      let partner = Hud.production_partner_at(city, lot, mx, my, w, h)
+      let staffing = Hud.parcel_staffing_at(mx, my, w, h)
+      if S.valid(partner) do
+        { result with details: { result.details with parcel_focus: partner }, target_lot: partner }
+      else if Hud.property_at(mx, my, w, h) && S.property_action(city, lot) > 0 do
+        let next = S.transact_property(city, lot)
+        let changed = S.get(next.property_status, lot) != S.get(city.property_status, lot)
+        { result with city: next, committed: changed || next.message != city.message, undo: if changed do 1 else 0 end }
+      else if staffing != 0 do
+        match Ur.Session.apply(city, Ur.Command.AdjustStaffing(lot, staffing)) do
+          Some(edit) -> { result with city: edit.city, committed: true, undo: 1 }
+          None -> result
+        end
+      else result end end end
+    end
+  end
+
+  pfn adjust_policy(result : ClickResult, mx : Float, my : Float, w : Float, h : Float) : ClickResult do
+    let city = result.city
+    let (row, delta) = Hud.policy_at(mx, my, w, h, S.valid(city.harbour), result.details.tab)
+    if delta == 0 do result else
+      let next = S.adjust_policy(city, row, delta)
+      let next = if Council.policy_block(next, city) do
+        { next with tax: city.tax, message: Council.member(next, Council.sponsor(next)) ++ " blocked the tax increase. See Details / Council." }
+      else next end
+      { result with city: next, committed: true }
+    end
+  end
+
+  pfn adjust_economy(result : ClickResult, mx : Float, my : Float, w : Float, h : Float) : ClickResult do
+    let (row, delta) = Hud.economy_at(mx, my, w, h, result.details.tab)
+    if delta == 0 do result else
+      { result with city: Ur.Treasury.adjust(result.city, row, delta), committed: true }
+    end
+  end
+
+  pfn select_finance(result : ClickResult, mx : Float, my : Float, w : Float, h : Float) : ClickResult do
+    let state = result.details
+    let view = finance_view(state)
+    let next = if state.tab == 19 do Hud.stock_click(result.city, mx, my, w, h, view)
+      else Hud.finance_click(result.city, mx, my, w, h, view) end
+    { result with details: { state with finance_month: next.month, finance_lines: next.lines, finance_stock: next.stock } }
+  end
+
+  pfn council(result : ClickResult, mx : Float, my : Float, w : Float, h : Float) : ClickResult do
+    let city = result.city
+    let state = result.details
+    let response = Hud.council_at(city, mx, my, w, h, state.tab, true)
+    let ward = Council.focus(city, state.council_focus)
+    let next = { result with details: { state with council_focus: ward } }
+    if response == 1 || response == 2 do
+      { next with city: Council.respond(city, response == 1), committed: true }
+    else if response == 3 do focus_map(next, Council.target(city), 28)
+    else if response == 4 || response == 5 do
+      let step = if response == 4 do -1 else 1 end
+      { next with details: { state with council_focus: Council.turn_seat(city, ward, step, 0) } }
+    else if response >= 6 do
+      { next with city: Council.endorse(city, ward, if response == 8 do 0 else response - 5 end), committed: true }
+    else next end end end end
+  end
+
+  pfn religion(result : ClickResult, stats : Ur.Sim.Stats, mx : Float, my : Float, w : Float, h : Float, clock : Float) : ClickResult do
+    let city = result.city
+    let state = result.details
+    -- The browser HUD emits small integer action codes for the native
+    -- religion hit test so the result fits in a wasm32 tuple.
+    let (action, value) = Hud.religion_at(city, stats, mx, my, w, h, state.tab, state.religion_site, state.religion_choice)
+    let next = match action do
+      1 -> S.dedicate(city, value)
+      2 -> S.set_festival_policy(city, value)
+      3 -> S.set_offering_policy(city, value)
+      4 | 5 ->
+        let stamped = { city with clock_ms: float_to_int(clock *. 1000.0) }
+        if action == 4 do S.make_offering(stamped, stats, state.religion_site, value)
+        else Council.respond_rededication(stamped, value == 1) end
+      _ -> city
+    end
+    let rededication = action == 5 && Council.rededication_target(city) > Council.rededication_target(next)
+    let ritual = (action == 4 && next.cash < city.cash) || rededication
+    let changed = ritual || S.chosen_patron(city) != S.chosen_patron(next) || S.festival_policy(city) != S.festival_policy(next) ||
+      S.offering_policy(city) != S.offering_policy(next) || city.message != next.message
+    let next_state = if rededication do select_tab(state, 8)
+      else if ritual do { state with religion_choice: 0 }
+      else if action == 6 || action == 7 do { state with religion_choice: value }
+      else state end end end
+    { result with details: next_state, city: if ritual do Council.observe_religion(next) else next end, committed: changed,
+      undo: if ritual do -1 else 0 end, select_tool: if action == 8 do 103 else -1 end, close: action == 8 }
+  end
+
+  fn click(city : Ur.Sim.City, stats : Ur.Sim.Stats, activity : List(Ur.Activity.NeighborhoodEvent), state : DetailsView,
+    mx : Float, my : Float, w : Float, h : Float, clock : Float) : ClickResult do
+    let result = { details: state, city: city, committed: false, undo: 0, target_lot: -1, target_layer: -1, select_tool: -1, close: false }
+    let tab = navigation(city, state, mx, my, w, h)
+    if tab != state.tab do
+      let next = select_tab(state, tab)
+      let next = if tab == 15 do { next with religion_site: state.parcel_focus }
+        else if tab == 12 && !S.valid(state.parcel_focus) do { next with parcel_focus: city.harbour } else next end end
+      { result with details: next, select_tool: if (tab >= 14 && tab <= 16) || tab == 12 do 0 else -1 end }
+    else
+      match tab do
+        1 -> parcel(result, mx, my, w, h)
+        3 | 11 -> adjust_policy(result, mx, my, w, h)
+        4 -> select_finance(result, mx, my, w, h)
+        6 -> if Hud.safety_reset(mx, my, w, h) do { result with details: { state with crime_focus: -1 } } else result end
+        7 ->
+          let lot = Hud.activity_at(mx, my, w, h, activity)
+          if S.valid(lot) do
+            focus_map({ result with details: { state with parcel_focus: lot } }, lot, -1)
+          else result end
+        8 -> council(result, mx, my, w, h)
+        10 ->
+          let (study, delta) = Hud.tuition_at(mx, my, w, h)
+          if delta == 0 do result else { result with city: S.change_tuition(city, study, delta), committed: true } end
+        12 ->
+          let row = Hud.diagnosis_row_at(mx, my, w, h)
+          if row < 0 || !S.valid(state.parcel_focus) do result else
+            let lot = Ur.Diagnosis.target(Ur.Diagnosis.report(city, stats, state.parcel_focus), row)
+            let layer = if row == 0 do 9 else if row == 1 do 26 else 30 end end
+            focus_map(result, lot, layer)
+          end
+        14 | 15 | 16 -> religion(result, stats, mx, my, w, h, clock)
+        17 | 18 -> adjust_economy(result, mx, my, w, h)
+        19 -> adjust_economy(select_finance(result, mx, my, w, h), mx, my, w, h)
+        _ -> result
+      end
+    end
+  end
+end

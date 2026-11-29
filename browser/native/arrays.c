@@ -66,6 +66,13 @@ ARRAY_OPS(i32, int32_t, int64_t, 3)
 ARRAY_OPS(u8, uint8_t, int64_t, 4)
 ARRAY_OPS(f32, float, double, 2)
 
+int64_t native_int_arr_sum(const Array *a) {
+    const int64_t *data = (const int64_t *)(a + 1);
+    int64_t total = 0;
+    for (int64_t i = 0; i < a->length; i++) total += data[i];
+    return total;
+}
+
 _Noreturn void march_panic_user(void *message) {
     (void)message;
     __builtin_trap();

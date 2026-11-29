@@ -32,11 +32,12 @@ struct Lighting {
 @group(0) @binding(17) var<uniform> lighting: Lighting;
 @group(0) @binding(18) var<storage, read> hitMaterials: array<u32>;
 @group(0) @binding(19) var priorSky: texture_2d<f32>;
+@group(0) @binding(20) var selectedLayer: texture_2d<f32>;
 
 const normals = array(vec3f(0, 1, 0), vec3f(0, -1, 0), vec3f(1, 0, 0),
   vec3f(-1, 0, 0), vec3f(0, 0, 1), vec3f(0, 0, -1));
 
-struct Surface { world: vec3f, normal: vec3f, uv: vec2f, material: u32, landing: u32 }
+struct Surface { world: vec3f, normal: vec3f, uv: vec2f, material: u32 }
 fn rotate(q: vec4f, p: vec3f) -> vec3f {
   let t = 2 * cross(q.xyz, p);
   return p + q.w * t + cross(q.xyz, t);
@@ -74,7 +75,7 @@ fn surface(v: u32, quad: Quad) -> Surface {
     normal = rotate(body.rotation, normal);
   }
   return Surface(world, normal, vec2f(u, select(h - up, t, face < 2u)),
-    quad.words.y & 65535u, select(0u, quad.words.z, face == 0u));
+    quad.words.y & 65535u);
 }
 
 fn sunClip(world: vec3f) -> vec3f {
@@ -94,7 +95,6 @@ struct Vertex {
   @location(0) uv: vec2f,
   @location(1) @interpolate(flat) material: u32,
   @location(2) normal: vec3f,
-  @location(3) @interpolate(flat) landing: u32,
   @location(4) world: vec3f,
   @location(5) @interpolate(flat) surfaceId: u32,
 }
@@ -107,7 +107,7 @@ fn project(position: vec3f) -> vec4f {
   let quad = quads[i];
   let s = surface(v, quad);
   let face = ((quad.words.x >> 25) & 7u) + 1;
-  return Vertex(project(s.world), s.uv, s.material, s.normal, s.landing, s.world,
+  return Vertex(project(s.world), s.uv, s.material, s.normal, s.world,
     select(face, 0u, quad.origin.w >= 10601));
 }
 
@@ -542,8 +542,16 @@ fn parcelMarks(world: vec3f) -> u32 {
   return textureLoad(planning, parcel, 0).x;
 }
 
-fn tintPlan(base: vec3f, marks: u32) -> vec3f {
-  let color = select(base, mix(base, vec3f(0.96, 0.33, 0.12), 0.68), (marks & 16u) != 0u);
+fn tintPlan(base: vec3f, world: vec3f, marks: u32) -> vec3f {
+  let lot = vec2i(floor(world.xz / 8));
+  var color = base;
+  if all(lot >= vec2i(0)) && all(lot < vec2i(view.map.xy)) {
+    let layer = textureLoad(selectedLayer, lot, 0);
+    color = mix(color, layer.rgb, layer.a);
+  }
+  if (marks & 64u) != 0u { color = mix(color, vec3f(0.35, 0.75, 0.71), 0.62); }
+  if (marks & 32u) != 0u { color = mix(color, vec3f(0.83, 0.95, 0.88), 0.26); }
+  if (marks & 16u) != 0u { color = mix(color, vec3f(0.96, 0.33, 0.12), 0.68); }
   let mark = marks & 7u;
   if mark == 1u { return mix(color, vec3f(0.27, 0.77, 0.66), 0.50); }
   if mark == 2u { return mix(color, vec3f(0.85, 0.44, 0.18), 0.48); }
@@ -561,7 +569,7 @@ fn seaLight(v: SeaVertex) -> vec3f {
 fn seaColor(v: SeaVertex, lit: vec3f) -> vec4f {
   let marks = parcelMarks(v.world);
   if (marks & 8u) != 0u { discard; }
-  return vec4f(tintPlan(displayColor(fogged(lit, v.world - view.eye.xyz)), marks), 1);
+  return vec4f(tintPlan(displayColor(fogged(lit, v.world - view.eye.xyz)), v.world, marks), 1);
 }
 
 @fragment fn rasterSeaFragment(v: SeaVertex) -> @location(0) vec4f {
@@ -593,8 +601,8 @@ fn surfaceLight(v: Vertex, n: vec3f, visibility: f32, ambient: vec3f) -> vec3f {
 fn surfaceColor(v: Vertex, n: vec3f, visibility: f32, lit: vec3f) -> vec4f {
   let delta = v.world - view.eye.xyz;
   let highlight = sunHighlight(n, normalize(-delta), surfaceRoughness(v.material), visibility);
-  let color = mix(displayColor(fogged(lit + highlight, delta)), vec3f(0.35, 0.75, 0.71), f32(v.landing) * 0.62);
-  return vec4f(select(color, tintPlan(color, parcelMarks(v.world)), v.surfaceId == 1u), 1);
+  let color = displayColor(fogged(lit + highlight, delta));
+  return vec4f(select(color, tintPlan(color, v.world, parcelMarks(v.world)), v.surfaceId == 1u), 1);
 }
 
 @fragment fn rasterFragment(v: Vertex) -> @location(0) vec4f {

@@ -1,9 +1,10 @@
-import { makeRenderer } from './render.mjs?v=13';
-import { fullMap, parcelRay, planningViewport, regionCamera, trafficCamera } from './camera.mjs?v=2';
-import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=4';
+import { makeRenderer } from './render.mjs?v=14';
+import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
+import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
+import { makeDetails } from './details.mjs?v=1';
 import { makeGameMenu } from './game-menu.mjs?v=2';
 import { readSavedCity, writeSavedCity } from './city-save.mjs';
-import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=8';
+import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
 
 const canvas = document.querySelector('#world');
@@ -35,7 +36,6 @@ const saveButton = document.querySelector('#save-city');
 const loadButton = document.querySelector('#menu-load-file');
 const exportButton = document.querySelector('#export-city');
 const cityFile = document.querySelector('#city-file');
-const viewButton = document.querySelector('#view');
 const inspectButton = document.querySelector('#inspect');
 const inspector = document.querySelector('#inspector');
 const toolbarPanel = document.querySelector('#toolbar');
@@ -47,10 +47,12 @@ const facilityOperation = document.querySelector('#facility-operation');
 const staffingControls = document.querySelector('#staffing-controls');
 const staffingDecrease = document.querySelector('#staffing-decrease');
 const staffingIncrease = document.querySelector('#staffing-increase');
-const cameraControls = document.querySelector('#camera-controls');
 const webMenu = document.querySelector('#menu-web');
 const webActions = document.querySelector('#menu-web-actions');
 const gameMenuButton = document.querySelector('#menu-open');
+const detailsButton = document.querySelector('#details-open');
+const detailsHost = document.querySelector('#details');
+const demand = document.querySelector('#city-demand');
 const layerLegend = document.querySelector('#layer-legend');
 const planControls = document.querySelector('#plan-controls');
 const planTool = document.querySelector('#plan-tool');
@@ -73,8 +75,8 @@ const maxPins = 24;
 const maxCityFileBytes = 8 * 1024 * 1024;
 const tunnelLayer = 35;
 const foundedNotice = 'Harbour founded.';
-let relief = true;
-let initialCamera = regionCamera;
+const defaultCamera = narrow.matches ? { ...regionCamera, zoom: 270 } : regionCamera;
+let initialCamera = defaultCamera;
 const camera = { ...initialCamera };
 
 try {
@@ -92,7 +94,6 @@ try {
   const commands = bindCommands(core);
   const saves = bindSaves(core);
   const { width, depth, read: snapshot, landings: readLandings } = bindSnapshot(core);
-  let mapView = fullMap;
   const rasterSun = params.get('sun') === 'raster';
   const demo = comparison || params.has('traffic') ? 'traffic' :
     params.has('showcase') ? 'starter' : null;
@@ -113,9 +114,10 @@ try {
   const landing = lot => foundingLots[lot] !== 0;
   const materialCount = core.ur_scene_material_count();
   const [render, art] = await Promise.all([
-    makeRenderer(canvas, width, depth, rasterSun, materialCount, params.get('view') === '2d'),
+    makeRenderer(canvas, width, depth, rasterSun, materialCount),
     comparison ? Promise.resolve(() => null) : withDeadline(loadToolArt(), 10000, 'Downloading the toolbar took too long.'),
   ]);
+  document.documentElement.dataset.renderer = render.backend;
   let selected = null;
   let founded = false;
   let starterTipsHidden = false;
@@ -130,8 +132,30 @@ try {
   let eruption, eruptionRevision = -1;
   let inspectedLot = -1, inspectedHour = -1, timedInspection = false;
   let bypassSnap = false, snap = true;
-  const toolbar = makeToolbar(toolbarPanel, art, chooseTool, narrow);
-  render.desktop?.textures(new Uint8Array(core.memory.buffer, core.ur_scene_textures(), materialCount * 1024),
+  let pickingDetails = false;
+  const toolbar = makeToolbar(toolbarPanel, art, chooseTool, narrow, row => {
+    if (row.tool !== 103 || row.lock !== 'Choose a patron in Details / Religion') return false;
+    showDetails(14);
+    return true;
+  });
+  const activeLayer = () => selected?.kind === 6 ? selected.tool : 0;
+  const details = makeDetails(detailsHost, core, {
+    draw: (w, h, mx, my) => core.ur_details_render(w, h, mx, my, activeLayer()),
+    click: clickDetails,
+    selectTab: tab => {
+      if (!core.ur_details_select(tab)) return;
+      if ([1, 6, 7].includes(tab) && buildingTool()) toolbar.clear();
+      draw(hovered);
+    },
+    close: () => {
+      closeDetails();
+      detailsButton.focus({ preventScroll: true });
+      draw(hovered);
+    },
+    pick: beginDetailsPick,
+    canPick: tab => founded && (tab !== 8 || activeLayer() === 28),
+  });
+  render.desktop.textures(new Uint8Array(core.memory.buffer, core.ur_scene_textures(), materialCount * 1024),
     new Float32Array(core.memory.buffer, core.ur_scene_emission_ptr(), materialCount * 4));
   // Desktop advances one street hour per real second at 1× speed.
   const day = calendar.daySeconds;
@@ -142,7 +166,6 @@ try {
   let meshPhase = -1, meshTick = 0, meshCutSide = 0, requestedCutSide = 0;
   let meshBatches, lampBatches;
   let tunnelCutaway = false;
-  let layerHadRelief = false;
   const cutSide = () => tunnelCutaway ? 1 + Number(Math.sin(camera.yaw) >= 0) + 2 * Number(Math.cos(camera.yaw) >= 0) : 0;
   const hour = time => Math.floor((time % day) * 24 / day);
   const signalTick = () => Math.floor(motionTime * 2);
@@ -155,10 +178,9 @@ try {
   }
   const volumeWords = core.ur_scene_volume_words();
   const deckWords = core.ur_scene_deck_words();
-  render.desktop?.configureSun(volumeWords, deckWords);
-  let sceneVersion = 0, sceneUpdating = false, deferredDayScene = false;
+  render.desktop.configureSun(volumeWords, deckWords);
+  let sceneVersion = 0, sceneUpdating = false;
   function rebuildScene(relight = false, windowLamps = false, keepReady = false) {
-    if (!render.desktop) return;
     const version = ++sceneVersion;
     const phase = clock, tick = signalTick();
     const side = requestedCutSide = cutSide();
@@ -199,7 +221,7 @@ try {
           pending[batch] = new Uint32Array(memory, core.ur_scene_ptr(), count * 8).slice();
           if (cutMask) cutMask.set(new Uint8Array(memory, core.ur_scene_cut_mask(), batchSize), first);
           const lamps = core.ur_scene_static_count();
-          if (!rasterSun) {
+          if (render.desktop.usesSunVolumes) {
             volumes.push([first, new Uint32Array(memory, core.ur_scene_volume_ptr(), batchSize * 4 * volumeWords).slice()]);
             if (!relight) {
               const shapes = new Uint32Array(memory, core.ur_scene_decks_ptr(), batchSize * deckWords);
@@ -213,21 +235,18 @@ try {
         if (next < jobs.length) requestAnimationFrame(loadFrame);
         else {
           uploadPoses(0, dynamicFirst);
-          if (!rasterSun) render.desktop.sunVolumes(volumes, relight ? null : decks);
+          if (render.desktop.usesSunVolumes) render.desktop.sunVolumes(volumes, relight ? null : decks);
           render.desktop.staticLights(lights);
           render.desktop.replace(pending, landingLots);
-          if (!relight) {
-            render.desktop.cutaway(cutMask);
-            deferredDayScene = false;
-          }
+          if (!relight) render.desktop.cutaway(cutMask);
           meshBatches = pending;
           lampBatches = lights;
           meshPhase = phase;
           meshTick = tick;
           meshCutSide = side;
           sceneUpdating = false;
-          if (relief) draw(hovered);
-          if (comparison && !rasterSun) {
+          draw(hovered);
+          if (comparison && render.desktop.usesSunVolumes) {
             let remaining = 63;
             function settleSun() {
               draw();
@@ -256,7 +275,10 @@ try {
   function updateCaption(month) {
     const streetHour = String(hour(clock)).padStart(2, '0');
     const caption = `M${month} · Day ${calendar.day + 1} · ${calendar.weekday}  ${streetHour}:00`;
-    if (caption !== lastCaption) city.textContent = lastCaption = caption;
+    if (caption === lastCaption) return;
+    city.textContent = lastCaption = caption;
+    city.setAttribute('aria-description', caption);
+    details.refresh();
   }
 
   const activeSpeed = () => core.ur_game_paused() ? 0 : core.ur_game_speed();
@@ -273,12 +295,12 @@ try {
     if (failed || settling || saving || loading || !core.ur_set_game_speed(value)) return;
     lastFrame = undefined;
     updateSpeedControls();
+    details.refresh();
   }
 
   function updateActions(harbour) {
     const locked = failed || settling;
     updateSpeedControls();
-    viewButton.disabled = locked || !render.desktop;
     updateEmergencyActions();
     if (!comparison) {
       undoButton.disabled = locked || core.ur_undo_count() === 0;
@@ -287,6 +309,7 @@ try {
       saveButton.disabled = !canSave();
       exportButton.disabled = saveButton.disabled;
       gameMenuButton.disabled = locked || saving || loading;
+      detailsButton.disabled = city.disabled = gameMenuButton.disabled;
       inspectButton.disabled = locked || harbour < 0;
       inspectButton.setAttribute('aria-pressed', String(!inspectButton.disabled && !buildingTool()));
     }
@@ -302,6 +325,8 @@ try {
     emergencyStatus.hidden = comparison || !active;
   }
 
+  const detailsSelection = () => details.isOpen() ? core.ur_details_parcel() : inspectedLot;
+
   function draw(hover = -1) {
     const { stats, parcels } = snapshot();
     const [harbour, month] = stats;
@@ -309,17 +334,16 @@ try {
     updateActions(harbour);
     updateEruptionMap();
     if (inspectedLot >= 0) placeInspection(parcels);
-    render(parcels, harbour, hover, landing, relief, camera, { preview, layerColors, eruption, inspectedLot, mapView });
+    render(parcels, harbour, hover, landing, camera, { preview, layerColors, eruption, inspectedLot: detailsSelection() });
   }
 
   function updateEruptionMap() {
     const revision = core.ur_eruption_revision();
-    if (revision === eruptionRevision) return false;
+    if (revision === eruptionRevision) return;
     eruptionRevision = revision;
     eruption = core.ur_active_emergencies() & 4
       ? new Uint8Array(core.memory.buffer, core.ur_eruption_lots(), width * depth).slice()
       : undefined;
-    return true;
   }
 
   function closeInspection() {
@@ -336,19 +360,13 @@ try {
     const w = document.documentElement.clientWidth, h = document.documentElement.clientHeight;
     const rect = canvas.getBoundingClientRect();
     const col = inspectedLot % width, row = Math.floor(inspectedLot / width);
-    let x, y;
-    if (relief) {
-      const dx = col * 8 + 4 - camera.cx, dz = row * 8 + 4 - camera.cz;
-      const height = parcels[inspectedLot * 3] * 0.25 - 3;
-      const sin = Math.sin(camera.yaw), cos = Math.cos(camera.yaw);
-      const scale = rect.width / (2 * camera.zoom);
-      const halfTile = 4 * (Math.abs(cos) + Math.abs(sin));
-      x = rect.left + rect.width / 2 + (dx * cos - dz * sin + halfTile) * scale;
-      y = rect.top + rect.height / 2 - (height * 0.795 - (dx * sin + dz * cos - halfTile) * 0.607) * scale;
-    } else {
-      x = rect.left + ((col + 1) / width - mapView.left) / mapView.width * rect.width;
-      y = rect.top + (row / depth - mapView.top) / mapView.height * rect.height;
-    }
+    const dx = col * 8 + 4 - camera.cx, dz = row * 8 + 4 - camera.cz;
+    const height = parcels[inspectedLot * 3] * 0.25 - 3;
+    const sin = Math.sin(camera.yaw), cos = Math.cos(camera.yaw);
+    const scale = rect.width / (2 * camera.zoom);
+    const halfTile = 4 * (Math.abs(cos) + Math.abs(sin));
+    const x = rect.left + rect.width / 2 + (dx * cos - dz * sin + halfTile) * scale;
+    const y = rect.top + rect.height / 2 - (height * 0.795 - (dx * sin + dz * cos - halfTile) * 0.607) * scale;
     const panelWidth = w < 350 ? w - 16 : 326;
     const extra = staffingControls.hidden ? 0 : 50;
     inspector.style.left = `${Math.max(8, x + panelWidth + 20 <= w ? x + 10 : w - panelWidth - 8)}px`;
@@ -417,7 +435,7 @@ try {
   function animate(now) {
     if (animationFailed || failed) return;
     if (!comparison) requestAnimationFrame(animate);
-    if (settling || document.hidden) { lastFrame = undefined; return; }
+    if (settling || document.hidden || !meshBatches) { lastFrame = undefined; return; }
     if (lastFrame !== undefined && now - lastFrame < 50) return;
     const dt = lastFrame === undefined || gameMenu.isOpen() || pointer || pendingCut || saving || loading
       ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
@@ -432,7 +450,7 @@ try {
       const emergency = core.ur_active_emergencies();
       if (dt > 0 && speed > 0 && emergency) {
         core.ur_set_street_clock(clock);
-        if (core.ur_step_emergencies(Math.round(dt * 1000), Number(!relief))) {
+        if (core.ur_step_emergencies(Math.round(dt * 1000), 0)) {
           refreshToolbar();
           refreshInspection();
           rebuildScene();
@@ -444,28 +462,22 @@ try {
         void settleDay(elapsed - day);
         return;
       }
-      if (relief) {
-        const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
-        const memory = core.memory.buffer;
-        const light = new Float32Array(memory, core.ur_scene_light(), 12);
-        uploadPoses(dynamicFirst, poseCount);
-        render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,
-          new Float32Array(memory, core.ur_scene_lamps(), light[10] * 8));
-      } else {
-        core.ur_set_street_clock(clock);
-      }
+      const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
+      const memory = core.memory.buffer;
+      const light = new Float32Array(memory, core.ur_scene_light(), 12);
+      uploadPoses(dynamicFirst, poseCount);
+      render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,
+        new Float32Array(memory, core.ur_scene_lamps(), light[10] * 8));
       const currentHour = hour(clock), meshHour = hour(meshPhase);
       if (timedInspection && currentHour !== inspectedHour) refreshInspection();
       const lightingChanged = currentHour !== meshHour && (night(currentHour) || night(meshHour));
-      if (relief && (lightingChanged || signalTick() !== meshTick) && !sceneUpdating && document.documentElement.dataset.sceneReady) {
+      if ((lightingChanged || signalTick() !== meshTick) && !sceneUpdating && document.documentElement.dataset.sceneReady) {
         rebuildScene(true);
       }
       const { stats, parcels } = snapshot();
       updateCaption(stats[1]);
-      const eruptionChanged = updateEruptionMap();
-      if (relief || eruptionChanged) {
-        render(parcels, stats[0], hovered, landing, relief, camera, { preview, layerColors, eruption, inspectedLot, mapView });
-      }
+      updateEruptionMap();
+      render(parcels, stats[0], hovered, landing, camera, { preview, layerColors, eruption, inspectedLot: detailsSelection() });
     } catch (error) {
       animationFailed = true;
       status.textContent = error.message;
@@ -481,10 +493,6 @@ try {
     city.title = `${calendar.weather} · ${calendar.temperature} °C · Soil moisture ${calendar.soilMoisture}%`;
     refreshOverview(cash);
     const rows = founded ? readCatalog(core) : [];
-    if (!render.desktop) {
-      const tunnel = rows.find(row => row.group === 7 && row.tool === tunnelLayer);
-      if (tunnel) tunnel.lock = 'Tunnel cutaway requires WebGPU.';
-    }
     const next = toolbar.update(rows, founded, cash);
     if ((selected?.group !== next?.group) || (selected?.page !== next?.page) || (selected?.tool !== next?.tool)) {
       chooseTool(next);
@@ -492,6 +500,7 @@ try {
       selected = next;
       if (selected.kind === 6 && selected.tool !== tunnelLayer) showLayer(selected);
     }
+    details.refresh();
   }
 
   function refreshOverview(cash) {
@@ -558,6 +567,7 @@ try {
     hovered = -1;
     parcel.textContent = '';
     clearDraft();
+    closeDetails();
     closeInspection();
     toolbar.clear();
     restoreCamera(cityCamera, harbour);
@@ -646,9 +656,8 @@ try {
       refreshToolbar();
       refreshInspection();
       if (harbour < 0) {
-        initialCamera = regionCamera;
+        initialCamera = defaultCamera;
         Object.assign(camera, initialCamera);
-        setMapView(0.5, 0.5, 1);
         status.textContent = 'Harbour founding undone.';
       } else {
         status.textContent = month < previousMonth ? `City restored to month ${month}.` : 'Last city edit undone.';
@@ -668,7 +677,7 @@ try {
       const wasInsolvent = Boolean(core.ur_insolvency_notice());
       if (!commands.beginDay()) throw new Error('The game could not start calendar settlement.');
       settling = true;
-      canvas.inert = inspector.inert = toolbarPanel.inert = planControls.inert = true;
+      canvas.inert = detailsHost.inert = inspector.inert = toolbarPanel.inert = planControls.inert = true;
       if (monthly) status.textContent = 'Settling the month…';
       clearTimeout(previewTimer);
       previewTimer = 0;
@@ -692,14 +701,7 @@ try {
       refreshInspection();
       const settled = monthly ? `Month ${snapshot().stats[1]} settled.` : previousStatus;
       status.textContent = core.ur_sand_day() > sandDay ? 'A coastal storm passed.' : settled;
-      if (core.ur_day_scene_changed() && render.desktop) {
-        if (relief) rebuildScene(false, false, true);
-        else {
-          deferredDayScene = true;
-          sceneVersion++;
-          sceneUpdating = false;
-        }
-      }
+      if (core.ur_day_scene_changed()) rebuildScene(false, false, true);
       draw(hovered);
       if (!wasInsolvent) {
         const notice = readString(core, core.ur_insolvency_notice());
@@ -709,7 +711,7 @@ try {
       stopSimulation(error);
     } finally {
       settling = false;
-      canvas.inert = inspector.inert = toolbarPanel.inert = planControls.inert = false;
+      canvas.inert = detailsHost.inert = inspector.inert = toolbarPanel.inert = planControls.inert = false;
       updateActions(snapshot().stats[0]);
       if (!failed) queuePreview(hovered);
     }
@@ -722,10 +724,9 @@ try {
   }
 
   function restoreCamera(savedCamera, harbour) {
-    focusPlanningMap(harbour);
     if (!savedCamera && harbour >= 0) focusOnHarbour(harbour);
     else {
-      initialCamera = savedCamera ?? regionCamera;
+      initialCamera = savedCamera ?? defaultCamera;
       Object.assign(camera, initialCamera);
     }
   }
@@ -739,7 +740,6 @@ try {
       const { stats } = snapshot();
       clock = core.ur_initial_clock() / 1000;
       focusOnHarbour(stats[0]);
-      focusPlanningMap(stats[0]);
       refreshToolbar();
       status.textContent = starterTipsHidden ? '' : foundedNotice;
       rebuildScene();
@@ -749,22 +749,10 @@ try {
     }
   }
 
-  function setRelief(value) {
-    relief = value;
-    document.body.classList.toggle('planning', !relief);
-    viewButton.setAttribute('aria-pressed', String(value));
-    cameraControls.hidden = !relief;
-    if (!value) resizePlanningMap();
-    else if (deferredDayScene) rebuildScene(false, false, true);
-    hovered = -1;
-    parcel.textContent = '';
-  }
-
   function setCutaway(active) {
     if (active === tunnelCutaway) return;
     tunnelCutaway = active;
     if (active) {
-      setRelief(true);
       layerLegend.textContent = 'Tunnel cutaway. Press T to return to the surface.';
     }
     layerLegend.hidden = !active;
@@ -786,10 +774,6 @@ try {
         38: 'Pale blue: lighter rain · Deeper blue: heavier rain',
       };
       layerLegend.textContent = parcelLegend[card.tool] ?? readString(core, core.ur_layer_legend());
-      if (relief) {
-        layerHadRelief = true;
-        setRelief(false);
-      }
       layerLegend.hidden = !layerLegend.textContent;
     } else {
       layerColors = null;
@@ -1022,15 +1006,12 @@ try {
     pins = previousPins;
     layerColors = null;
     const cutawayCard = card?.group === 7 && card.tool === tunnelLayer;
-    if (layerHadRelief && (card?.kind !== 6 || card.tool === 0 || cutawayCard)) {
-      layerHadRelief = false;
-      if (narrow.matches) setRelief(true);
-    }
     setCutaway(cutawayCard || (tunnelCutaway && (card?.kind === 2 || card?.tool === 54)));
     layerLegend.hidden = !tunnelCutaway;
     if (card?.kind === 6 && !cutawayCard) showLayer(card);
     showPlanOptions();
     updatePlanActions();
+    details.refresh();
     draw(hovered);
     queuePreview(hovered);
   }
@@ -1163,21 +1144,17 @@ try {
     const u = (event.clientX - rect.left) / rect.width;
     const v = (event.clientY - rect.top) / rect.height;
     if (comparison || u < 0 || u >= 1 || v < 0 || v >= 1) return -1;
-    if (!relief) {
-      const x = Math.floor((mapView.left + u * mapView.width) * width);
-      const z = Math.floor((mapView.top + v * mapView.height) * depth);
-      return z * width + x;
-    }
     if (!document.documentElement.dataset.sceneReady) return -1;
     const aspect = rect.width / rect.height;
     const lot = render.desktop.pick(u, v, camera, aspect);
-    if (lot >= 0 || buildingTool() || !founded) return lot;
-    // The sea is rendered separately from the parcel meshes.
+    if (lot >= 0) return lot;
+    // Shallow shoreline and water use the sea surface for picking.
     const [rawX, rawZ] = parcelRay(camera, u, v, aspect);
     const x = Math.floor(rawX), z = Math.floor(rawZ);
     if (x < 0 || x >= width || z < 0 || z >= depth) return -1;
     const water = z * width + x;
-    return snapshot().parcels[water * 3] === 0 ? water : -1;
+    const pickable = founded ? snapshot().parcels[water * 3] <= 12 : landing(water);
+    return pickable ? water : -1;
   }
 
   function addPin(lot) {
@@ -1201,9 +1178,8 @@ try {
     if (!snap || bypassSnap) return aligned;
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left, y = event.clientY - rect.top;
-    const match = relief ? core.ur_scene_road_snap(aligned, from, rect.width, rect.height,
-      camera.cx, camera.cz, camera.zoom, camera.yaw, x, y, Number(straight)) :
-      planningSnap(rect, aligned, from, x, y, straight);
+    const match = core.ur_scene_road_snap(aligned, from, rect.width, rect.height,
+      camera.cx, camera.cz, camera.zoom, camera.yaw, x, y, Number(straight));
     return match < 0 ? aligned : match;
   }
 
@@ -1212,35 +1188,6 @@ try {
     const fx = from % width, fz = Math.floor(from / width);
     const tx = to % width, tz = Math.floor(to / width);
     return Math.abs(tx - fx) >= Math.abs(tz - fz) ? fz * width + tx : tz * width + fx;
-  }
-
-  function planningSnap(rect, base, from, x, y, straight) {
-    const { parcels } = snapshot();
-    const bx = base % width, bz = Math.floor(base / width);
-    const limit = Math.max(5, Math.min(18, rect.width / (width * mapView.width) * 0.36));
-    let best = -1, distance = limit * limit;
-    function consider(col, row) {
-      const lot = row * width + col;
-      if (!parcels[lot * 3] || (straight && straightParcel(from, lot) !== lot)) return;
-      const sx = ((col + 0.5) / width - mapView.left) / mapView.width * rect.width;
-      const sy = ((row + 0.5) / depth - mapView.top) / mapView.height * rect.height;
-      const square = (x - sx) ** 2 + (y - sy) ** 2;
-      if (square < distance || (square === distance && (best < 0 || lot < best))) {
-        best = lot;
-        distance = square;
-      }
-    }
-    for (let row = Math.max(0, bz - 1); row <= Math.min(depth - 1, bz + 1); row++) {
-      for (let col = Math.max(0, bx - 1); col <= Math.min(width - 1, bx + 1); col++) {
-        if (parcels[(row * width + col) * 3 + 1]) consider(col, row);
-      }
-    }
-    if (best < 0 && !straight && from >= 0) {
-      const fx = from % width, fz = Math.floor(from / width);
-      if (Math.abs(fz - bz) <= 1) consider(bx, fz);
-      if (Math.abs(fx - bx) <= 1) consider(fx, bz);
-    }
-    return best;
   }
 
   canvas.addEventListener('contextmenu', event => {
@@ -1359,7 +1306,12 @@ try {
     if (!buildingTool()) {
       if (lot === active.start) {
         try {
-          refreshInspection(lot);
+          if (details.isOpen() || pickingDetails) {
+            if (core.ur_details_pick(lot, activeLayer()) && pickingDetails) showDetails();
+            details.refresh();
+          } else {
+            refreshInspection(lot);
+          }
           draw(lot);
         } catch (error) {
           stopSimulation(error);
@@ -1392,30 +1344,90 @@ try {
   canvas.addEventListener('pointercancel', cancelContact);
   canvas.addEventListener('lostpointercapture', cancelContact);
 
+  const pickPrompt = 'Tap a parcel on the map.';
+  function updateDetailsButton() {
+    const visible = details.isOpen();
+    detailsButton.setAttribute('aria-expanded', String(visible));
+    detailsButton.setAttribute('aria-label', visible ? 'Hide details' : 'Show details');
+    detailsButton.textContent = visible ? 'Hide details −' : 'Show details +';
+  }
+
+  function closeDetails() {
+    pickingDetails = false;
+    if (status.textContent === pickPrompt) status.textContent = '';
+    details.hide();
+    updateDetailsButton();
+  }
+
+  function showDetails(tab) {
+    if (detailsButton.disabled) return;
+    if (tab !== undefined && !core.ur_details_select(tab)) return;
+    if (pickingDetails) {
+      pickingDetails = false;
+      if (status.textContent === pickPrompt) status.textContent = '';
+    }
+    closeInspection();
+    if (buildingTool()) toolbar.clear();
+    details.show();
+    details.refresh();
+    updateDetailsButton();
+    draw(hovered);
+  }
+
+  function beginDetailsPick() {
+    if (!founded || detailsButton.disabled) return;
+    if (buildingTool()) toolbar.clear();
+    details.hide();
+    pickingDetails = true;
+    updateDetailsButton();
+    status.textContent = pickPrompt;
+    draw();
+  }
+
+  function focusDetailsLot(lot) {
+    const col = lot % width + 0.5;
+    const row = Math.floor(lot / width) + 0.5;
+    camera.cx = col * 8;
+    camera.cz = row * 8;
+    redrawCamera();
+  }
+
+  function clickDetails(w, h, mx, my) {
+    if (detailsButton.disabled) return;
+    try {
+      if (!core.ur_details_click(w, h, mx, my)) return;
+      const [committed, lot, layer, tool, close] =
+        new Int32Array(core.memory.buffer, core.ur_details_result(), 5);
+      const notice = readString(core, core.ur_details_message());
+      if (committed) {
+        refreshToolbar();
+        rebuildScene(false, false, true);
+      }
+      if (tool === 0) toolbar.clear();
+      if (layer >= 0) toolbar.activate(layer, 7);
+      if (tool > 0) toolbar.activate(tool);
+      if (close) closeDetails();
+      if (lot >= 0) focusDetailsLot(lot);
+      if (notice) status.textContent = notice;
+      draw(hovered);
+    } catch (error) {
+      stopSimulation(error);
+    }
+  }
+
   const gameMenu = makeGameMenu(document.querySelector('#game-menu'), {
     saved: savedCity, canSave, create: newRegion, save: saveCity, load: loadBrowserCity,
     seaLevel: () => core.ur_sea_storms(),
     setSea: level => core.ur_set_sea_storms(level),
     regionSeed: () => core.ur_region_seed(),
-    lightingAvailable: render.desktop?.lightingAvailable,
-    setLighting: values => render.desktop?.setLighting?.(values),
+    lightingAvailable: render.desktop.lightingAvailable,
+    setLighting: values => render.desktop.setLighting?.(values),
     commitLighting: values => {
-      if (!render.desktop?.lightingAvailable?.[6] || !core.ur_set_window_lamps?.(values[6]) || !meshBatches) return;
+      if (!render.desktop.lightingAvailable?.[6] || !core.ur_set_window_lamps?.(values[6]) || !meshBatches) return;
       if (sceneUpdating) rebuildScene();
       else rebuildScene(true, true);
     },
     changed: () => { lastFrame = undefined; },
-  });
-  if (!render.desktop) {
-    setRelief(false);
-    viewButton.title = '3D terrain requires WebGPU';
-  }
-  viewButton.addEventListener('click', () => {
-    const nextRelief = !relief;
-    if (selected?.kind === 6) toolbar.clear();
-    setCutaway(false);
-    setRelief(nextRelief);
-    draw();
   });
   for (const button of speedButtons) {
     button.addEventListener('click', event => {
@@ -1431,6 +1443,22 @@ try {
   document.addEventListener('visibilitychange', () => { lastFrame = undefined; });
   undoButton.addEventListener('click', undoCity);
   gameMenuButton.addEventListener('click', () => gameMenu.open());
+  detailsButton.addEventListener('click', () => {
+    if (details.isOpen()) {
+      closeDetails();
+      draw(hovered);
+    } else {
+      showDetails();
+    }
+  });
+  city.addEventListener('click', () => showDetails(13));
+  demand.addEventListener('click', () => showDetails(9));
+  demand.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    event.stopPropagation();
+    showDetails(9);
+  });
   webMenu.addEventListener('click', () => {
     webActions.hidden = !webActions.hidden;
     webMenu.setAttribute('aria-expanded', String(!webActions.hidden));
@@ -1479,70 +1507,38 @@ try {
     if (cutSide() !== requestedCutSide) rebuildScene();
     draw();
   }
-  function mapAspect() {
-    return narrow.matches && canvas.clientHeight ? canvas.clientWidth * depth / (canvas.clientHeight * width) : 1;
-  }
-  function setMapView(cx, cz, span) {
-    mapView = planningViewport(cx, cz, span, mapAspect());
-  }
-  function resizePlanningMap() {
-    setMapView(mapView.left + mapView.width / 2, mapView.top + mapView.height / 2, mapView.span);
-  }
-  function focusPlanningMap(harbour) {
-    setMapView(harbour < 0 ? 0.5 : (harbour % width + 0.5) / width,
-      harbour < 0 ? 0.5 : (Math.floor(harbour / width) + 0.5) / depth,
-      narrow.matches && harbour >= 0 ? 0.5 : 1);
-  }
   function moveMap(previous, current) {
     if (failed || settling || loading || saving || gameMenu.isOpen()) return;
     const rect = canvas.getBoundingClientRect();
     const u0 = (previous.x - rect.left) / rect.width, v0 = (previous.y - rect.top) / rect.height;
     const u1 = (current.x - rect.left) / rect.width, v1 = (current.y - rect.top) / rect.height;
     const factor = previous.spread >= 8 && current.spread >= 8 ? current.spread / previous.spread : 1;
-    if (relief) {
-      const aspect = rect.width / rect.height;
-      const [x0, z0] = parcelRay(camera, u0, v0, aspect);
-      camera.zoom = Math.max(18, Math.min(380, camera.zoom / factor));
-      const [x1, z1] = parcelRay(camera, u1, v1, aspect);
-      camera.cx = Math.max(0, Math.min(width * 8, camera.cx + (x0 - x1) * 8));
-      camera.cz = Math.max(0, Math.min(depth * 8, camera.cz + (z0 - z1) * 8));
-    } else {
-      const span = Math.max(1 / 6, Math.min(1, mapView.span / factor));
-      const { width: visibleX, height: visibleZ } = planningViewport(0.5, 0.5, span, mapAspect());
-      setMapView(mapView.left + u0 * mapView.width + (0.5 - u1) * visibleX,
-        mapView.top + v0 * mapView.height + (0.5 - v1) * visibleZ, span);
-    }
+    const aspect = rect.width / rect.height;
+    const [x0, z0] = parcelRay(camera, u0, v0, aspect);
+    camera.zoom = Math.max(18, Math.min(380, camera.zoom / factor));
+    const [x1, z1] = parcelRay(camera, u1, v1, aspect);
+    camera.cx = Math.max(0, Math.min(width * 8, camera.cx + (x0 - x1) * 8));
+    camera.cz = Math.max(0, Math.min(depth * 8, camera.cz + (z0 - z1) * 8));
     redrawCamera();
   }
   function zoomBy(factor) {
-    if (relief) camera.zoom = Math.max(18, Math.min(380, camera.zoom / factor));
-    else {
-      const span = Math.max(1 / 6, Math.min(1, mapView.span / factor));
-      setMapView(mapView.left + mapView.width / 2, mapView.top + mapView.height / 2, span);
-    }
+    camera.zoom = Math.max(18, Math.min(380, camera.zoom / factor));
     redrawCamera();
   }
   function moveCamera(action) {
     const move = panDirections[action];
     if (move) {
       const [right, forward] = move;
-      if (relief) {
-        const c = Math.cos(camera.yaw), s = Math.sin(camera.yaw);
-        const distance = camera.zoom * 0.07;
-        camera.cx = Math.max(0, Math.min(width * 8, camera.cx + distance * (right * c + forward * s)));
-        camera.cz = Math.max(0, Math.min(depth * 8, camera.cz + distance * (-right * s + forward * c)));
-      } else {
-        setMapView(mapView.left + mapView.width * (0.5 + right * 0.16),
-          mapView.top + mapView.height * (0.5 + forward * 0.16), mapView.span);
-      }
+      const c = Math.cos(camera.yaw), s = Math.sin(camera.yaw);
+      const distance = camera.zoom * 0.07;
+      camera.cx = Math.max(0, Math.min(width * 8, camera.cx + distance * (right * c + forward * s)));
+      camera.cz = Math.max(0, Math.min(depth * 8, camera.cz + distance * (-right * s + forward * c)));
     } else if (action === 'orbit-left' || action === 'orbit-right') {
-      if (!relief) return;
       camera.yaw += (action === 'orbit-left' ? -1 : 1) * Math.PI / 12;
     } else if (action === 'reset') {
-      if (relief) Object.assign(camera, initialCamera);
-      else focusPlanningMap(snapshot().stats[0]);
+      Object.assign(camera, initialCamera);
     } else {
-      const factor = relief ? 1.14 : 1.4;
+      const factor = 1.14;
       zoomBy(action === 'zoom-in' ? factor : 1 / factor);
       return;
     }
@@ -1557,7 +1553,6 @@ try {
   narrow.addEventListener('change', placeUndo);
   placeUndo();
   window.addEventListener('resize', () => {
-    resizePlanningMap();
     if (!settling) draw(hovered);
   });
   canvas.addEventListener('wheel', event => {
@@ -1568,6 +1563,7 @@ try {
   document.addEventListener('keydown', event => {
     if (failed || settling || comparison || gameMenu.isOpen() || event.altKey || event.defaultPrevented) return;
     if (event.target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)) return;
+    if (detailsHost.contains(event.target) && event.key !== 'Escape') return;
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !undoButton.disabled) {
       event.preventDefault();
       undoCity();
@@ -1593,7 +1589,7 @@ try {
         return;
       }
     }
-    if (event.key.toLowerCase() === 't' && founded && render.desktop) {
+    if (event.key.toLowerCase() === 't' && founded) {
       event.preventDefault();
       const active = !tunnelCutaway;
       if (selected?.kind === 6) toolbar.clear();
@@ -1608,6 +1604,13 @@ try {
     if (event.key === 'Escape' && (pins.length || pointer || pendingCut)) {
       event.preventDefault();
       clearDraft();
+      draw(hovered);
+      return;
+    }
+    if (event.key === 'Escape' && (details.isOpen() || pickingDetails)) {
+      event.preventDefault();
+      closeDetails();
+      detailsButton.focus({ preventScroll: true });
       draw(hovered);
       return;
     }
@@ -1651,7 +1654,6 @@ try {
     'Click a highlighted shoreline parcel to found your harbour.';
   status.textContent = '';
   refreshToolbar();
-  focusPlanningMap(snapshot().stats[0]);
   animate(performance.now());
   draw();
   if (!demo && !fresh) gameMenu.open(true, saveNotice || (savedCity ? '' : 'No saved city yet.'));

@@ -27,7 +27,7 @@ int64_t march_poly_compare(void *left, void *right) {
 
 /* Roots retained between commands. */
 static void *city, *motion, *day_work, *prior_day_city, *coast, *coast_work;
-static void *restore_trips, *restore_route, *emergency_coast;
+static void *restore_trips, *restore_route, *emergency_coast, *details_activity;
 static int restoring_save;
 static int emergency_flags, emergency_streets, emergency_ms;
 static uint8_t eruption_lots[2640];
@@ -92,10 +92,12 @@ static int initial_clock;
 static int32_t parcels[2640 * 3], buildings[2640];
 static uint8_t landings[2640];
 static uint32_t snapshot_revision;
+static void reset_details(void);
 static void collect_city(void) {
-    enum { CITY_ROOTS = 9 };
+    enum { CITY_ROOTS = 10 };
     void *roots[CITY_ROOTS + UNDO_LIMIT] = {
-        city, motion, day_work, prior_day_city, coast, coast_work, restore_trips, restore_route, emergency_coast
+        city, motion, day_work, prior_day_city, coast, coast_work, restore_trips, restore_route, emergency_coast,
+        details_activity
     };
     for (unsigned i = 0; i < undo_count; i++) roots[CITY_ROOTS + i] = undo_cities[i];
     march_wasm_heap_collect(roots, CITY_ROOTS + undo_count);
@@ -241,6 +243,7 @@ EXPORT(ur_step) int ur_step(int action, int parcel) {
         return 1;
     }
     int founding = !city || info[0] < 0;
+    if (!city) reset_details();
     selected = parcel;
     run_command(action);
     if (founding) street_clock = initial_clock / 1000.0;
@@ -265,7 +268,7 @@ EXPORT(ur_landings) uintptr_t ur_landings(void) { return (uintptr_t)landings; }
 enum { TOOLBAR_COMMAND = 9, BUILD_COMMAND = 10, LAYER_COMMAND = 11, REFRESH_COMMAND = 12,
        SAVE_COMMAND = 13, LOAD_COMMAND = 14, RESTORE_COMMAND = 15, INSPECT_COMMAND = 16, FACILITY_EDIT_COMMAND = 17,
        EMERGENCY_COMMAND = 18, NEW_REGION_COMMAND = 19, SURVEY_REGION_COMMAND = 20, SET_SEA_STORMS_COMMAND = 21,
-       ROAD_SNAP_COMMAND = 22 };
+       ROAD_SNAP_COMMAND = 22, DETAILS_COMMAND = 23 };
 
 EXPORT(ur_sea_storms) int ur_sea_storms(void) { return sea_storms; }
 EXPORT(ur_region_seed) double ur_region_seed(void) { return (double)region_seed; }
@@ -289,6 +292,96 @@ static unsigned copy_text(char *out, unsigned size, void *text) {
     memcpy(out, march_string_data_ptr(text), (unsigned)length);
     out[length] = '\0';
     return (unsigned)length + 1;
+}
+
+enum { DETAILS_DRAW, DETAILS_CLICK, DETAILS_SELECT, DETAILS_PICK };
+static int32_t details_state[9];
+static int32_t details_result[5];
+static int details_operation, details_argument, details_layer;
+static double details_position[4];
+static char details_message[512];
+
+void ur_details_ui_reset(void);
+int64_t ur_details_operation(void) { return details_operation; }
+int64_t ur_details_argument(void) { return details_argument; }
+int64_t ur_details_layer(void) { return details_layer; }
+int64_t ur_details_field(int64_t i) { return details_state[i]; }
+double ur_details_position(int64_t i) { return details_position[i]; }
+int64_t ur_details_has_activity(void) { return details_activity != NULL; }
+void *ur_details_activity(void) { return details_activity; }
+void ur_details_store_activity(void *events) { details_activity = events; }
+
+void ur_details_write_state(int64_t tab, int64_t month, int64_t lines, int64_t stock, int64_t crime,
+                            int64_t council, int64_t parcel, int64_t site, int64_t choice) {
+    const int32_t values[] = { tab, month, lines, stock, crime, council, parcel, site, choice };
+    memcpy(details_state, values, sizeof values);
+}
+
+void ur_details_report(int64_t committed, int64_t lot, int64_t map_layer, int64_t select_tool, int64_t close) {
+    const int32_t values[] = { committed, lot, map_layer, select_tool, close };
+    memcpy(details_result, values, sizeof values);
+}
+
+void ur_details_commit(void *next, int64_t undo, void *message) {
+    if (undo < 0) undo_count = 0;
+    else if (undo > 0) remember_city();
+    city = next;
+    copy_text(details_message, sizeof details_message, message);
+}
+
+static void reset_details(void) {
+    ur_details_write_state(0, 0, 0, -1, -1, -1, -1, -1, 0);
+    ur_details_report(0, -1, -1, -1, 0);
+    details_layer = 0;
+    details_activity = NULL;
+    details_message[0] = '\0';
+}
+
+static int details_coordinates(double w, double h, double mx, double my) {
+    if (!has_idle_city() || !__builtin_isfinite(mx) || !__builtin_isfinite(my) ||
+        !(w >= 400 && w <= 4096 && h >= 392 && h <= 4096)) return 0;
+    const double values[] = { w, h, mx, my };
+    memcpy(details_position, values, sizeof values);
+    return 1;
+}
+
+EXPORT(ur_details_tab) int ur_details_tab(void) { return details_state[0]; }
+EXPORT(ur_details_parcel) int ur_details_parcel(void) { return details_state[6]; }
+EXPORT(ur_details_result) uintptr_t ur_details_result(void) { return (uintptr_t)details_result; }
+EXPORT(ur_details_message) uintptr_t ur_details_message(void) { return (uintptr_t)details_message; }
+
+EXPORT(ur_details_render) int ur_details_render(double w, double h, double mx, double my, int map_layer) {
+    if (!details_coordinates(w, h, mx, my) || map_layer < 0 || map_layer > 41) return 0;
+    details_layer = map_layer;
+    details_operation = DETAILS_DRAW;
+    ur_details_ui_reset();
+    run_command(DETAILS_COMMAND);
+    return 1;
+}
+
+EXPORT(ur_details_click) int ur_details_click(double w, double h, double mx, double my) {
+    if (!details_coordinates(w, h, mx, my) || mx < 0 || mx > w || my < 0 || my > h) return 0;
+    details_operation = DETAILS_CLICK;
+    details_message[0] = '\0';
+    run_command(DETAILS_COMMAND);
+    return 1;
+}
+
+EXPORT(ur_details_select) int ur_details_select(int tab) {
+    if (!has_idle_city() || tab < 0 || tab > 19) return 0;
+    details_operation = DETAILS_SELECT;
+    details_argument = tab;
+    run_command(DETAILS_COMMAND);
+    return 1;
+}
+
+EXPORT(ur_details_pick) int ur_details_pick(int lot, int map_layer) {
+    if (!has_idle_city() || lot < 0 || lot >= 2640 || map_layer < 0 || map_layer > 41) return 0;
+    details_operation = DETAILS_PICK;
+    details_argument = lot;
+    details_layer = map_layer;
+    run_command(DETAILS_COMMAND);
+    return 1;
 }
 
 static char insolvency_notice[256];
@@ -539,6 +632,7 @@ EXPORT(ur_undo) int ur_undo(void) {
     if (!has_idle_city() || !undo_count) return 0;
     city = undo_cities[0];
     street_clock = undo_clocks[0];
+    details_activity = NULL;
     undo_count--;
     for (unsigned i = 0; i < undo_count; i++) {
         undo_cities[i] = undo_cities[i + 1];
@@ -626,6 +720,7 @@ double ur_saved_cz(void) { return saved_camera[1]; }
 double ur_saved_zoom(void) { return saved_camera[2]; }
 double ur_saved_yaw(void) { return saved_camera[3]; }
 int64_t ur_saved_paused(void) { return desktop_paused; }
+int64_t ur_details_game_paused(void) { return desktop_paused; }
 int64_t ur_saved_speed(void) { return desktop_speed; }
 void ur_browser_load_time_controls(int64_t paused, int64_t speed) {
     desktop_paused = paused;
@@ -646,6 +741,7 @@ void ur_browser_load_camera(double cx, double cz, double zoom, double yaw) {
     saved_camera[3] = yaw;
 }
 void ur_browser_restore_city(void *next, int64_t clock, void *trips, void *route) {
+    reset_details();
     city = next;
     street_clock = clock / 1000.0;
     restore_trips = trips;
@@ -1075,6 +1171,7 @@ EXPORT(ur_start_region) int ur_start_region(int seed, int size, int islands, int
     new_region_seed = seed;
 
     city = motion = day_work = coast = coast_work = emergency_coast = restore_trips = restore_route = NULL;
+    reset_details();
     undo_count = wave_samples = 0;
     restoring_save = load_pending = load_ok = 0;
     emergency_ms = emergency_streets = 0;
