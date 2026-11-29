@@ -1,7 +1,9 @@
-import { desktopRenderer } from './desktop-render.mjs?v=7';
+import { desktopRenderer } from './desktop-render.mjs?v=8';
 import { cameraProjection } from './camera.mjs';
 
-function paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, inspectedLot = -1 }) {
+const fullMap = { left: 0, top: 0, span: 1 };
+
+function paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, eruption, inspectedLot = -1 }) {
   for (let i = 0; i < colors.length / 4; i++) {
     const height = parcels[i * 3], road = parcels[i * 3 + 1], zone = parcels[i * 3 + 2];
     const shade = Math.min(height / 70, 0.32);
@@ -19,6 +21,7 @@ function paintParcels(colors, parcels, harbour, hover, landing, { preview, layer
       green = green * (1 - alpha) + layerColors[offset + 1] / 255 * alpha;
       blue = blue * (1 - alpha) + layerColors[offset + 2] / 255 * alpha;
     }
+    if (eruption?.[i]) { red = 0.88; green = 0.34; blue = 0.12; }
     if (preview?.blocked === i) { red = 0.91; green = 0.31; blue = 0.19; }
     else if (preview?.tiles[i]) {
       red = red * 0.4 + (preview.valid ? 0.18 : 0.53);
@@ -52,7 +55,8 @@ function canvasMap(canvas, width, depth) {
     paintParcels(colors, parcels, harbour, hover, landing, options);
     for (let i = 0; i < colors.length; i++) pixels.data[i] = colors[i] * 255;
     gridContext.putImageData(pixels, 0, 0);
-    context.drawImage(grid, 0, 0, canvas.width, canvas.height);
+    const { left, top, span } = options.mapView ?? fullMap;
+    context.drawImage(grid, left * width, top * depth, span * width, span * depth, 0, 0, canvas.width, canvas.height);
   }
   return Object.assign(render, { desktop: null });
 }
@@ -78,6 +82,7 @@ export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers)
   const parcelCount = width * depth;
   const shader = device.createShaderModule({ code: `
     @group(0) @binding(0) var<storage, read> colors: array<vec4f>;
+    @group(0) @binding(1) var<uniform> mapWindow: vec4f;
     struct Vertex {
       @builtin(position) position: vec4f,
       @location(0) color: vec4f,
@@ -86,7 +91,8 @@ export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers)
       let cell = vec2f(f32(i % ${width}u), f32(i / ${width}u));
       let corner = array(0u, 1u, 2u, 2u, 1u, 3u)[v];
       let c = vec2f(f32(corner & 1u), f32(corner >> 1u));
-      let uv = (cell + c * 0.98) / vec2f(${width}.0, ${depth}.0);
+      let mapUV = (cell + c * 0.98) / vec2f(${width}.0, ${depth}.0);
+      let uv = (mapUV - mapWindow.xy) / mapWindow.z;
       return Vertex(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), colors[i]);
     }
     @fragment fn fragment(v: Vertex) -> @location(0) vec4f { return v.color; }
@@ -104,22 +110,30 @@ export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers)
   });
   const view = new Float32Array(36);
   const viewBuffer = device.createBuffer({ size: view.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const mapWindow = new Float32Array(4);
+  const mapBuffer = device.createBuffer({ size: mapWindow.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const depthTexture = device.createTexture({
     size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
   const bind = device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer } }],
+    layout: pipeline.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer } }, { binding: 1, resource: { buffer: mapBuffer } },
+    ],
   });
   const desktop = await desktopRenderer(device, format, viewBuffer, width, depth, rasterSun, canvas, atlasLayers);
 
   let frame = 0;
   let priorCamera;
 
-  function render(parcels, harbour, hover, landing, isRelief, camera, { preview, layerColors, inspectedLot = -1 } = {}) {
-    if (isRelief) desktop.preview(preview, inspectedLot);
+  function render(parcels, harbour, hover, landing, isRelief, camera, { preview, layerColors, eruption, inspectedLot = -1, mapView = fullMap } = {}) {
+    if (isRelief) desktop.preview(preview, inspectedLot, eruption);
     if (!isRelief) {
-      paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, inspectedLot });
+      paintParcels(colors, parcels, harbour, hover, landing, { preview, layerColors, eruption, inspectedLot });
       device.queue.writeBuffer(buffer, 0, colors);
+      mapWindow[0] = mapView.left;
+      mapWindow[1] = mapView.top;
+      mapWindow[2] = mapView.span;
+      device.queue.writeBuffer(mapBuffer, 0, mapWindow);
     }
     view.set([width, depth, 0, frame++]);
     view.copyWithin(20, 8, 20);

@@ -134,19 +134,21 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   const marks = new Uint8Array(width * depth);
   const cutawayBit = 8;
   const uploadMarks = () => device.queue.writeTexture({ texture: planning }, marks, { bytesPerRow: width }, [width, depth]);
-  let previousPreview = null, previousInspection = -1;
+  let previousPreview = null, previousInspection = -1, previousEruption;
   return {
-    preview(report, inspectedLot) {
+    preview(report, inspectedLot, eruption) {
       report ??= null;
-      if (report === previousPreview && inspectedLot === previousInspection) return;
+      if (report === previousPreview && inspectedLot === previousInspection && eruption === previousEruption) return;
       previousPreview = report;
       previousInspection = inspectedLot;
+      previousEruption = eruption;
       for (let i = 0; i < marks.length; i++) marks[i] &= cutawayBit;
       if (report) {
         for (let i = 0; i < marks.length; i++) if (report.tiles[i]) marks[i] |= report.valid ? 1 : 2;
         if (report.blocked >= 0 && report.blocked < marks.length) marks[report.blocked] = (marks[report.blocked] & cutawayBit) | 3;
       }
       if (inspectedLot >= 0) marks[inspectedLot] = (marks[inspectedLot] & cutawayBit) | 4;
+      if (eruption) for (let i = 0; i < marks.length; i++) if (eruption[i]) marks[i] |= 16;
       uploadMarks();
     },
     cutaway(mask) {

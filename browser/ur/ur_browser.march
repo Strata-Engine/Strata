@@ -5,7 +5,8 @@ mod UrBrowser do
   alias Ur.BrowserScene as Scene
   alias Ur.Citizens as Citizens
   type Motion = { stats : Ur.Sim.Stats, citizens : Ur.Citizens.Roster, walk : Ur.Citizens.WalkMap, fleet : List(Ur.Fleet.Run),
-    routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), weather : Strata.Weather.Weather }
+    routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), weather : Strata.Weather.Weather,
+    eruption : Ur.Session.Eruption, shade_hour : Int }
   type CoastWork = SurveyCoast(Ur.Ocean.FieldWork) | MeasureCoast(Ur.Ocean.Field)
 
   extern "ur_browser" : Cap(IO.Foreign) do
@@ -29,7 +30,23 @@ mod UrBrowser do
     fn inspection_hour() : Int = "ur_inspection_hour"
     fn overlay_count() : Int = "ur_overlay_count"
     fn browser_save_failed(message : String) : Unit = "ur_browser_save_error"
-    fn browser_restore_city(city : Ur.Sim.City, clock : Int) : Unit = "ur_browser_restore_city"
+    fn browser_restore_city(city : Ur.Sim.City, clock : Int, trips : List(Ur.Citizens.EvacuationTrip), route : Option(List(Ur.Volcano.LavaRun))) : Unit = "ur_browser_restore_city"
+    fn restoring_save() : Int = "ur_restoring_save"
+    fn restore_trips() : List(Ur.Citizens.EvacuationTrip) = "ur_restore_trips"
+    fn restore_route() : Option(List(Ur.Volcano.LavaRun)) = "ur_restore_route"
+    fn emergency_flags(flags : Int) : Unit = "ur_emergency_flags"
+    fn clear_eruption() : Unit = "ur_clear_eruption"
+    fn mark_eruption(lot : Int) : Unit = "ur_mark_eruption"
+    fn emergency_streets() : Int = "ur_emergency_streets"
+    fn emergency_ms() : Int = "ur_emergency_ms"
+    fn emergency_speed() : Int = "ur_event_speed"
+    fn has_emergency_coast() : Int = "ur_has_emergency_coast"
+    fn load_emergency_coast() : CoastWork = "ur_load_emergency_coast"
+    fn save_emergency_coast(work : CoastWork) : Unit = "ur_save_emergency_coast"
+    fn clear_emergency_coast() : Unit = "ur_clear_emergency_coast"
+    fn history_length() : Int = "ur_history_length"
+    fn history_city(index : Int) : Ur.Sim.City = "ur_history_city"
+    fn update_history(index : Int, city : Ur.Sim.City) : Unit = "ur_update_history"
     fn day_pending() : Int = "ur_day_pending"
     fn has_coast() : Int = "ur_has_coast"
     fn load_coast() : Ur.Session.CoastSurvey = "ur_load_coast"
@@ -53,7 +70,36 @@ mod UrBrowser do
     end
   end
 
-  fn init_motion(c : Ur.Sim.City, previous : List(Ur.Citizens.Citizen), clock : Float) : Unit do
+  pfn calendar_clock(c : Ur.Sim.City, clock : Float) : Float do
+    int_to_float(CitySim.absolute_day(c)) *. CitySim.day_seconds() +. clock
+  end
+
+  pfn street_phase(clock : Float) : Float do
+    let day = CitySim.day_seconds()
+    clock -. Math.floor(clock /. day) *. day
+  end
+
+  pfn publish_eruption(c : Ur.Sim.City, eruption : Ur.Session.Eruption) : Unit do
+    clear_eruption()
+    if Ur.Volcano.animating(eruption.time) do
+      List.each(Ur.Volcano.reached(eruption.flow, eruption.time), fn run ->
+        List.each(run.sections, fn section -> List.each(section.patches, fn patch ->
+          mark_eruption(CitySim.index(patch.cell.x / 32, patch.cell.z / 32)))))
+      if CitySim.valid(c.subsea_vent) do mark_eruption(c.subsea_vent) else () end
+    else () end
+  end
+
+  pfn publish_motion(c : Ur.Sim.City, m : Motion) : Unit do
+    let evacuation = if Citizens.has_evacuation(m.citizens) do 1 else 0 end
+    let volcano = if Ur.Session.has_vent(c) do
+      if Ur.Volcano.animating(m.eruption.time) do 6 else 2 end
+    else 0 end
+    emergency_flags(evacuation + volcano)
+    save_motion(m)
+  end
+
+  fn init_motion(c : Ur.Sim.City, previous : List(Ur.Citizens.Citizen), saved : Option(List(Ur.Citizens.EvacuationTrip)),
+    eruption : Ur.Session.Eruption, clock : Float) : Unit do
     let st = CitySim.stats(c)
     let (title, instruction, detail) = if st.startup_step > 0 do
       Ur.Session.starter_guide(st.startup_step, "Advance a month so homes and workplaces can finish.")
@@ -63,11 +109,20 @@ mod UrBrowser do
     else detail end
     publish_overview(st.startup_step, st.people, st.labor.employed, st.work, CitySim.housing_demand(st),
       CitySim.shop_demand(st), CitySim.jobs_demand(st), title, instruction, detail)
-    let citizens = Citizens.refresh_with(c, previous, st.routes, st.people, st.job_matches)
-    save_motion({ stats: st, citizens: Citizens.index(c, citizens, clock),
+    let citizens = match saved do
+      Some(trips) -> Citizens.restore_with(c, trips, st.routes, st.people, st.job_matches)
+      None -> Citizens.refresh_with(c, previous, st.routes, st.people, st.job_matches)
+    end
+    publish_eruption(c, eruption)
+    publish_motion(c, { stats: st, citizens: Citizens.index(c, citizens, calendar_clock(c, clock)),
       walk: Citizens.walk_map(c), fleet: Nil,
       routes: Ur.Fleet.routes_with(c, st.running_transit, st.buses),
-      food: Ur.Food.producer_traffic(c, st), weather: Scene.new_weather(c, CitySim.current_weather(c)) })
+      food: Ur.Food.producer_traffic(c, st), weather: Scene.new_weather(c, CitySim.current_weather(c)),
+      eruption: eruption, shade_hour: CitySim.street_hour(street_phase(clock)) })
+  end
+
+  pfn refresh_motion(c : Ur.Sim.City, previous : Motion, eruption : Ur.Session.Eruption, clock : Float) : Unit do
+    init_motion(c, Citizens.rebuild_input(previous.citizens), None, eruption, clock)
   end
 
   fn publish_city(c : Ur.Sim.City) : Unit do
@@ -82,8 +137,19 @@ mod UrBrowser do
       else if tool == -3 do Ur.BrowserFixture.city()
       else if tool == -2 do CitySim.new() else Ur.Session.new() end end end
     if c.harbour < 0 do publish_landings(landing_lots(c, 0, NativeArray.make_u8(CitySim.count(), 0))) else () end
-    init_motion(c, Nil, Ur.Session.clock_seconds(c))
+    init_motion(c, Nil, None, Ur.Session.resume_eruption(c, None), Ur.Session.clock_seconds(c))
     publish_city(c)
+  end
+
+  pfn step_streets(c : Ur.Sim.City, m : Motion, clock : Float, time : Float, dt : Float) : Motion do
+    let st = m.stats
+    let fleet = Ur.Fleet.step_at(c, st.traffic, m.fleet, m.routes, clock, dt, dt == 0.0, st.junctions, CitySim.signal_tick(time))
+    let bus = { routes: m.routes, active: fleet }
+    let citizens = if dt == 0.0 do m.citizens else
+      Citizens.step_sequential(CitySim.operating_city(c, st.buses), m.walk, st.running_transit, Some(bus),
+        Citizens.begin_walk_frame(m.citizens), calendar_clock(c, street_clock()), dt, st.junctions, time)
+    end
+    { m with citizens: citizens, fleet: fleet }
   end
 
   fn frame(c : Ur.Sim.City, m : Motion) : Unit do
@@ -91,32 +157,98 @@ mod UrBrowser do
     let hour = CitySim.street_hour(clock)
     let time = motion_time()
     let dt = motion_dt()
-    let st = m.stats
     Scene.daylight(clock, m.weather)
     if c.harbour < 0 do () else
-      let fleet = Ur.Fleet.step_at(c, st.traffic, m.fleet, m.routes, clock, dt, dt == 0.0, st.junctions, CitySim.signal_tick(time))
-      let bus = { routes: m.routes, active: fleet }
-      let citizens = if dt == 0.0 do m.citizens else
-        Citizens.step_sequential(CitySim.operating_city(c, st.buses), m.walk, st.running_transit, Some(bus),
-          Citizens.begin_walk_frame(m.citizens), street_clock(), dt, st.junctions, time)
-      end
+      let m = step_streets(c, m, clock, time, dt)
       let cutaway = scene_cut_side() > 0
       Scene.food_vehicles(c, m.food, Nil, time, 0, cutaway)
-      Scene.fleet(c, fleet, Nil, cutaway)
-      Scene.citizen_vehicles(c, m.walk, Citizens.visible_actors(citizens), Nil, hour >= 18 || hour < 6, false, cutaway)
-      Scene.scheduled_walkers(c, m.walk, citizens)
-      save_motion({ m with citizens: citizens, fleet: fleet })
+      Scene.fleet(c, m.fleet, Nil, cutaway)
+      Scene.citizen_vehicles(c, m.walk, Citizens.visible_actors(m.citizens), Nil, hour >= 18 || hour < 6, false, cutaway)
+      Scene.scheduled_walkers(c, m.walk, m.citizens)
+      publish_motion(c, m)
     end
+  end
+
+  pfn preserve_eruption_history(step : Ur.Session.EruptionStep, index : Int, length : Int) : Unit do
+    if index < length do
+      let before = history_city(index)
+      let burned = match Ur.Volcano.preserve_burns(Cons(before, Nil), step.burns) do
+        Cons(next, _) -> next
+        Nil -> before
+      end
+      update_history(index, if step.settled do Ur.Volcano.keep_shore(step.city, burned) else burned end)
+      preserve_eruption_history(step, index + 1, length)
+    else () end
+  end
+
+  pfn publish_edit(c : Ur.Sim.City, previous : Motion, clock : Float) : Unit do
+    if c.volcanic && Ur.Volcano.animating(previous.eruption.time) do
+      let step = Ur.Session.edit_eruption(c, previous.eruption)
+      if !List.is_empty(step.burns) do preserve_eruption_history(step, 0, history_length()) else () end
+      let next = Ur.Session.eruption_shade(step.city, step.eruption, clock)
+      refresh_motion(next, previous, step.eruption, clock)
+      publish_city(next)
+    else
+      refresh_motion(c, previous, previous.eruption, clock)
+      publish_city(c)
+    end
+  end
+
+  pfn advance_emergencies(c : Ur.Sim.City, previous : Motion, ocean : Option(Ur.Ocean.Field)) : Unit do
+    let milliseconds = emergency_ms()
+    let clock = street_clock()
+    let phase = street_phase(clock)
+    let m = if emergency_streets() != 0 && Citizens.has_evacuation(previous.citizens) && c.harbour >= 0 do
+      step_streets(c, previous, phase, motion_time(), int_to_float(milliseconds * emergency_speed()) /. 1000.0)
+    else previous end
+    if Ur.Session.has_vent(c) do
+      let step = Ur.Session.step_eruption(c, m.eruption, milliseconds, ocean)
+      let before = m.eruption.time
+      let after = step.eruption.time
+      let terrain = step.settled || !List.is_empty(step.burns)
+      let hour = CitySim.street_hour(phase)
+      let next = if terrain || hour != m.shade_hour || Math.floor(before) != Math.floor(after) do
+        Ur.Session.eruption_shade(step.city, step.eruption, clock)
+      else step.city end
+      if terrain || CitySim.solar_shade_changed(c, next) do
+        if terrain do preserve_eruption_history(step, 0, history_length()) else () end
+        let next = Ur.Session.evacuation_demand(next, m.citizens)
+        refresh_motion(next, m, step.eruption, clock)
+        publish_city(next)
+      else
+        if Ur.Volcano.animating(before) != Ur.Volcano.animating(after) ||
+          (Ur.Volcano.animating(after) && Ur.Volcano.spreading(after) && Math.floor(before *. 8.0) != Math.floor(after *. 8.0)) do
+          publish_eruption(c, step.eruption)
+        else () end
+        publish_motion(c, { m with eruption: step.eruption, shade_hour: hour })
+      end
+    else publish_motion(c, m) end
+  end
+
+  pfn step_coast_field(work : Ur.Ocean.FieldWork) : CoastWork do
+    match Ur.Ocean.step_field(work) do
+      ContinueField(next) -> SurveyCoast(next)
+      CompletedField(field) -> MeasureCoast(field)
+    end
+  end
+
+  pfn step_emergencies(c : Ur.Sim.City, motion : Motion) : Unit do
+    if has_emergency_coast() != 0 do
+      match load_emergency_coast() do
+        SurveyCoast(work) -> save_emergency_coast(step_coast_field(work))
+        MeasureCoast(field) ->
+          advance_emergencies(c, motion, Some(field))
+          clear_emergency_coast()
+      end
+    else if Ur.Session.subsea_eruption_due(c, motion.eruption, emergency_ms()) do
+      save_emergency_coast(SurveyCoast(Ur.Ocean.begin_field(c)))
+    else advance_emergencies(c, motion, None) end end
   end
 
   pfn survey_coast(city : Ur.Sim.City) : Unit do
     if has_coast_work() == 0 do save_coast_work(SurveyCoast(Ur.Ocean.begin_field(city))) else
       match load_coast_work() do
-        SurveyCoast(work) ->
-          match Ur.Ocean.step_field(work) do
-            ContinueField(next) -> save_coast_work(SurveyCoast(next))
-            CompletedField(field) -> save_coast_work(MeasureCoast(field))
-          end
+        SurveyCoast(work) -> save_coast_work(step_coast_field(work))
         MeasureCoast(field) -> save_coast(Ur.Session.survey_coast(city, field), 0)
       end
     end
@@ -125,6 +257,10 @@ mod UrBrowser do
   pfn advance_day_step() : Unit do
     if day_pending() == 0 do
       let city = load()
+      let m = load_motion()
+      let city = if Citizens.has_evacuation(m.citizens) || Option.is_some(city.shelter_demand) do
+        Ur.Session.evacuation_demand(city, m.citizens)
+      else city end
       if has_coast() == 0 do survey_coast(city)
       else
         let coast = load_coast()
@@ -140,7 +276,12 @@ mod UrBrowser do
       let coast = load_coast()
       match Ur.Session.step_coastal_day(day_work(), 64, coast) do
         ContinueDay(work) -> store_day_work(work)
-        CompletedDay(day) -> publish_day(day.city, day.city.month)
+        CompletedDay(day) ->
+          let m = load_motion()
+          let clock = Ur.Session.clock_seconds(day.city)
+          let city = if Ur.Session.has_vent(day.city) do Ur.Session.eruption_shade(day.city, m.eruption, clock) else day.city end
+          if Citizens.has_evacuation(m.citizens) do refresh_motion(city, m, m.eruption, clock) else () end
+          publish_day(city, city.month)
       end
     end
   end
@@ -151,8 +292,10 @@ mod UrBrowser do
     else if tool == 8 || tool == 12 do
       let c = load()
       let previous = load_motion()
-      init_motion(c, Citizens.rebuild_input(previous.citizens), if tool == 8 do Ur.Session.clock_seconds(c) else street_clock() end)
-      publish_city(c)
+      if tool == 12 do publish_edit(c, previous, street_clock()) else
+        refresh_motion(c, previous, previous.eruption, Ur.Session.clock_seconds(c))
+        publish_city(c)
+      end
     else if tool == 9 do Ur.BrowserBuild.catalog(load(), 1)
     else if tool == 10 do Ur.BrowserBuild.plan(load())
     else if tool == 11 do
@@ -162,21 +305,34 @@ mod UrBrowser do
       let motion = load_motion()
       Ur.BrowserInspector.inspect(load(), motion.stats, parcel(), inspection_hour())
     else if tool == 17 do Ur.BrowserInspector.edit_facility(load(), parcel(), facility_action())
-    else if tool == 13 do Ur.BrowserSave.pack(load(), street_clock())
+    else if tool == 18 do step_emergencies(load(), load_motion())
+    else if tool == 13 do
+      let m = load_motion()
+      let trips = if Citizens.has_evacuation(m.citizens) do Citizens.evacuation_trips(Citizens.snapshot(m.citizens)) else Nil end
+      Ur.BrowserSave.pack(load(), street_clock(), trips, m.eruption)
     else if tool == 14 do
       match Ur.BrowserSave.unpack() do
         Err(message) -> browser_save_failed(message)
-        Ok(game) ->
-          let c = game.city
-          Ur.BrowserSave.publish_preferences(game)
-          browser_restore_city(c, c.clock_ms)
+        Ok((session, route)) ->
+          let c = { session.game.city with shelter_demand: Citizens.shelter_demand(session.evacuation) }
+          Ur.BrowserSave.publish_preferences(session.game)
+          browser_restore_city(c, c.clock_ms, session.evacuation, route)
       end
     else if tool == 15 do
       let clock = street_clock()
       let c = { (load()) with clock_ms: float_to_int(clock *. 1000.0 +. 0.5) }
+      let m = load_motion()
+      let c = if restoring_save() != 0 do c else Ur.Session.evacuation_demand(c, m.citizens) end
       if c.harbour < 0 do publish_landings(landing_lots(c, 0, NativeArray.make_u8(CitySim.count(), 0))) else () end
-      init_motion(c, Nil, clock)
-      publish_city(c)
+      if restoring_save() != 0 do
+        let eruption = Ur.Session.resume_eruption(c, restore_route())
+        let restored = if Ur.Session.has_vent(c) do Ur.Session.eruption_shade(c, eruption, clock) else c end
+        init_motion(restored, Nil, Some(restore_trips()), eruption, clock)
+        publish_city(restored)
+      else
+        -- Undo changes construction, while the emergency continues.
+        publish_edit(c, m, clock)
+      end
     else if tool == 4 do
       let m = load_motion()
       Scene.batch(load(), m.stats.utilities.electric, m.stats.junctions, CitySim.street_hour(phase()), scene_tick(), parcel(), 4, scene_cut_side())
@@ -190,8 +346,7 @@ mod UrBrowser do
       let old = load()
       let c = CitySim.build_grade(old, parcel(), end_parcel(), 50)
       if c.cash < old.cash && CitySim.grade_kind(c, parcel()) == 1 && CitySim.grade_link(c, parcel(), end_parcel()) do
-        init_motion(c, Citizens.rebuild_input(previous.citizens), street_clock())
-        publish_city(c)
+        publish_edit(c, previous, street_clock())
         crossing_built(1)
       else () end
     else if tool < 0 do start(tool)
@@ -205,8 +360,7 @@ mod UrBrowser do
         end
       else CitySim.act(city, parcel(), tool) end
       let clock = if city.harbour < 0 do Ur.Session.clock_seconds(next) else street_clock() end
-      init_motion(next, Citizens.rebuild_input(previous.citizens), clock)
-      publish_city(next)
-    end end end end end end end end end end end end end end end
+      publish_edit(next, previous, clock)
+    end end end end end end end end end end end end end end end end
   end
 end

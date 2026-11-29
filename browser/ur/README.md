@@ -33,6 +33,9 @@ planning map. Both views edit the same city. Browsers without WebGPU open the
 planning map directly.
 The 3D view uses the desktop orthographic camera. Focus the map and use
 the arrow keys to pan, Q/E to orbit, and Home to reset. Scroll or use +/− to zoom.
+On narrow screens, use the arrow, zoom, and reset buttons above the map in
+either view. The rotation buttons appear in 3D. Use **Remove pin** to back up
+one step while editing a route.
 Choose **Tunnel cutaway** in Layers or press **T** to expose road tunnels in 3D.
 Choose **Inspect** and click a parcel in either view to see its simulation
 details. Eligible facilities show controls for their operations or staffing.
@@ -46,8 +49,11 @@ storage. The main preview resumes the latest snapshot on reload. Use **Export
 city** to download a save, and **Load file** to open a desktop or browser save.
 **New city** returns to an unclaimed map and keeps the previous browser save
 available until you save again.
-Finish ongoing evacuations and eruptions in desktop Ur before importing those
-saves into the browser.
+Active evacuations and eruptions resume after import. Use **Resume emergencies**
+when loading a paused save. Orange parcels show the active eruption footprint
+in both views. Browser saves retain evacuation trips and active lava routes.
+**Advance month** settles the calendar and holds live emergency clocks until
+settlement finishes.
 Preset pages open their own fixtures.
 
 March's tracing heap reclaims unreachable blocks between commands and reuses them.

@@ -1,4 +1,4 @@
-import { makeRenderer } from './render.mjs?v=8';
+import { makeRenderer } from './render.mjs?v=10';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs';
 import { readSavedCity, writeSavedCity } from './city-save.mjs';
@@ -17,6 +17,8 @@ const starterInstruction = document.querySelector('#starter-instruction');
 const starterDetail = document.querySelector('#starter-detail');
 const parcel = document.querySelector('#parcel');
 const monthButton = document.querySelector('#month');
+const emergencyButton = document.querySelector('#emergency-pause');
+const emergencyStatus = document.querySelector('#emergency-status');
 const undoButton = document.querySelector('#undo');
 const newCityButton = document.querySelector('#new-city');
 const saveButton = document.querySelector('#save-city');
@@ -35,12 +37,15 @@ const staffingControls = document.querySelector('#staffing-controls');
 const staffingDecrease = document.querySelector('#staffing-decrease');
 const staffingIncrease = document.querySelector('#staffing-increase');
 const cameraControls = document.querySelector('#camera-controls');
+const mapControls = document.querySelector('#map-controls');
+const orbitButtons = mapControls.querySelectorAll('[data-camera^="orbit-"]');
 const layerLegend = document.querySelector('#layer-legend');
 const planControls = document.querySelector('#plan-controls');
 const planTool = document.querySelector('#plan-tool');
 const planOptions = document.querySelector('#plan-options');
 const planMessage = document.querySelector('#plan-message');
 const planBuild = document.querySelector('#plan-build');
+const planRemove = document.querySelector('#plan-remove');
 const planConfirm = document.querySelector('#plan-confirm');
 const planCancel = document.querySelector('#plan-cancel');
 const streetModes = ['Quick bend', 'Waypoints', 'Block', 'Grid', 'Replace corridor', 'Straight', 'Diagonal', 'Curve', 'Freeform'];
@@ -65,6 +70,7 @@ try {
   const commands = bindCommands(core);
   const saves = bindSaves(core);
   const { width, depth, read: snapshot, landings: readLandings } = bindSnapshot(core);
+  const mapView = { left: 0, top: 0, span: 1 };
   const rasterSun = params.get('sun') === 'raster';
   const demo = comparison || params.has('traffic') ? 'traffic' :
     params.has('showcase') ? 'starter' : null;
@@ -97,6 +103,7 @@ try {
   let pins = [], pointer = null, pendingCut = null;
   let previewTimer = 0, previewRequest = null;
   let preview = null, layerColors = null, hovered = -1;
+  let eruption, eruptionRevision = -1;
   let inspectedLot = -1, inspectedHour = -1, timedInspection = false;
   let bypassSnap = false;
   const toolbar = makeToolbar(toolbarPanel, art, chooseTool);
@@ -224,12 +231,16 @@ try {
 
   function updateActions(harbour) {
     const locked = failed || settling;
+    const emergencies = core.ur_active_emergencies();
     monthButton.disabled = locked || saving || loading || harbour < 0;
+    monthButton.title = emergencies ? 'Live emergencies hold their progress during monthly settlement.' : '';
     viewButton.disabled = locked || !render.desktop;
+    mapControls.disabled = locked || saving || loading;
+    updateEmergencyActions();
     if (!comparison) {
       undoButton.disabled = locked || core.ur_undo_count() === 0;
       loadButton.disabled = Boolean(demo) || locked || saving || loading;
-      saveButton.disabled = loadButton.disabled || harbour < 0;
+      saveButton.disabled = loadButton.disabled || (harbour < 0 && !(emergencies & 2));
       exportButton.disabled = saveButton.disabled;
       newCityButton.disabled = saveButton.disabled;
       inspectButton.disabled = locked || harbour < 0;
@@ -237,12 +248,37 @@ try {
     }
   }
 
+  function updateEmergencyActions() {
+    const active = core.ur_active_emergencies();
+    const paused = Boolean(core.ur_emergencies_paused());
+    const events = [];
+    if (active & 1) events.push('Evacuation in progress');
+    if (active & 2) events.push(active & 4 ? 'Eruption in progress' : 'Volcano quiet');
+    const description = events.join(' · ');
+    if (emergencyStatus.textContent !== description) emergencyStatus.textContent = description;
+    emergencyStatus.hidden = emergencyButton.hidden = comparison || !active;
+    emergencyButton.disabled = failed || settling || loading || saving;
+    const label = paused ? 'Resume emergencies' : 'Pause emergencies';
+    if (emergencyButton.textContent !== label) emergencyButton.textContent = label;
+  }
+
   function draw(hover = -1) {
     const { stats, parcels } = snapshot();
     const [harbour, month, cash] = stats;
     updateCaption(month, cash);
     updateActions(harbour);
-    render(parcels, harbour, hover, landing, relief, camera, { preview, layerColors, inspectedLot });
+    updateEruptionMap();
+    render(parcels, harbour, hover, landing, relief, camera, { preview, layerColors, eruption, inspectedLot, mapView });
+  }
+
+  function updateEruptionMap() {
+    const revision = core.ur_eruption_revision();
+    if (revision === eruptionRevision) return false;
+    eruptionRevision = revision;
+    eruption = core.ur_active_emergencies() & 4
+      ? new Uint8Array(core.memory.buffer, core.ur_eruption_lots(), width * depth).slice()
+      : undefined;
+    return true;
   }
 
   function closeInspection() {
@@ -307,9 +343,20 @@ try {
     const dt = lastFrame === undefined ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
     lastFrame = now;
     try {
-      const step = founded ? dt : 0;
+      const active = core.ur_active_emergencies();
+      const running = active && !core.ur_emergencies_paused();
+      const step = founded && (!active || running) ? dt * (running ? core.ur_emergency_speed() : 1) : 0;
       motionTime += step;
       clock += step * clockRate;
+      if (running && dt > 0) {
+        core.ur_set_street_clock(clock);
+        if (core.ur_step_emergencies(Math.round(dt * 1000), Number(!relief))) {
+          refreshToolbar();
+          refreshInspection();
+          rebuildScene();
+          draw(hovered);
+        }
+      }
       if (relief) {
         const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
         const memory = core.memory.buffer;
@@ -320,6 +367,7 @@ try {
       } else {
         core.ur_set_street_clock(clock);
       }
+      if (active) updateEmergencyActions();
       const currentHour = hour(clock), meshHour = hour(meshPhase);
       if (timedInspection && currentHour !== inspectedHour) refreshInspection();
       const lightingChanged = currentHour !== meshHour && (night(currentHour) || night(meshHour));
@@ -328,7 +376,10 @@ try {
       }
       const { stats, parcels } = snapshot();
       updateCaption(stats[1], stats[2]);
-      if (relief) render(parcels, stats[0], hovered, landing, relief, camera, { preview, layerColors, inspectedLot });
+      const eruptionChanged = updateEruptionMap();
+      if (relief || eruptionChanged) {
+        render(parcels, stats[0], hovered, landing, relief, camera, { preview, layerColors, eruption, inspectedLot, mapView });
+      }
     } catch (error) {
       animationFailed = true;
       status.textContent = error.message;
@@ -486,7 +537,9 @@ try {
       settling = true;
       canvas.inert = inspector.inert = toolbarPanel.inert = true;
       clearDraft();
-      status.textContent = 'Settling the month…';
+      status.textContent = core.ur_active_emergencies()
+        ? 'Settling the month… Live emergencies hold their progress until settlement finishes.'
+        : 'Settling the month…';
       updateActions(snapshot().stats[0]);
       sceneVersion++;
       sceneUpdating = false;
@@ -525,6 +578,7 @@ try {
   }
 
   function restoreCamera(savedCamera, harbour) {
+    setMapView(0, 0, 1);
     if (!savedCamera && harbour >= 0) focusOnHarbour(harbour);
     else {
       initialCamera = savedCamera ?? regionCamera;
@@ -554,6 +608,7 @@ try {
     relief = value;
     viewButton.setAttribute('aria-pressed', String(value));
     cameraControls.hidden = !relief;
+    for (const button of orbitButtons) button.hidden = !relief;
     hovered = -1;
     parcel.textContent = '';
   }
@@ -617,7 +672,7 @@ try {
     if (selected?.kind === 3 && mode === 7) return 'Place a start, bend and end. Drag a pin to adjust.';
     if (freeform()) return 'Drag across parcels, then choose Build or press Enter.';
     if (layout()) return 'Drag to size the layout. Choose Build or press Enter.';
-    if (guided()) return 'Click to place pins. Enter builds and Backspace removes the last pin.';
+    if (guided()) return 'Place pins, then choose Build.';
     if (dragging()) return 'Drag across parcels and release to build.';
     if (selected?.kind === 5) return 'Choose a sidewalk spot on a straight street.';
     return 'Click a parcel to build.';
@@ -626,6 +681,7 @@ try {
   function updatePlanActions() {
     planBuild.hidden = !guided() || pendingCut !== null;
     planBuild.disabled = !enoughPins();
+    planRemove.hidden = !guided() || !pins.length || pendingCut !== null;
     planConfirm.hidden = pendingCut === null;
     planCancel.hidden = !pins.length && pendingCut === null;
     for (const control of planOptions.querySelectorAll('input, select')) control.disabled = pendingCut !== null;
@@ -819,6 +875,13 @@ try {
     finishPlan({ anchor: pins[0].lot, target: -1 });
   }
 
+  function removePin() {
+    if (!pins.length || pendingCut || pointer) return;
+    pins.pop();
+    updatePlanActions();
+    queuePreview(hovered);
+  }
+
   function queuePreview(lot) {
     if (failed || !selected || selected.kind >= 6 || pendingCut) return;
     previewRequest = lot;
@@ -853,7 +916,11 @@ try {
     const u = (event.clientX - rect.left) / rect.width;
     const v = (event.clientY - rect.top) / rect.height;
     if (comparison || u < 0 || u >= 1 || v < 0 || v >= 1) return -1;
-    if (!relief) return Math.floor(v * depth) * width + Math.floor(u * width);
+    if (!relief) {
+      const x = Math.floor((mapView.left + u * mapView.span) * width);
+      const z = Math.floor((mapView.top + v * mapView.span) * depth);
+      return z * width + x;
+    }
     if (!document.documentElement.dataset.sceneReady) return -1;
     const aspect = canvas.width / canvas.height;
     const lot = render.desktop.pick(u, v, camera, aspect);
@@ -978,6 +1045,11 @@ try {
     draw();
   });
   monthButton.addEventListener('click', advanceMonth);
+  emergencyButton.addEventListener('click', () => {
+    core.ur_pause_emergencies(Number(!core.ur_emergencies_paused()));
+    lastFrame = undefined;
+    updateEmergencyActions();
+  });
   undoButton.addEventListener('click', undoCity);
   newCityButton.addEventListener('click', newCity);
   saveButton.addEventListener('click', saveCity);
@@ -998,6 +1070,7 @@ try {
   staffingDecrease.addEventListener('click', () => editFacility(facilityAction.decrease));
   staffingIncrease.addEventListener('click', () => editFacility(facilityAction.increase));
   planBuild.addEventListener('click', commitPins);
+  planRemove.addEventListener('click', removePin);
   planConfirm.addEventListener('click', () => {
     if (!pendingCut) return;
     const request = pendingCut;
@@ -1008,19 +1081,61 @@ try {
     clearDraft();
     draw(hovered);
   });
-  const panKeys = {
-    ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+  const cameraKeys = {
+    ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+    q: 'orbit-left', e: 'orbit-right', Home: 'reset', '+': 'zoom-in', '=': 'zoom-in', '-': 'zoom-out',
   };
+  const panDirections = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
   function redrawCamera() {
     hovered = -1;
     parcel.textContent = '';
     if (cutSide() !== requestedCutSide) rebuildScene();
     draw();
   }
+  function setMapView(left, top, span) {
+    mapView.left = Math.max(0, Math.min(1 - span, left));
+    mapView.top = Math.max(0, Math.min(1 - span, top));
+    mapView.span = span;
+  }
   function zoomBy(factor) {
-    camera.zoom = Math.max(18, Math.min(380, camera.zoom / factor));
+    if (relief) camera.zoom = Math.max(18, Math.min(380, camera.zoom / factor));
+    else {
+      const span = Math.max(1 / 6, Math.min(1, mapView.span / factor));
+      const margin = (mapView.span - span) / 2;
+      setMapView(mapView.left + margin, mapView.top + margin, span);
+    }
     redrawCamera();
   }
+  function moveCamera(action) {
+    const move = panDirections[action];
+    if (move) {
+      const [right, forward] = move;
+      if (relief) {
+        const c = Math.cos(camera.yaw), s = Math.sin(camera.yaw);
+        const distance = camera.zoom * 0.07;
+        camera.cx = Math.max(0, Math.min(width * 8, camera.cx + distance * (right * c + forward * s)));
+        camera.cz = Math.max(0, Math.min(depth * 8, camera.cz + distance * (-right * s + forward * c)));
+      } else {
+        const distance = mapView.span * 0.16;
+        setMapView(mapView.left + right * distance, mapView.top + forward * distance, mapView.span);
+      }
+    } else if (action === 'orbit-left' || action === 'orbit-right') {
+      if (!relief) return;
+      camera.yaw += (action === 'orbit-left' ? -1 : 1) * Math.PI / 12;
+    } else if (action === 'reset') {
+      if (relief) Object.assign(camera, initialCamera);
+      else setMapView(0, 0, 1);
+    } else {
+      const factor = relief ? 1.14 : 1.4;
+      zoomBy(action === 'zoom-in' ? factor : 1 / factor);
+      return;
+    }
+    redrawCamera();
+  }
+  mapControls.addEventListener('click', event => {
+    const action = event.target.closest('[data-camera]')?.dataset.camera;
+    if (action) moveCamera(action);
+  });
   canvas.addEventListener('wheel', event => {
     if (!relief || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
@@ -1060,9 +1175,7 @@ try {
     }
     if (event.key === 'Backspace' && pins.length && !pendingCut) {
       event.preventDefault();
-      pins.pop();
-      updatePlanActions();
-      queuePreview(hovered);
+      removePin();
       return;
     }
     if (event.key === 'Enter' && document.activeElement === canvas && guided()) {
@@ -1081,29 +1194,16 @@ try {
       return;
     }
     if (!relief || document.activeElement !== canvas) return;
-    const move = panKeys[event.key];
-    if (move) {
-      const [right, forward] = move;
-      const c = Math.cos(camera.yaw), s = Math.sin(camera.yaw);
-      const distance = camera.zoom * 0.07;
-      camera.cx = Math.max(0, Math.min(width * 8, camera.cx + distance * (right * c + forward * s)));
-      camera.cz = Math.max(0, Math.min(depth * 8, camera.cz + distance * (-right * s + forward * c)));
-    } else if (event.key === 'q' || event.key === 'e') {
-      camera.yaw += (event.key === 'q' ? -1 : 1) * Math.PI / 12;
-    } else if (event.key === 'Home') {
-      Object.assign(camera, initialCamera);
-    } else if (['+', '=', '-'].includes(event.key)) {
-      event.preventDefault();
-      zoomBy(event.key === '-' ? 1 / 1.14 : 1.14);
-      return;
-    } else return;
+    const action = Object.hasOwn(cameraKeys, event.key) ? cameraKeys[event.key] : null;
+    if (!action) return;
     event.preventDefault();
-    redrawCamera();
+    moveCamera(action);
   });
   const foundingMessage = 'Click a highlighted shoreline parcel to found your harbour.';
   status.textContent = demo ? 'Explore the city or select a planning tool.' :
     resumed ? 'Saved city resumed.' : resumeError ? `${resumeError} ${foundingMessage}` : foundingMessage;
   refreshToolbar();
+  mapControls.hidden = false;
   animate(performance.now());
   draw();
   document.documentElement.dataset.ready = 'true';

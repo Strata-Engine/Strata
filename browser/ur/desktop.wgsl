@@ -389,7 +389,8 @@ fn parcelMarks(world: vec3f) -> u32 {
   return textureLoad(planning, parcel, 0).x;
 }
 
-fn tintPlan(color: vec3f, marks: u32) -> vec3f {
+fn tintPlan(base: vec3f, marks: u32) -> vec3f {
+  let color = select(base, mix(base, vec3f(0.96, 0.33, 0.12), 0.68), (marks & 16u) != 0u);
   let mark = marks & 7u;
   if mark == 1u { return mix(color, vec3f(0.27, 0.77, 0.66), 0.50); }
   if mark == 2u { return mix(color, vec3f(0.85, 0.44, 0.18), 0.48); }
