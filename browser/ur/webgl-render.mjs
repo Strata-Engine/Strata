@@ -1,5 +1,5 @@
 import { cameraProjection } from './camera.mjs';
-import { indexSceneBatches, makeParcelOverlay, pickScene, wordsPerQuad } from './desktop-render.mjs';
+import { indexSceneBatches, makeParcelOverlay, pickScene, uploadSceneBatches, wordsPerQuad } from './desktop-render.mjs?v=12';
 
 const poseWidth = 256;
 const poseRows = Math.ceil(17001 * 2 / poseWidth);
@@ -211,8 +211,21 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
       gl.vertexAttribIPointer(attribute, 4, attribute ? gl.INT : gl.UNSIGNED_INT, wordsPerQuad * 4, attribute * 16);
       gl.vertexAttribDivisor(attribute, 1);
     }
-    let count = 0;
+    let count = 0, capacity = 0;
     return {
+      replace(batches, previous) {
+        const wordCount = batches.reduce((total, words) => total + words.length, 0);
+        const bytes = wordCount * 4;
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        if (bytes > capacity || bytes < capacity / 2) {
+          // Reserve a quarter more for edits and release it on large shrinks.
+          capacity = bytes + Math.ceil(bytes / 16) * 4;
+          gl.bufferData(gl.ARRAY_BUFFER, capacity, usage);
+          previous = [];
+        }
+        uploadSceneBatches(batches, previous, (offset, words) => gl.bufferSubData(gl.ARRAY_BUFFER, offset, words));
+        count = wordCount / wordsPerQuad;
+      },
       upload(words) {
         if (!words.length && !count) return;
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -228,6 +241,7 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
   }
 
   const terrain = mesh(gl.STATIC_DRAW), moving = mesh(gl.DYNAMIC_DRAW);
+  let meshBatches = [];
   const empty = gl.createVertexArray();
   gl.vertexAttribI4ui(0, 0, 0, 0, 0);
   gl.vertexAttribI4i(1, 0, 0, 0, 0);
@@ -279,13 +293,8 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
     replace(batches, landingLots) {
       overlay.landings(landingLots);
       indexSceneBatches(parcels, width, batches, pickState);
-      const words = new Uint32Array(batches.reduce((length, batch) => length + batch.length, 0));
-      let offset = 0;
-      for (const batch of batches) {
-        words.set(batch, offset);
-        offset += batch.length;
-      }
-      terrain.upload(words);
+      terrain.replace(batches, meshBatches);
+      meshBatches = batches;
     },
     frame(words, lighting) {
       moving.upload(words);

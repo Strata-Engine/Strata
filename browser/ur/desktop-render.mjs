@@ -116,27 +116,80 @@ export function makeParcelOverlay(width, depth, uploadMarks, uploadLayer) {
   };
 }
 
+const sceneBatchIndexes = new WeakMap();
+
+function indexSceneBatch(words, width) {
+  const cached = sceneBatchIndexes.get(words);
+  if (cached?.width === width) return cached;
+  const index = { width, minY: 0, maxY: 6, lots: [] };
+  const lotOf = offset => words[offset + 4] / 32 + width * words[offset + 6] / 32;
+  for (let start = 0; start < words.length;) {
+    const lot = lotOf(start);
+    let end = start + wordsPerQuad;
+    while (end < words.length && lotOf(end) === lot) end += wordsPerQuad;
+    for (let i = start; i < end; i += wordsPerQuad) {
+      if (words[i + 3]) continue;
+      const base = (words[i + 5] | 0) / 32;
+      index.minY = Math.min(index.minY, base);
+      // A quad can reach across two 32-voxel layers.
+      index.maxY = Math.max(index.maxY, base + 2);
+    }
+    index.lots.push([lot, words.subarray(start, end)]);
+    start = end;
+  }
+  sceneBatchIndexes.set(words, index);
+  return index;
+}
+
 export function indexSceneBatches(parcels, width, batches, pickState) {
   parcels.clear();
   pickState.minY = 0;
   pickState.maxY = 6;
   for (const words of batches) {
-    const lotOf = offset => words[offset + 4] / 32 + width * words[offset + 6] / 32;
-    for (let start = 0; start < words.length;) {
-      const lot = lotOf(start);
-      let end = start + wordsPerQuad;
-      while (end < words.length && lotOf(end) === lot) end += wordsPerQuad;
-      for (let i = start; i < end; i += wordsPerQuad) {
-        if (words[i + 3]) continue;
-        const base = (words[i + 5] | 0) / 32;
-        pickState.minY = Math.min(pickState.minY, base);
-        // A quad can reach across two 32-voxel layers.
-        pickState.maxY = Math.max(pickState.maxY, base + 2);
-      }
-      parcels.set(lot, words.subarray(start, end));
-      start = end;
-    }
+    const { minY, maxY, lots } = indexSceneBatch(words, width);
+    pickState.minY = Math.min(pickState.minY, minY);
+    pickState.maxY = Math.max(pickState.maxY, maxY);
+    for (const [lot, slice] of lots) parcels.set(lot, slice);
   }
+}
+
+// Unchanged batches are shared by identity. If one changes length, upload
+// later batches at their new offsets until the old and new offsets align.
+export function uploadSceneBatches(batches, previous, upload) {
+  let offset = 0, previousOffset = 0;
+  let start = 0, startOffset = 0, pendingWords = 0;
+
+  function flush(end) {
+    if (!pendingWords) return;
+    if (end === start + 1) {
+      upload(startOffset * 4, batches[start]);
+    } else {
+      const words = new Uint32Array(pendingWords);
+      let cursor = 0;
+      for (let i = start; i < end; i++) {
+        words.set(batches[i], cursor);
+        cursor += batches[i].length;
+      }
+      upload(startOffset * 4, words);
+    }
+    pendingWords = 0;
+  }
+
+  for (const [index, batch] of batches.entries()) {
+    const before = previous[index];
+    if (batch === before && offset === previousOffset) {
+      flush(index);
+    } else if (batch.length) {
+      if (!pendingWords) {
+        start = index;
+        startOffset = offset;
+      }
+      pendingWords += batch.length;
+    }
+    offset += batch.length;
+    previousOffset += before?.length ?? 0;
+  }
+  flush(batches.length);
 }
 
 export async function desktopRenderer(device, format, viewBuffer, width, depth, rasterSun, canvas, atlasLayers) {
@@ -436,15 +489,9 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
     replace(batches, landingLots) {
       const wordCount = batches.reduce((total, words) => total + words.length, 0);
       if (wordCount / wordsPerQuad > maxQuads) throw new Error('Ur scene exceeds the browser mesh capacity.');
-      const instances = new Uint32Array(wordCount);
-      let offset = 0;
       overlay.landings(landingLots);
       indexSceneBatches(parcels, width, batches, pickState);
-      for (const words of batches) {
-        instances.set(words, offset);
-        offset += words.length;
-      }
-      if (wordCount) device.queue.writeBuffer(buffer, 0, instances);
+      uploadSceneBatches(batches, meshBatches, (offset, words) => device.queue.writeBuffer(buffer, offset, words));
       count = wordCount / wordsPerQuad;
       meshBatches = batches;
       if (settings[0] || settings[3]) uploadMaterials();

@@ -2,7 +2,33 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
 import { cameraProjection, parcelRay, trafficCamera } from './camera.mjs';
-import { pickScene } from './desktop-render.mjs';
+import { pickScene, uploadSceneBatches } from './desktop-render.mjs';
+
+// Apply upload ranges to a local buffer to check both their contents and offsets.
+const batch = (...words) => Uint32Array.from(words);
+const first = batch(10, 11), signal = batch(20, 21), empty = batch();
+const middle = batch(30), fourth = batch(40, 41), last = batch(50);
+const buffer = new Uint32Array(10);
+function uploads(batches, previous) {
+  const writes = [];
+  uploadSceneBatches(batches, previous, (offset, words) => {
+    buffer.set(words, offset / 4);
+    writes.push([offset, Array.from(words)]);
+  });
+  return writes;
+}
+
+const initial = [first, signal, empty, middle, fourth, last];
+assert.deepEqual(uploads(initial, []), [[0, [10, 11, 20, 21, 30, 40, 41, 50]]]);
+const relit = [first, batch(22, 23), empty, middle, fourth, last];
+assert.deepEqual(uploads(relit, initial), [[8, [22, 23]]]);
+assert.deepEqual(uploads(relit, relit), []);
+const shifted = [first, batch(24, 25, 26), empty, middle, batch(42), last];
+assert.deepEqual(uploads(shifted, relit), [[8, [24, 25, 26, 30, 42]]]);
+assert.deepEqual([...buffer.slice(0, 8)], [10, 11, 24, 25, 26, 30, 42, 50]);
+const removed = [first, empty, empty, middle, batch(42), last];
+assert.deepEqual(uploads(removed, shifted), [[8, [30, 42, 50]]]);
+assert.deepEqual([...buffer.slice(0, 5)], [10, 11, 30, 42, 50]);
 
 const path = process.argv[2] ?? 'browser/.build/ur/core.wasm';
 const core = await instantiateUr(readFileSync(path));
