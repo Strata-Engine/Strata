@@ -176,7 +176,10 @@ const preamble = hud.slice(0, starts[0].index).trimEnd()
     return used.length ? `  import ${module}.{${used.join(', ')}}` : '';
   });
 
-emit('browser_hud', browserModule(`${preamble}\n${body}\nend\n`));
+// Distinct names preserve Ur.Sea.forecast's record layout during wasm compilation.
+const browserHud = browserModule(`${preamble}\n${body}\nend\n`)
+  .replace(/(?<![.\w])forecast(?=[ \t]*\()/g, 'finance_forecast');
+emit('browser_hud', browserHud);
 emit('browser_hud_theme', browserModule(source('ui_theme')));
 emit('browser_hud_religion', browserModule(markControls(browserReligionActions(source('religion_ui')), [{
   before: 'fitted(a, x +. 8.0, y +. 6.0, width -. 18.0, 11.0, content, enabled)',

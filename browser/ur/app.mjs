@@ -1401,7 +1401,7 @@ try {
       const notice = readString(core, core.ur_details_message());
       if (committed) {
         refreshToolbar();
-        rebuildScene();
+        rebuildScene(false, false, true);
       }
       if (tool === 0) toolbar.clear();
       if (layer >= 0) toolbar.activate(layer, 7);

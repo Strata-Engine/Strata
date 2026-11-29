@@ -62,6 +62,15 @@ assert.equal(city().tax, tax + 1);
 assert.equal(core.ur_undo_count(), undo);
 assert.equal(clickControl(/^Increase Income tax/, 620)[0], 1);
 assert.equal(city().tax, tax + 2);
+for (const width of [620, 752]) {
+  const quads = render(width);
+  const heading = quads.find(quad => quad.kind === 4 && quad.text === 'Citywide street policies');
+  const religion = quads.find(quad => quad.kind === 5 && quad.text === 'Religion');
+  assert.ok(heading && religion && heading.y >= religion.bottom, 'street heading must clear the Policy navigation buttons');
+}
+const groundRule = city().ground_rule;
+assert.equal(clickControl(/^Next setting:/, 620)[0], 1);
+assert.notEqual(city().ground_rule, groundRule, 'the street-policy button must follow its row');
 click(600, 60);
 assert.equal(core.ur_details_tab(), 11);
 assert.equal(click(255, 301)[0], 1);
