@@ -6,6 +6,42 @@ const wordsPerQuad = 8;
 const atlasSide = 16;
 const mipLevels = 1 + Math.log2(atlasSide);
 const maxQuads = 1 << 20;
+const lightingDefaults = [0, 1, 1, 0, 0, 0, 0, 0];
+const lightingMaxima = [1, 2, 2, 1, 1, 1, 1, 3];
+
+// Index visible voxel faces by chunk and local position. Rays still use the
+// compact occupancy volume, and only read this table once they hit a surface.
+function meshMaterials(words, width, depth) {
+  const chunks = new Map();
+  for (let i = 0; i < words.length; i += wordsPerQuad) {
+    if (words[i + 3]) continue;
+    const word = words[i];
+    const face = (word >>> 25) & 7;
+    if (face >= 6) continue;
+    const x0 = (words[i + 4] | 0) + (word & 31);
+    const y0 = (words[i + 5] | 0) + ((word >>> 5) & 31);
+    const z0 = (words[i + 6] | 0) + ((word >>> 10) & 31);
+    const material = words[i + 1] & 255;
+    const uLength = 1 + ((word >>> 15) & 31);
+    const vLength = 1 + ((word >>> 20) & 31);
+    for (let v = 0; v < vLength; v++) {
+      const y = y0 + (face < 2 ? 0 : v);
+      if (y < 0 || y >= 128) continue;
+      for (let u = 0; u < uLength; u++) {
+        const x = x0 + (face === 2 || face === 3 ? 0 : u);
+        const z = z0 + (face < 2 ? v : face < 4 ? u : 0);
+        if (x < 0 || x >= width * 32 || z < 0 || z >= depth * 32) continue;
+        const chunk = ((z >> 5) * width + (x >> 5)) * 4 + (y >> 5);
+        let entries = chunks.get(chunk);
+        if (!entries) chunks.set(chunk, entries = []);
+        const voxel = ((y & 31) << 10) | ((z & 31) << 5) | (x & 31);
+        entries.push((voxel << 11) | (face << 8) | material);
+      }
+    }
+  }
+  for (const [chunk, entries] of chunks) chunks.set(chunk, Uint32Array.from(entries).sort());
+  return chunks;
+}
 
 // Match Vulkan's linear-filtered sRGB blit when building each atlas level.
 const linearByte = Float64Array.from({ length: 256 }, (_, byte) => {
@@ -62,13 +98,13 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
     layout: 'auto', vertex: { module: shader, entryPoint: 'shadowVertex' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 },
   }) : null;
-  const historyFormat = 'r32uint';
-  const history = rasterSun ? [] : Array.from({ length: 2 }, () => device.createTexture({
+  const historyFormats = ['r32uint', 'rgba16float'];
+  const history = rasterSun ? [] : Array.from({ length: 2 }, () => historyFormats.map(historyFormat => device.createTexture({
     size: [canvas.width, canvas.height], format: historyFormat,
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-  }).createView());
-  const targets = rasterSun ? [{ format }] : [{ format }, { format: historyFormat }];
-  const backgroundTargets = rasterSun ? targets : [{ format }, { format: historyFormat, writeMask: 0 }];
+  }).createView()));
+  const targets = rasterSun ? [{ format }] : [{ format }, ...historyFormats.map(format => ({ format }))];
+  const backgroundTargets = targets.map((target, index) => index ? { ...target, writeMask: 0 } : target);
   const pipeline = await device.createRenderPipelineAsync({
     layout: 'auto', primitive: { topology: 'triangle-list', cullMode: 'back' },
     vertex: { module: shader, entryPoint: 'vertex' },
@@ -77,7 +113,7 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   });
   const seaPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module: shader, entryPoint: 'seaVertex' },
-    fragment: { module: shader, entryPoint: 'seaFragment', targets: backgroundTargets },
+    fragment: { module: shader, entryPoint: rasterSun ? 'rasterSeaFragment' : 'seaFragment', targets: backgroundTargets },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
   });
   const skyPipeline = await device.createRenderPipelineAsync({
@@ -92,12 +128,21 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   const light = makeBuffer(12 * 4, GPUBufferUsage.UNIFORM);
   const lamps = makeBuffer(128 * 8 * 4, GPUBufferUsage.STORAGE);
   const lampCells = makeBuffer(width * depth * 8, GPUBufferUsage.STORAGE);
-  const lampList = makeBuffer((1 << 18) * 4 * 4, GPUBufferUsage.STORAGE);
+  let lampList = makeBuffer(16, GPUBufferUsage.STORAGE);
   const volumeWords = 1092;
   const deckWords = 132;
-  const volumeBuffer = rasterSun ? null : makeBuffer(width * depth * 4 * volumeWords * 4, GPUBufferUsage.STORAGE);
-  const deckBuffer = rasterSun ? null : makeBuffer(width * depth * (8 + 64 + deckWords) * 4, GPUBufferUsage.STORAGE);
+  const volumeBuffer = makeBuffer(rasterSun ? 4 : width * depth * 4 * volumeWords * 4, GPUBufferUsage.STORAGE);
+  const deckBuffer = makeBuffer(rasterSun ? 4 : width * depth * (8 + 64 + deckWords) * 4, GPUBufferUsage.STORAGE);
   const emission = makeBuffer(atlasLayers * 4 * 4, GPUBufferUsage.STORAGE);
+  const lightingBuffer = makeBuffer(8 * 4, GPUBufferUsage.UNIFORM);
+  let materialBuffer = rasterSun ? null : makeBuffer(width * depth * 4 * 8, GPUBufferUsage.STORAGE);
+  const lightingAvailable = Object.freeze(lightingDefaults.map((_, i) => !rasterSun || i === 7));
+  let settings;
+  let lightReach = 4;
+  let staticBatches = [];
+  let meshBatches = [];
+  let indexedMesh;
+  const materialCache = new WeakMap();
   const planning = device.createTexture({
     size: [width, depth], format: 'r8uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
@@ -106,7 +151,12 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   const bind = (pipeline, entries) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });
   const tiles = [{ binding: 2, resource: atlasView }, { binding: 3, resource: nearest },
     { binding: 12, resource: filtered }];
-  const sea = bind(seaPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), ...tiles, planningBinding]);
+  function seaBindings() {
+    const entries = [bufferAt(1, viewBuffer), bufferAt(5, light), ...tiles, planningBinding];
+    if (!rasterSun) entries.push(bufferAt(4, poses), bufferAt(9, emission), bufferAt(13, volumeBuffer),
+      bufferAt(14, deckBuffer), bufferAt(17, lightingBuffer), bufferAt(18, materialBuffer));
+    return bind(seaPipeline, entries);
+  }
   const sky = bind(skyPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light)]);
   function bindings(quads) {
     const geometry = [bufferAt(0, quads), bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light)];
@@ -114,17 +164,105 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       shadow: rasterSun ? bind(shadowPipeline, geometry) : null,
       color: (rasterSun ? [null] : history).map(previous => {
         const color = [bufferAt(0, quads), bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light),
-          ...tiles, bufferAt(8, lamps), bufferAt(9, emission), bufferAt(10, lampCells), bufferAt(11, lampList), planningBinding];
+          ...tiles, bufferAt(8, lamps), bufferAt(9, emission), bufferAt(10, lampCells), bufferAt(11, lampList),
+          planningBinding, bufferAt(13, volumeBuffer), bufferAt(14, deckBuffer), bufferAt(17, lightingBuffer)];
         if (rasterSun) {
           color.push({ binding: 6, resource: shadow }, { binding: 7, resource: shadowSampler });
         } else {
-          color.push(bufferAt(13, volumeBuffer), bufferAt(14, deckBuffer), { binding: 15, resource: previous });
+          color.push({ binding: 15, resource: previous[0] },
+            bufferAt(18, materialBuffer), { binding: 19, resource: previous[1] });
         }
         return bind(pipeline, color);
       }),
     };
   }
-  const stationary = bindings(buffer), moving = bindings(movingBuffer);
+  let sea = seaBindings(), stationary = bindings(buffer), moving = bindings(movingBuffer);
+  function writeStorage(target, data) {
+    if (data.byteLength > target.size) {
+      target.destroy();
+      target = makeBuffer(data.byteLength, GPUBufferUsage.STORAGE);
+    }
+    if (data.byteLength) device.queue.writeBuffer(target, 0, data);
+    return target;
+  }
+  function uploadMaterials() {
+    if (indexedMesh === meshBatches) return;
+    const tableWords = width * depth * 4 * 2;
+    const chunks = new Map();
+    for (const batch of meshBatches) {
+      let indexed = materialCache.get(batch);
+      if (!indexed) {
+        indexed = meshMaterials(batch, width, depth);
+        materialCache.set(batch, indexed);
+      }
+      for (const [cell, entries] of indexed) {
+        const previous = chunks.get(cell);
+        if (!previous) {
+          chunks.set(cell, entries);
+          continue;
+        }
+        const combined = new Uint32Array(previous.length + entries.length);
+        combined.set(previous);
+        combined.set(entries, previous.length);
+        chunks.set(cell, combined.sort());
+      }
+    }
+    const wordCount = [...chunks.values()].reduce((total, entries) => total + entries.length, tableWords);
+    const table = new Uint32Array(wordCount);
+    let offset = tableWords;
+    for (const [cell, entries] of chunks) {
+      table[cell * 2] = offset;
+      table[cell * 2 + 1] = entries.length;
+      table.set(entries, offset);
+      offset += entries.length;
+    }
+    const previous = materialBuffer;
+    materialBuffer = writeStorage(materialBuffer, table);
+    indexedMesh = meshBatches;
+    if (previous !== materialBuffer) {
+      sea = seaBindings();
+      stationary = bindings(buffer);
+      moving = bindings(movingBuffer);
+    }
+  }
+  function uploadLamps() {
+    const cells = Array.from({ length: width * depth }, () => []);
+    for (const batch of staticBatches) {
+      for (let i = 0; i < batch.length; i += 4) {
+        const x = batch[i], z = batch[i + 2];
+        const minX = Math.max(0, Math.floor((x - lightReach) / 8));
+        const maxX = Math.min(width - 1, Math.floor((x + lightReach) / 8));
+        const minZ = Math.max(0, Math.floor((z - lightReach) / 8));
+        const maxZ = Math.min(depth - 1, Math.floor((z + lightReach) / 8));
+        const lamp = batch.subarray(i, i + 4);
+        for (let cz = minZ; cz <= maxZ; cz++) {
+          for (let cx = minX; cx <= maxX; cx++) cells[cx + cz * width].push(lamp);
+        }
+      }
+    }
+    const ranges = new Uint32Array(cells.length * 2);
+    let count = 0;
+    for (const [index, cell] of cells.entries()) {
+      ranges[index * 2] = count;
+      ranges[index * 2 + 1] = cell.length;
+      count += cell.length;
+    }
+    const positions = new Float32Array(count * 4);
+    let offset = 0;
+    for (const cell of cells) {
+      for (const lamp of cell) {
+        positions.set(lamp, offset);
+        offset += 4;
+      }
+    }
+    device.queue.writeBuffer(lampCells, 0, ranges);
+    const previous = lampList;
+    lampList = writeStorage(lampList, positions);
+    if (previous !== lampList) {
+      stationary = bindings(buffer);
+      moving = bindings(movingBuffer);
+    }
+  }
   let movingCount = 0, sunlit = false, shadowDirty = true;
   let count = 0;
   let historyIndex = 0, historyValid = false, movingSun = false;
@@ -136,7 +274,27 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   const cutawayBit = 8;
   const uploadMarks = () => device.queue.writeTexture({ texture: planning }, marks, { bytesPerRow: width }, [width, depth]);
   let previousPreview = null, previousInspection = -1, previousEruption;
-  return {
+  const renderer = {
+    lightingAvailable,
+    setLighting(values) {
+      const next = lightingDefaults.map((value, i) => lightingAvailable[i]
+        ? Math.max(0, Math.min(lightingMaxima[i], Math.trunc(values[i] ?? value) || 0)) : value);
+      if (settings && next.every((value, index) => value === settings[index])) return;
+      const hadMaterials = settings?.[0] || settings?.[3];
+      const resetHistory = !settings || next.slice(0, 3).some((value, i) => value !== settings[i]);
+      settings = next;
+      const [sky, rays, detail, reflections, street, car, building, reach] = settings;
+      traceSide = [4, 2, 1][detail];
+      const metres = 4 * (reach + 1);
+      if (metres !== lightReach) {
+        lightReach = metres;
+        uploadLamps();
+      }
+      if (!hadMaterials && (sky || reflections) && meshBatches.length) uploadMaterials();
+      device.queue.writeBuffer(lightingBuffer, 0, new Uint32Array([sky ? 1 << rays : 0, reflections, street, car,
+        building, metres * 4, 0, 0]));
+      if (resetHistory) historyValid = false;
+    },
     preview(report, inspectedLot, eruption) {
       report ??= null;
       if (report === previousPreview && inspectedLot === previousInspection && eruption === previousEruption) return;
@@ -184,38 +342,8 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       shadowDirty = true;
     },
     staticLights(batches) {
-      const cells = Array.from({ length: width * depth }, () => []);
-      for (const batch of batches) {
-        for (let i = 0; i < batch.length; i += 4) {
-          const x = batch[i], z = batch[i + 2];
-          // A desktop lamp reaches four metres and each parcel is eight metres wide.
-          const minX = Math.max(0, Math.floor((x - 4) / 8));
-          const minZ = Math.max(0, Math.floor((z - 4) / 8));
-          for (let cz = minZ; cz < depth && cz <= Math.floor((z + 4) / 8); cz++) {
-            for (let cx = minX; cx < width && cx <= Math.floor((x + 4) / 8); cx++) {
-              cells[cx + cz * width].push(batch.subarray(i, i + 4));
-            }
-          }
-        }
-      }
-      const ranges = new Uint32Array(cells.length * 2);
-      let count = 0;
-      for (const [index, cell] of cells.entries()) {
-        ranges[index * 2] = count;
-        ranges[index * 2 + 1] = cell.length;
-        count += cell.length;
-      }
-      if (count * 16 > lampList.size) throw new Error('Ur street lighting exceeds the browser lamp capacity.');
-      const positions = new Float32Array(count * 4);
-      let offset = 0;
-      for (const cell of cells) {
-        for (const lamp of cell) {
-          positions.set(lamp, offset);
-          offset += 4;
-        }
-      }
-      device.queue.writeBuffer(lampCells, 0, ranges);
-      if (count) device.queue.writeBuffer(lampList, 0, positions);
+      staticBatches = batches;
+      uploadLamps();
     },
     frame(words, lighting, headlights) {
       movingCount = words.length / wordsPerQuad;
@@ -279,13 +407,14 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       }
       if (wordCount) device.queue.writeBuffer(buffer, 0, instances);
       count = wordCount / wordsPerQuad;
+      meshBatches = batches;
+      if (settings[0] || settings[3]) uploadMaterials();
       historyValid = false;
       shadowDirty = true;
     },
-    setTraceDetail(value) { traceSide = [4, 2, 1][value]; },
     historyState(sameCamera) { return [Number(historyValid), movingSun ? 4 : 64, Number(sameCamera), traceSide]; },
-    historyAttachment() {
-      return { view: history[1 - historyIndex], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] };
+    historyAttachments() {
+      return history[1 - historyIndex].map(view => ({ view, loadOp: 'clear', storeOp: 'store' }));
     },
     draw(pass) {
       pass.setPipeline(pipeline);
@@ -306,6 +435,8 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
     },
     pick(u, v, camera, aspect) { return pickScene(parcels, width, depth, u, v, camera, staticPoses, aspect, pickState); },
   };
+  renderer.setLighting(lightingDefaults);
+  return renderer;
 }
 
 export function pickScene(parcels, width, depth, u, v, camera, staticPoses, aspect, { minY = 0, maxY = 6, cutMask } = {}) {

@@ -1,4 +1,4 @@
-import { desktopRenderer } from './desktop-render.mjs?v=9';
+import { desktopRenderer } from './desktop-render.mjs?v=10';
 import { cameraProjection } from './camera.mjs';
 import { withDeadline } from './core.mjs?v=7';
 
@@ -165,7 +165,7 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
       view: context.getCurrentTexture().createView(),
       clearValue: { r: 0.075, g: 0.29, b: 0.37, a: 1 }, loadOp: 'clear', storeOp: 'store',
     }];
-    if (isRelief && !rasterSun) attachments.push(desktop.historyAttachment());
+    if (isRelief && !rasterSun) attachments.push(...desktop.historyAttachments());
     const pass = encoder.beginRenderPass({ colorAttachments: attachments, depthStencilAttachment: {
       view: depthTexture.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard',
     } });

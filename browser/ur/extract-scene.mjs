@@ -27,7 +27,7 @@ function include(name) {
 for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 'occupied', 'high_ground',
   'bridge_deck', 'deck_mesh', 'deck_rotation', 'deck_shadow', 'lighting_on', 'sign_parts', 'new_weather',
   'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh',
-  'section_heights', 'section_tunnel']) include(name);
+  'section_heights', 'section_tunnel', 'road_snap']) include(name);
 // Distinct names keep the transpiled FFI calls from resolving to other modules' helpers.
 const adapters = {
   set_fog: 'browser_fog', set_sun: 'browser_sun', headlight: 'browser_headlight',
@@ -38,6 +38,26 @@ const adapters = {
 const emissive = [...definition('palette').matchAll(
   /^(?: +)(\d+) -> Strata\.Blocks\.with_emission\(d, (\d+), (\d+), (\d+), (\d+)\)/gm)];
 assert.ok(emissive.length, 'Ur.Scene has no emissive materials');
+// The desktop piece walk paints a material volume. The browser records its
+// occupancy and lamp voxels separately while using the same clipped geometry.
+function browserPieces() {
+  const source = definition('pieces');
+  const paint = /          let emissive = [^\n]+\n          let volume_piece = [^\n]+\n          let a = paint\(a, volume_piece, low, high, p\.x, p\.z\)/;
+  const lamp = /          -- Write the lamp[^\n]+\n          if ([^\n]+) do\n            let \(m, a\) = pieces\([^\n]+\)\n            (let index = [^\n]+)\n            \(m, NativeArray\.set_u8\(a, index, p\.material \+ 1\)\)/;
+  assert.match(source, paint, 'Ur.Scene.pieces no longer paints an occupancy volume');
+  assert.match(source, lamp, 'Ur.Scene.pieces no longer writes its lamp voxel separately');
+  return source
+    .replace('a : NativeU8Arr, ', '')
+    .replace('y : Int, window', 'x : Int, y : Int, z : Int, window')
+    .replace(' : (Ur.SceneMesh.Mesh, NativeU8Arr)', ' : Ur.SceneMesh.Mesh')
+    .replace('Nil -> (m, a)', 'Nil -> m')
+    .replace(paint, '          if y < 128 do browser_volume_box(p.x, low, p.z, p.w, high, p.d) else () end')
+    .replace(lamp, `          if $1 do
+            $2
+            browser_static_lamp(x, y, z, index, p.material, if every do 1 else 0 end)
+            pieces(m, rest, x, y, z, window || use_window, shop || use_shop, every)`)
+    .replaceAll('pieces(m, a, rest, y,', 'pieces(m, rest, x, y, z,');
+}
 const adapted = names.filter(name => functions.has(name)).map(name => {
   if (Object.hasOwn(local, name)) return local[name];
   let source = definition(name);
@@ -65,7 +85,7 @@ writeFileSync(output, `mod Ur.BrowserScene do
   alias Ur.Landscape as L
   alias Ur.Architecture as A
   import Ur.SceneMesh.{empty, face, box, vehicle_body}
-${['Lighting', 'CarPose', 'RaisedDeck'].map(name => definition(name, 'type')).join('\n')}
+${['Lighting', 'CarPose', 'RaisedDeck', 'Projection'].map(name => definition(name, 'type')).join('\n')}
   extern "browser_scene" : Cap(IO.Foreign) do
     fn browser_mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
     fn browser_emission(id : Int, r : Int, g : Int, b : Int, strength : Int) : Unit = "ur_scene_emission"
@@ -82,7 +102,8 @@ ${['Lighting', 'CarPose', 'RaisedDeck'].map(name => definition(name, 'type')).jo
     fn browser_deck(slot : Int, shape : NativeU8Arr, x : Int, y : Int, z : Int) : Unit = "ur_scene_deck"
     fn browser_changed_lot(lot : Int) : Unit = "ur_scene_changed_lot"
     fn browser_cut_lot(lot : Int) : Unit = "ur_scene_cut_lot"
-    fn browser_static_lamp(x : Int, y : Int, z : Int, material : Int) : Unit = "ur_scene_static_lamp"
+    fn browser_static_lamp(x : Int, y : Int, z : Int, index : Int, material : Int, every : Int) : Unit = "ur_scene_static_lamp"
+    fn browser_flush_lamps(x : Int, y : Int, z : Int) : Unit = "ur_scene_flush_lamps"
     fn browser_footprint(slot : Int, x : Float, y : Float, z : Float, dx : Float, dz : Float, length : Float, width : Float) : Unit = "ur_scene_footprint"
     fn browser_night() : Int = "ur_scene_night"
     fn browser_failed() : Unit = "ur_scene_failed"
@@ -127,35 +148,19 @@ ${emissive.map(([, id, r, g, b, strength]) => `    browser_emission(${id}, ${r},
     end
   end
 
-  fn add_pieces(m : Ur.SceneMesh.Mesh, parts : List(Ur.Architecture.Piece), x : Int, y : Int, z : Int, window : Bool, shop : Bool) : Ur.SceneMesh.Mesh do
-    match parts do
-      Nil -> m
-      Cons(p, rest) ->
-        let low = S.clamp(p.y - y, 0, 32)
-        let high = S.clamp(p.y + p.h - y, 0, 32)
-        let m = if low < high do
-          if y < 128 do browser_volume_box(p.x, low, p.z, p.w, high, p.d) else () end
-          box(m, p.x, low, p.z, p.w, high - low, p.d, p.material)
-        else m end
-        let use_window = low < high && p.material == 26 && !window
-        let use_shop = low < high && p.material == 27 && !shop
-        if low < high && (use_window || use_shop || p.material == 28) do
-          browser_static_lamp(x + p.x + p.w / 2, y + low + (high - low) / 2, z + p.z + p.d / 2, p.material)
-        else () end
-        add_pieces(m, rest, x, y, z, window || use_window, shop || use_shop)
-    end
-  end
+${browserPieces()}
 
-  fn layers(c : Ur.Sim.City, x : Int, z : Int, hs : NativeIntArr, peak : Int, parts : List(Ur.Architecture.Piece), layer : Int) : Unit do
+  fn layers(c : Ur.Sim.City, x : Int, z : Int, hs : NativeIntArr, peak : Int, parts : List(Ur.Architecture.Piece), layer : Int, every : Bool) : Unit do
     if layer >= 6 do () else
       let y = layer * 32
       if peak > y || occupied(parts, y) do
         if layer < 4 do browser_volume_begin(x, y, z, hs) else () end
         let volcanic = S.volcanic_highland(c, x / 32, z / 32)
-        let m = add_pieces(surface(c, empty(), hs, x, z, volcanic, y, 0), parts, x, y, z, false, false)
+        let m = pieces(surface(c, empty(), hs, x, z, volcanic, y, 0), parts, x, y, z, false, false, every)
+        if every do browser_flush_lamps(x, y, z) else () end
         browser_mesh(x, y, z, m.words, m.quads)
       else () end
-      layers(c, x, z, hs, peak, parts, layer + 1)
+      layers(c, x, z, hs, peak, parts, layer + 1, every)
     end
   end
 
@@ -175,19 +180,19 @@ ${emissive.map(([, id, r, g, b, strength]) => `    browser_emission(${id}, ${r},
     end
   end
 
-  fn relight(c : Ur.Sim.City, power : Ur.Sim.UtilityDelivery, controls : NativeIntArr, before : Int, after : Int, before_tick : Int, after_tick : Int, lot : Int) : Unit do
+  fn relight(c : Ur.Sim.City, power : Ur.Sim.UtilityDelivery, controls : NativeIntArr, before : Int, after : Int, before_tick : Int, after_tick : Int, window_lamps_changed : Bool, lot : Int) : Unit do
     if !S.valid(lot) do () else
       let old = lighting_on(c, lot, { hour: before, electric: power })
       let now = lighting_on(c, lot, { hour: after, electric: power })
       let signal_changed = before_tick != after_tick && S.get(controls, lot) == 2 &&
         (S.signal_green(lot, 0, before_tick) != S.signal_green(lot, 0, after_tick) ||
          S.signal_green(lot, 2, before_tick) != S.signal_green(lot, 2, after_tick))
-      if old != now || signal_changed do browser_changed_lot(lot) else () end
-      relight(c, power, controls, before, after, before_tick, after_tick, lot + 1)
+      if old != now || signal_changed || (window_lamps_changed && now % 4 != 0) do browser_changed_lot(lot) else () end
+      relight(c, power, controls, before, after, before_tick, after_tick, window_lamps_changed, lot + 1)
     end
   end
 
-  fn batch(c : Ur.Sim.City, power : Ur.Sim.UtilityDelivery, controls : NativeIntArr, hour : Int, tick : Int, i : Int, remaining : Int, side : Int) : Unit do
+  fn batch(c : Ur.Sim.City, power : Ur.Sim.UtilityDelivery, controls : NativeIntArr, hour : Int, tick : Int, i : Int, remaining : Int, side : Int, window_lamps : Bool) : Unit do
     if remaining <= 0 || !S.valid(i) do () else
       let x = i % S.width() * 32
       let z = i / S.width() * 32
@@ -203,11 +208,11 @@ ${emissive.map(([, id, r, g, b, strength]) => `    browser_emission(${id}, ${r},
         let hs = if side > 0 do section_heights(c, x, z, hs, 0, side) else hs end
         let lighting = lighting_on(c, i, { hour: hour, electric: power })
         let parts = sign_parts(c, i, S.get(controls, i), tick, 0, L.structures(c, i, lighting))
-        layers(c, x, z, hs, high_ground(hs, 0, 0), parts, 0)
+        layers(c, x, z, hs, high_ground(hs, 0, 0), parts, 0, window_lamps && lighting % 4 != 0)
       end
       let source = S.grade_source(c, i)
       if S.grade_kind(c, source) == 1 && S.grade_link(c, source, S.grade_peer(c, source)) do overpass(c, i) else () end
-      batch(c, power, controls, hour, tick, i + 1, remaining - 1, side)
+      batch(c, power, controls, hour, tick, i + 1, remaining - 1, side, window_lamps)
     end
   end
 end
