@@ -1,15 +1,10 @@
 import { desktopRenderer } from './desktop-render.mjs?v=13';
 import { webglRenderer } from './webgl-render.mjs?v=3';
 import { cameraProjection } from './camera.mjs?v=2';
-import { withDeadline } from './core.mjs?v=9';
-
-async function webgpuDevice() {
-  const adapter = await navigator.gpu?.requestAdapter();
-  return adapter ? adapter.requestDevice() : null;
-}
+import { configureWebGPUCanvas, requestWebGPUDevice, withDeadline } from '../host.mjs';
 
 export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers) {
-  const device = await withDeadline(webgpuDevice(), 3000, 'WebGPU did not respond.').catch(() => null);
+  const device = await withDeadline(requestWebGPUDevice(), 3000, 'WebGPU did not respond.').catch(() => null);
   if (device) {
     try {
       const attach = await withDeadline(prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayers),
@@ -63,8 +58,7 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
   }
 
   return target => {
-    context = target;
-    context.configure({ device, format });
+    context = configureWebGPUCanvas(target, device, format);
     device.addEventListener('uncapturederror', event => console.error(event.error.message));
     return Object.assign(render, { desktop, backend: 'webgpu' });
   };

@@ -22,8 +22,11 @@ for (let i = 0; i < 3; i++) {
 }
 assert.deepEqual(mesh(), reference.subarray(28));
 const oldBuffer = core.memory.buffer;
+const initialReserve = core.mesh_heap_high_water();
 core.memory.grow(1);
 assert.equal(oldBuffer.byteLength, 0);
+assert.equal(core.mesh_heap_high_water(), initialReserve);
+assert.throws(() => core.memory.grow(512), RangeError, '32 MiB linear-memory limit');
 assert.deepEqual(mesh(), reference.subarray(28));
 console.log(`Native/WASM parity: 3 noise samples, ${count / 8} ordered quads, memory growth`);
 
@@ -47,7 +50,8 @@ assert.notDeepEqual(mesh(), reference.subarray(28));
 edit(remove);
 assert.deepEqual(mesh(), reference.subarray(28));
 
-const baseline = core.mesh_heap_high_water();
+const baselineReserve = core.mesh_heap_high_water();
+assert.ok(baselineReserve > 0);
 const memory = core.memory.buffer.byteLength;
 for (let i = 0; i < 10_000; i++) {
   const held = i % 2 === 0 ? 1 << 3 : 1 << 1;
@@ -55,10 +59,10 @@ for (let i = 0; i < 10_000; i++) {
   assert.equal(core.step(1000 / 60, held, pressed, 0, 0), pressed ? 1 : 0);
 }
 assert.equal(core.mesh_revision(), initial + 102);
-assert.equal(core.mesh_heap_high_water(), baseline);
+assert.equal(core.mesh_heap_high_water(), baselineReserve);
 assert.equal(core.memory.buffer.byteLength, memory);
 assert.deepEqual(mesh(), reference.subarray(28));
-console.log(`10,000 steps with 100 edits: peak scratch ${baseline} bytes, linear memory ${memory} bytes`);
+console.log(`10,000 steps with 100 edits: mesh heap reserve ${baselineReserve} bytes, linear memory ${memory} bytes`);
 
 // Fly a serpentine path over all 32×32 columns and remove one voxel per
 // column. A 62.5 ms strafe advances half a voxel. A 90° yaw turns the strafe
@@ -181,14 +185,14 @@ function roundTrip() {
 }
 roundTrip();
 const steadyPages = streamed.memory.buffer.byteLength;
-const steadyScratch = streamed.mesh_heap_high_water();
+const steadyReserve = streamed.mesh_heap_high_water();
 for (let trip = 0; trip < 3; trip++) {
   roundTrip();
   assert.equal(streamed.memory.buffer.byteLength, steadyPages);
-  assert.equal(streamed.mesh_heap_high_water(), steadyScratch);
+  assert.equal(streamed.mesh_heap_high_water(), steadyReserve);
 }
 timings.sort((a, b) => a - b);
-console.log(`Streaming: 4 round trips, ${replacements} mesh jobs, ${steadyPages} bytes WASM, ${steadyScratch} bytes scratch`);
+console.log(`Streaming: 4 round trips, ${replacements} mesh jobs, ${steadyPages} bytes WASM, ${steadyReserve} bytes mesh heap reserve`);
 console.log(`Node chunk work: p95 ${timings[Math.ceil(timings.length * 0.95) - 1].toFixed(2)} ms, max ${timings.at(-1).toFixed(2)} ms`);
 
 const restored = new WebAssembly.Instance(module).exports;

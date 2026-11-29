@@ -1,3 +1,6 @@
+import { instantiateGame } from '../host.mjs';
+export { withDeadline } from '../host.mjs';
+
 const detailsFont = '"Ur Noto Sans", "Noto Sans", sans-serif';
 let detailsMeasureContext;
 
@@ -77,22 +80,9 @@ export async function instantiateUr(source) {
       },
     },
   };
-  let binary = source;
-  if (source instanceof Response) {
-    if (!source.ok) throw new Error('Could not download the Ur game.');
-    binary = await source.arrayBuffer();
-  }
-  const { instance } = await WebAssembly.instantiate(binary, imports);
-  memory = instance.exports.memory;
-  return instance.exports;
-}
-
-export function withDeadline(promise, milliseconds, message) {
-  let timer;
-  const timeLimit = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), milliseconds);
-  });
-  return Promise.race([promise, timeLimit]).finally(() => clearTimeout(timer));
+  const core = await instantiateGame(source, imports, 'Could not download the Ur game.');
+  memory = core.memory;
+  return core;
 }
 
 const abiVersion = 1;

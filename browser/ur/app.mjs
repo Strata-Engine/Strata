@@ -89,7 +89,7 @@ try {
   }
   const comparison = params.has('compare');
   if (comparison) document.body.classList.add('comparison');
-  const response = fetch(new URL('../.build/ur/core.wasm', import.meta.url), { cache: 'no-cache' });
+  const response = fetch(new URL('../assets/core.wasm', import.meta.url), { cache: 'no-cache' });
   const core = await withDeadline(response.then(instantiateUr), 30000, 'Downloading Ur took too long.');
   const commands = bindCommands(core);
   const saves = bindSaves(core);
