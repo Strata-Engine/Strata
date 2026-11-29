@@ -436,7 +436,6 @@ try {
     if (animationFailed || failed) return;
     if (!comparison) requestAnimationFrame(animate);
     if (settling || document.hidden || !meshBatches) { lastFrame = undefined; return; }
-    if (lastFrame !== undefined && now - lastFrame < 50) return;
     const dt = lastFrame === undefined || gameMenu.isOpen() || pointer || pendingCut || saving || loading
       ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
     lastFrame = now;
@@ -450,7 +449,9 @@ try {
       const emergency = core.ur_active_emergencies();
       if (dt > 0 && speed > 0 && emergency) {
         core.ur_set_street_clock(clock);
-        if (core.ur_step_emergencies(Math.round(dt * 1000), 0)) {
+        // Round the endpoints to avoid accumulating sub-millisecond drift.
+        const milliseconds = Math.round(now) - Math.round(now - dt * 1000);
+        if (core.ur_step_emergencies(milliseconds, 0)) {
           refreshToolbar();
           refreshInspection();
           rebuildScene();
@@ -1505,7 +1506,8 @@ try {
     hovered = -1;
     parcel.textContent = '';
     if (cutSide() !== requestedCutSide) rebuildScene();
-    draw();
+    if (failed || animationFailed) draw();
+    else if (inspectedLot >= 0) placeInspection(snapshot().parcels);
   }
   function moveMap(previous, current) {
     if (failed || settling || loading || saving || gameMenu.isOpen()) return;
