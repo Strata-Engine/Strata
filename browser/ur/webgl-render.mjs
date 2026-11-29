@@ -1,5 +1,5 @@
 import { cameraProjection } from './camera.mjs';
-import { indexSceneBatches, makeParcelOverlay, pickScene, uploadSceneBatches, wordsPerQuad } from './desktop-render.mjs?v=12';
+import { drawVisibleSceneRanges, indexSceneBatches, makeParcelOverlay, pickScene, uploadSceneBatches, wordsPerQuad } from './desktop-render.mjs?v=13';
 
 const poseWidth = 256;
 const poseRows = Math.ceil(17001 * 2 / poseWidth);
@@ -206,12 +206,17 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
     const buffer = gl.createBuffer();
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    function instanceOffset(first) {
+      const stride = wordsPerQuad * 4;
+      gl.vertexAttribIPointer(0, 4, gl.UNSIGNED_INT, stride, first * stride);
+      gl.vertexAttribIPointer(1, 4, gl.INT, stride, first * stride + 16);
+    }
     for (let attribute = 0; attribute < 2; attribute++) {
       gl.enableVertexAttribArray(attribute);
-      gl.vertexAttribIPointer(attribute, 4, attribute ? gl.INT : gl.UNSIGNED_INT, wordsPerQuad * 4, attribute * 16);
       gl.vertexAttribDivisor(attribute, 1);
     }
-    let count = 0, capacity = 0;
+    instanceOffset(0);
+    let count = 0, capacity = 0, firstInstance = 0;
     return {
       replace(batches, previous) {
         const wordCount = batches.reduce((total, words) => total + words.length, 0);
@@ -232,16 +237,27 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
         gl.bufferData(gl.ARRAY_BUFFER, words, usage);
         count = words.length / wordsPerQuad;
       },
-      draw() {
+      draw(ranges, projection) {
         if (!count) return;
         gl.bindVertexArray(vao);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        if (!ranges) {
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+          return;
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        drawVisibleSceneRanges(ranges, projection, (first, visible) => {
+          if (first !== firstInstance) {
+            instanceOffset(first);
+            firstInstance = first;
+          }
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, visible);
+        });
       },
     };
   }
 
   const terrain = mesh(gl.STATIC_DRAW), moving = mesh(gl.DYNAMIC_DRAW);
-  let meshBatches = [];
+  let meshBatches = [], terrainRanges = [];
   const empty = gl.createVertexArray();
   gl.vertexAttribI4ui(0, 0, 0, 0, 0);
   gl.vertexAttribI4i(1, 0, 0, 0, 0);
@@ -292,7 +308,7 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
     },
     replace(batches, landingLots) {
       overlay.landings(landingLots);
-      indexSceneBatches(parcels, width, batches, pickState);
+      terrainRanges = indexSceneBatches(parcels, width, batches, pickState);
       terrain.replace(batches, meshBatches);
       meshBatches = batches;
     },
@@ -321,7 +337,7 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.uniform1i(sea, 0);
     gl.enable(gl.CULL_FACE);
-    terrain.draw();
+    terrain.draw(terrainRanges, view);
     moving.draw();
   }
 
