@@ -1,5 +1,5 @@
-import { desktopRenderer } from './desktop-render.mjs?v=12';
-import { webglRenderer } from './webgl-render.mjs?v=2';
+import { desktopRenderer } from './desktop-render.mjs?v=13';
+import { webglRenderer } from './webgl-render.mjs?v=3';
 import { cameraProjection } from './camera.mjs?v=2';
 import { withDeadline } from './core.mjs?v=9';
 
@@ -28,6 +28,7 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
   const format = navigator.gpu.getPreferredCanvasFormat();
   let context;
   const view = new Float32Array(36);
+  const projection = view.subarray(4, 20);
   const viewBuffer = device.createBuffer({ size: view.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const depthTexture = device.createTexture({
     size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT,
@@ -56,7 +57,7 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
     const pass = encoder.beginRenderPass({ colorAttachments: attachments, depthStencilAttachment: {
       view: depthTexture.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard',
     } });
-    desktop.draw(pass);
+    desktop.draw(pass, projection);
     pass.end();
     device.queue.submit([encoder.finish()]);
   }

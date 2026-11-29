@@ -121,21 +121,42 @@ const sceneBatchIndexes = new WeakMap();
 function indexSceneBatch(words, width) {
   const cached = sceneBatchIndexes.get(words);
   if (cached?.width === width) return cached;
-  const index = { width, minY: 0, maxY: 6, lots: [] };
+  const index = { width, minY: 0, maxY: 6, lots: [], bounds: null };
+  let positioned = false;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   const lotOf = offset => words[offset + 4] / 32 + width * words[offset + 6] / 32;
   for (let start = 0; start < words.length;) {
     const lot = lotOf(start);
     let end = start + wordsPerQuad;
     while (end < words.length && lotOf(end) === lot) end += wordsPerQuad;
     for (let i = start; i < end; i += wordsPerQuad) {
-      if (words[i + 3]) continue;
-      const base = (words[i + 5] | 0) / 32;
-      index.minY = Math.min(index.minY, base);
-      // A quad can reach across two 32-voxel layers.
-      index.maxY = Math.max(index.maxY, base + 2);
+      if (words[i + 3]) {
+        positioned = true;
+        continue;
+      }
+      const x = (words[i + 4] | 0) / 4, y = (words[i + 5] | 0) / 4, z = (words[i + 6] | 0) / 4;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      minZ = Math.min(minZ, z);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+      maxZ = Math.max(maxZ, z);
     }
     index.lots.push([lot, words.subarray(start, end)]);
     start = end;
+  }
+  index.minY = Math.min(0, minY / 8);
+  index.maxY = Math.max(6, maxY / 8 + 2);
+  if (!positioned && words.length) {
+    // Local coordinates and quad spans each use five bits in quarter metres.
+    // Include room for both and for the vertex drop on sloping faces.
+    const lowY = minY - 0.25;
+    const highX = maxX + 16, highY = maxY + 16, highZ = maxZ + 16;
+    index.bounds = [
+      (minX + highX) / 2, (lowY + highY) / 2, (minZ + highZ) / 2,
+      (highX - minX) / 2, (highY - lowY) / 2, (highZ - minZ) / 2,
+    ];
   }
   sceneBatchIndexes.set(words, index);
   return index;
@@ -145,12 +166,42 @@ export function indexSceneBatches(parcels, width, batches, pickState) {
   parcels.clear();
   pickState.minY = 0;
   pickState.maxY = 6;
+  const ranges = [];
+  let first = 0;
   for (const words of batches) {
-    const { minY, maxY, lots } = indexSceneBatch(words, width);
+    if (!words.length) continue;
+    const { minY, maxY, lots, bounds } = indexSceneBatch(words, width);
     pickState.minY = Math.min(pickState.minY, minY);
     pickState.maxY = Math.max(pickState.maxY, maxY);
     for (const [lot, slice] of lots) parcels.set(lot, slice);
+    const count = words.length / wordsPerQuad;
+    ranges.push({ first, count, bounds });
+    first += count;
   }
+  return ranges;
+}
+
+function outsideClip(bounds, projection, row) {
+  const [x, y, z, radiusX, radiusY, radiusZ] = bounds;
+  const a = projection[row], b = projection[row + 1], c = projection[row + 2];
+  const centre = a * x + b * y + c * z + projection[row + 3];
+  const radius = Math.abs(a) * radiusX + Math.abs(b) * radiusY + Math.abs(c) * radiusZ;
+  return Math.abs(centre) > 1.001 + radius;
+}
+
+export function drawVisibleSceneRanges(ranges, projection, draw) {
+  let first = 0, count = 0;
+  for (const range of ranges) {
+    // Posed batches are kept because their positions are applied by the shader.
+    if (range.bounds && (outsideClip(range.bounds, projection, 4) || outsideClip(range.bounds, projection, 8))) continue;
+    if (first + count !== range.first) {
+      if (count) draw(first, count);
+      first = range.first;
+      count = 0;
+    }
+    count += range.count;
+  }
+  if (count) draw(first, count);
 }
 
 // Unchanged batches are shared by identity. If one changes length, upload
@@ -386,6 +437,7 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
   }
   let movingCount = 0, sunlit = false, shadowDirty = true;
   let count = 0;
+  let terrainRanges = [];
   let historyIndex = 0, historyValid = false, movingSun = false;
   let lastSun;
   const parcels = new Map();
@@ -490,7 +542,7 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
       const wordCount = batches.reduce((total, words) => total + words.length, 0);
       if (wordCount / wordsPerQuad > maxQuads) throw new Error('Ur scene exceeds the browser mesh capacity.');
       overlay.landings(landingLots);
-      indexSceneBatches(parcels, width, batches, pickState);
+      terrainRanges = indexSceneBatches(parcels, width, batches, pickState);
       uploadSceneBatches(batches, meshBatches, (offset, words) => device.queue.writeBuffer(buffer, offset, words));
       count = wordCount / wordsPerQuad;
       meshBatches = batches;
@@ -502,11 +554,11 @@ export async function desktopRenderer(device, format, viewBuffer, width, depth, 
     historyAttachments() {
       return history[1 - historyIndex].map(view => ({ view, loadOp: 'clear', storeOp: 'store' }));
     },
-    draw(pass) {
+    draw(pass, projection) {
       pass.setPipeline(pipeline);
       if (count) {
         pass.setBindGroup(0, stationary.color[historyIndex]);
-        pass.draw(6, count);
+        drawVisibleSceneRanges(terrainRanges, projection, (first, visible) => pass.draw(6, visible, 0, first));
       }
       if (movingCount) {
         pass.setBindGroup(0, moving.color[historyIndex]);

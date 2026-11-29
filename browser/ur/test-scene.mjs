@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
 import { cameraProjection, parcelRay, trafficCamera } from './camera.mjs';
-import { pickScene, uploadSceneBatches } from './desktop-render.mjs';
+import { drawVisibleSceneRanges, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
 const batch = (...words) => Uint32Array.from(words);
@@ -29,6 +29,28 @@ assert.deepEqual([...buffer.slice(0, 8)], [10, 11, 24, 25, 26, 30, 42, 50]);
 const removed = [first, empty, empty, middle, batch(42), last];
 assert.deepEqual(uploads(removed, shifted), [[8, [30, 42, 50]]]);
 assert.deepEqual([...buffer.slice(0, 5)], [10, 11, 30, 42, 50]);
+
+const quad = (x, y, z, pose = 0) => batch(0, 0, 0, pose, x * 4, y * 4, z * 4, 0);
+const edge = quad(32, 0, 0);
+const twoAtEdge = Uint32Array.from([...edge, ...edge]);
+const parcels = new Map();
+const pickBounds = {};
+const ranges = indexSceneBatches(parcels, 60, [
+  quad(-80, 0, 0),
+  quad(0, 0, 0),
+  empty,
+  twoAtEdge,
+  quad(96, 80, 0),
+  quad(80, 0, 0, 1),
+  quad(8, -44, 0),
+], pickBounds);
+const clipProjection = new Float32Array(16);
+clipProjection[4] = clipProjection[9] = 1 / 32;
+const draws = [];
+drawVisibleSceneRanges(ranges, clipProjection, (first, count) => draws.push([first, count]));
+assert.deepEqual(draws, [[1, 3], [5, 2]], 'keep edge, posed and partly visible batches in buffer order');
+assert.ok(parcels.has(12), 'the picking index retains offscreen geometry');
+assert.equal(pickBounds.minY, -5.5, 'culling preserves the cutaway picking bounds');
 
 const path = process.argv[2] ?? 'browser/.build/ur/core.wasm';
 const core = await instantiateUr(readFileSync(path));
