@@ -80,6 +80,7 @@ static int32_t sand_day;
 static int sea_storms = 2;
 static int next_sea_storms;
 static int new_region_seed;
+static int new_scenario;
 static int64_t region_seed = -1;
 enum { REGION_OPTIONS = 8 };
 static int region_options[REGION_OPTIONS];
@@ -118,6 +119,7 @@ int64_t ur_end_parcel(void) { return end_parcel; }
 void ur_crossing_built(int64_t built) { crossing_built = built != 0; }
 void *ur_load(void) { return city; }
 int64_t ur_new_region_seed(void) { return new_region_seed; }
+int64_t ur_new_scenario(void) { return new_scenario; }
 int64_t ur_region_option(int64_t index) { return region_options[index]; }
 void ur_hold_region(void *next) { city = next; }
 int64_t ur_next_sea_storms(void) { return next_sea_storms; }
@@ -1162,18 +1164,7 @@ EXPORT(ur_scene_emission_ptr) uintptr_t ur_scene_emission_ptr(void) { return (ui
 EXPORT(ur_initial_clock) int ur_initial_clock(void) { return initial_clock; }
 EXPORT(ur_scene_lamps) uintptr_t ur_scene_lamps(void) { return (uintptr_t)lamps; }
 
-EXPORT(ur_start_region) int ur_start_region(int seed, int size, int islands, int temperature, int founders,
-                                           int mountains, int rainfall, int resources, int storms) {
-    if (settling || seed < 0 || seed > 2147483646 ||
-        islands < 1 || islands > 4 || founders < 16 || founders > 48 || founders % 8 != 0 ||
-        size < 0 || size > 4 || temperature < 0 || temperature > 4 || mountains < 0 || mountains > 4 ||
-        rainfall < 0 || rainfall > 4 || resources < 0 || resources > 4 || storms < 0 || storms > 4) return 0;
-
-    /* The native setup array stores Resources at 4 and Mountains at 6. */
-    const int options[REGION_OPTIONS] = { size, islands, temperature, founders, resources, rainfall, mountains, storms };
-    memcpy(region_options, options, sizeof options);
-    new_region_seed = seed;
-
+static int start_region(void) {
     city = motion = day_work = coast = coast_work = emergency_coast = restore_trips = restore_route = NULL;
     reset_details();
     undo_count = wave_samples = 0;
@@ -1198,6 +1189,27 @@ EXPORT(ur_start_region) int ur_start_region(int seed, int size, int islands, int
     do { run_command(SURVEY_REGION_COMMAND); } while (coast_work);
     street_clock = clock_phase = prior_phase = initial_clock / 1000.0;
     return 1;
+}
+
+EXPORT(ur_start_region) int ur_start_region(int seed, int size, int islands, int temperature, int founders,
+                                           int mountains, int rainfall, int resources, int storms) {
+    if (settling || seed < 0 || seed > 2147483646 ||
+        islands < 1 || islands > 4 || founders < 16 || founders > 48 || founders % 8 != 0 ||
+        size < 0 || size > 4 || temperature < 0 || temperature > 4 || mountains < 0 || mountains > 4 ||
+        rainfall < 0 || rainfall > 4 || resources < 0 || resources > 4 || storms < 0 || storms > 4) return 0;
+
+    /* The native setup array stores Resources at 4 and Mountains at 6. */
+    const int options[REGION_OPTIONS] = { size, islands, temperature, founders, resources, rainfall, mountains, storms };
+    memcpy(region_options, options, sizeof options);
+    new_region_seed = seed;
+    new_scenario = 0;
+    return start_region();
+}
+
+EXPORT(ur_start_scenario) int ur_start_scenario(int scenario) {
+    if (settling || scenario < 1 || scenario > 3) return 0;
+    new_scenario = scenario;
+    return start_region();
 }
 
 /* The freestanding March runtime lowers these operations to libm. */

@@ -2,7 +2,7 @@ import { makeRenderer } from './render.mjs?v=16';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
-import { makeGameMenu } from './game-menu.mjs?v=2';
+import { makeGameMenu } from './game-menu.mjs?v=3';
 import { readSavedCity, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
@@ -582,6 +582,18 @@ try {
     try {
       if (!core.ur_start_region(...settings)) return false;
       resetCity(null, foundingMessage);
+      return true;
+    } catch (error) {
+      stopSimulation(error);
+      return false;
+    }
+  }
+
+  function startScenario(scenario, briefing) {
+    try {
+      if (!core.ur_start_scenario(scenario)) return false;
+      const [cx, cz, zoom, yaw] = new Float64Array(core.memory.buffer, core.ur_saved_camera(), 4);
+      resetCity({ cx, cz, zoom, yaw }, briefing);
       return true;
     } catch (error) {
       stopSimulation(error);
@@ -1417,7 +1429,7 @@ try {
   }
 
   const gameMenu = makeGameMenu(document.querySelector('#game-menu'), {
-    saved: savedCity, canSave, create: newRegion, save: saveCity, load: loadBrowserCity,
+    saved: savedCity, canSave, create: newRegion, startScenario, save: saveCity, load: loadBrowserCity,
     seaLevel: () => core.ur_sea_storms(),
     setSea: level => core.ur_set_sea_storms(level),
     regionSeed: () => core.ur_region_seed(),

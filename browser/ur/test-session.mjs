@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
+import { readInspector } from './inspector.mjs';
 
 const wasm = readFileSync(process.argv[2] ?? 'browser/.build/ur/core.wasm');
 const decoder = new TextDecoder();
@@ -184,4 +185,41 @@ for (let i = 0; i < 18; i++) assert.equal(build(city, 40, 463)[2], 1);
 assert.equal(city.ur_undo_count(), 16, 'history should retain the last 16 edits');
 for (let i = 0; i < 16; i++) assert.equal(city.ur_undo(), 1);
 assert.equal(city.ur_undo(), 0);
+
+const scenarios = await openCity();
+assert.equal(scenarios.ur_start_scenario(0), 0, 'invalid scenarios leave the current region intact');
+assert.equal(scenarios.ur_start_scenario(1), 1);
+assert.equal(scenarios.ur_game_paused(), 1);
+const flood = save(scenarios).game.city;
+assert.ok(flood.surface_water[19 * 60 + 10] > 0, 'the flood starts with water at the homes');
+assert.ok(flood.subway_water[16 * 60 + 9] > 0, 'the subway begins flooded');
+assert.ok(scenarios.ur_active_emergencies() & 1, 'the flooded households start evacuating');
+
+assert.equal(scenarios.ur_start_scenario(2), 1);
+assert.equal(scenarios.ur_game_paused(), 1);
+const volcano = save(scenarios).game.city;
+assert.ok(volcano.subsea_vent >= 0 && volcano.heights[volcano.subsea_vent] === 0, 'the vent begins just underwater');
+scenarios.ur_set_game_speed(1);
+for (let i = 0; i < 50; i++) scenarios.ur_step_emergencies(100, 0);
+assert.ok(save(scenarios).game.city.heights[volcano.subsea_vent] > 0, 'the active eruption raises an island');
+
+assert.equal(scenarios.ur_start_scenario(3), 1);
+assert.equal(scenarios.ur_game_paused(), 1);
+assert.equal(scenarios.ur_undo_count(), 0);
+const polluted = save(scenarios).game.city;
+assert.ok(polluted.air_pollution[16 * 60 + 10] > 0, 'smog reaches homes');
+assert.equal(polluted.plants[17 * 60 + 8], 3, 'the contaminated site has a well');
+assert.ok(polluted.land_pollution[17 * 60 + 8] > 0, 'soil around the well is contaminated');
+assert.match(readInspector(scenarios, 17 * 60 + 8, 10)['Water output'], /Groundwater contaminated/);
+assert.ok(polluted.pollution[24 * 60 + 9] > 0, 'the fishing grounds are polluted');
+for (const dock of [23 * 60 + 8, 23 * 60 + 9]) {
+  assert.equal(polluted.plants[dock], 6);
+  assert.equal(readInspector(scenarios, dock, 10)['Water pollution'], '100%');
+}
+assert.ok(polluted.fish.some(stock => stock > 0), 'healthy water provides fish that can recolonize the bay');
+assert.equal(scenarios.ur_step(0, 0), 1);
+assert.ok(save(scenarios).game.city.pollution[23 * 60 + 10] > 0, 'the connected outfall adds to bay pollution');
+
+assert.equal(scenarios.ur_start_region(7, 2, 4, 2, 32, 2, 2, 2, 2), 1);
+assert.equal(snapshot(scenarios).info[0], -1, 'seeded sandbox creation still starts unclaimed');
 console.log(`Save, reload and undo passed (${size} bytes).`);
