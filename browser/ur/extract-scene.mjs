@@ -17,6 +17,11 @@ const local = {
   cloud_slot: '  pfn cloud_slot(i : Int) : Int do i end',
   citizen_chunk_slots: '  fn citizen_chunk_slots() : Int do 17000 end',
   citizen_walker_slot: '  pfn citizen_walker_slot(slot : Int) : Int do 16120 + slot * 2 end',
+  // Water buses take the desktop's overlay slots, which the browser does not use.
+  water_bus_slot: '  pfn water_bus_slot(i : Int) : Int do 13240 + i end',
+  // The browser has no harbour cranes yet.
+  refresh_crane: '  pfn refresh_crane(c : Ur.Sim.City, quay : Int) : Unit do () end',
+  crane_transfer: '  pfn crane_transfer(c : Ur.Sim.City, quay : Int, peer : Int, dwell : Float) : Unit do () end',
 };
 const functions = new Set();
 function include(name) {
@@ -30,7 +35,7 @@ function include(name) {
 }
 for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 'occupied', 'high_ground',
   'bridge_deck', 'deck_mesh', 'deck_rotation', 'deck_shadow', 'underside_shadow', 'lighting_on', 'sign_parts', 'new_weather',
-  'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh',
+  'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh', 'vehicles', 'water_buses',
   'section_heights', 'section_tunnel', 'road_snap', 'empty_flood', 'flood_probe', 'parcel_water',
   'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand',
   'cloud_bodies', 'cloud_puffs', 'cloud_grid', 'cloud_mesh', 'type_thin', 'type_dark', 'place_clouds',

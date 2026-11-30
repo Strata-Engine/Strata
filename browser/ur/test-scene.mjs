@@ -258,6 +258,27 @@ assert.ok(copiedKiB < 1024, `a street frame copied ${copiedKiB} KiB of arrays on
 // them every frame.
 assert.equal(staleAir, 0, `${staleAir} frames rebuilt the day's air`);
 assert.equal(core.memory.buffer.byteLength, warmBytes, 'WASM memory grew during the final day');
+// A wind turbine's rotor is a posed body drawn every frame, turning.
+const windy = await instantiateUr(readFileSync(path));
+assert.equal(windy.ur_step(-3, 0), 1);
+const windySaves = bindSaves(windy);
+const windyCity = JSON.parse(new TextDecoder().decode(windySaves.save({ cx: 94, cz: 147, zoom: 38, yaw: 0.5 })));
+const turbineLot = windyCity.game.city.heights.findIndex((h, lot) => h > 0 && !windyCity.game.city.roads[lot] &&
+  !windyCity.game.city.buildings[lot] && !windyCity.game.city.zones[lot]);
+assert.ok(turbineLot >= 0, 'the traffic city has an open lot for a turbine');
+windyCity.game.city.plants[turbineLot] = 12;
+windySaves.load(new TextEncoder().encode(JSON.stringify(windyCity)));
+const rotorSlot = 4 * 2640 + 40 + turbineLot, rotorAngles = new Set();
+for (let f = 0; f < 20; f++) {
+  const count = windy.ur_scene_frame(f * 0.05, 0.05, 0.9 + f * 0.004);
+  const words = new Uint32Array(windy.memory.buffer, windy.ur_scene_ptr(), count * 8);
+  let rotor = 0;
+  for (let i = 0; i < words.length; i += 8) if (words[i + 7] - 1 === rotorSlot) rotor++;
+  assert.ok(rotor > 0, 'the turbine rotor is drawn');
+  rotorAngles.add([...new Float32Array(windy.memory.buffer, windy.ur_scene_poses() + (rotorSlot + 1) * 32, 8)].join());
+}
+assert.ok(rotorAngles.size > 10, 'the turbine rotor turns');
+
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,
   p95Ms: times[Math.floor(times.length * 0.95)].toFixed(2), wasmMiB: (warmBytes / (1024 * 1024)).toFixed(2) });
