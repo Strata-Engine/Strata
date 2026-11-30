@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
 import { cameraProjection, drawingSize, parcelRay, trafficCamera } from './camera.mjs';
-import { drawVisibleSceneRanges, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
+import { drawVisibleSceneRanges, halfSize, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
 const batch = (...words) => Uint32Array.from(words);
@@ -59,6 +59,8 @@ const [wide, tall] = drawingSize(2560, 1440, 2);
 assert.ok(wide * tall <= 3_700_000 && wide * tall > 3_600_000, 'a large display stays within the budget');
 assert.ok(Math.abs(wide / tall - 16 / 9) < 0.01, 'the budget keeps the shape of the view');
 assert.equal(drawingSize(0, 0, 2), null, 'a hidden view keeps its buffer');
+// Sky light is traced at every other pixel, the last row and column included.
+assert.deepEqual(halfSize(1801, 1240), [901, 620]);
 
 const path = process.argv[2] ?? 'browser/.build/ur/core.wasm';
 const core = await instantiateUr(readFileSync(path));

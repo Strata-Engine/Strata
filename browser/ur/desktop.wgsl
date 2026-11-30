@@ -49,7 +49,9 @@ struct Lighting {
 @group(0) @binding(16) var planning: texture_2d<u32>;
 @group(0) @binding(17) var<uniform> lighting: Lighting;
 @group(0) @binding(18) var<storage, read> hitMaterials: array<u32>;
-@group(0) @binding(19) var priorSky: texture_2d<f32>;
+// Sky light at half resolution: colour and sample count packed in x and y, and
+// in z the depth and face it was traced on.
+@group(0) @binding(19) var priorSky: texture_2d<u32>;
 @group(0) @binding(20) var selectedLayer: texture_2d<f32>;
 @group(0) @binding(21) var<uniform> sea: Sea;
 @group(0) @binding(22) var seaExposure: texture_2d<f32>;
@@ -384,27 +386,62 @@ fn sunToward(pixel: vec2u, frame: u32) -> vec3f {
   return normalize(sun + (a * cos(angle) + b * sin(angle)) * radius);
 }
 
-struct PriorSample { sun: vec2f, sky: vec4f }
+// Where [v] sat in the last frame's buffers, in pixels and depth.
+struct Prior { pixel: vec2f, depth: f32 }
+fn priorPlace(position: vec3f, world: vec3f, size: vec2f) -> Prior {
+  if view.history.z != 0 { return Prior(position.xy, position.z); }
+  let at = vec4f(world, 1);
+  let clip = vec2f(dot(view.priorX, at), dot(view.priorY, at));
+  return Prior((clip * vec2f(0.5, -0.5) + 0.5) * size, dot(view.priorZ, at));
+}
 
-fn previousSample(v: Vertex) -> PriorSample {
-  let empty = PriorSample(vec2f(0), vec4f(0));
-  if view.history.x == 0 || v.surfaceId == 0u { return empty; }
-  var texel = vec2i(v.position.xy);
-  var depth = v.position.z;
-  if view.history.z == 0 {
-    let world = vec4f(v.world, 1);
-    let clip = vec2f(dot(view.priorX, world), dot(view.priorY, world));
-    let uv = clip * vec2f(0.5, -0.5) + 0.5;
-    texel = vec2i(floor(uv * vec2f(textureDimensions(priorSun))));
-    depth = dot(view.priorZ, world);
-  }
-  if any(texel < vec2i(0)) || any(texel >= vec2i(textureDimensions(priorSun))) { return empty; }
+fn previousSun(v: Vertex) -> vec2f {
+  if view.history.x == 0 || v.surfaceId == 0u { return vec2f(0); }
+  let size = vec2f(textureDimensions(priorSun));
+  let prior = priorPlace(v.position.xyz, v.world, size);
+  let texel = vec2i(floor(prior.pixel));
+  if any(texel < vec2i(0)) || any(texel >= vec2i(size)) { return vec2f(0); }
   let previous = textureLoad(priorSun, texel, 0).x;
   let previousDepth = f32((previous >> 17) & 4095u) / 4095;
-  if abs(previousDepth - depth) >= 0.00045 || (previous >> 29) != v.surfaceId { return empty; }
-  var sky = vec4f(0);
-  if lighting.skyRays != 0u { sky = textureLoad(priorSky, texel, 0); }
-  return PriorSample(vec2f(f32(previous & 1023u) / 1023, f32((previous >> 10) & 127u)), sky);
+  if abs(previousDepth - prior.depth) >= 0.00045 || (previous >> 29) != v.surfaceId { return vec2f(0); }
+  return vec2f(f32(previous & 1023u) / 1023, f32((previous >> 10) & 127u));
+}
+
+fn packSky(sky: vec4f, depth: f32, face: u32) -> vec4u {
+  return vec4u(pack2x16float(sky.rg), pack2x16float(sky.ba), u32(round(depth * 65535)) | (face << 16), 0u);
+}
+
+fn unpackSky(packed: vec4u) -> vec4f {
+  return vec4f(unpack2x16float(packed.x), unpack2x16float(packed.y));
+}
+
+// The traced sky light round [v], from the half-resolution points on its face.
+// Point (i, j) was traced at pixel (2i, 2j). A face too thin to hold a point at
+// its own depth takes the flat sky.
+fn skyAmbient(v: Vertex, n: vec3f) -> vec3f {
+  if lighting.skyRays == 0u || v.surfaceId < 1u || v.surfaceId > 6u { return skyFlat(n); }
+  let prior = priorPlace(v.position.xyz, v.world, vec2f(textureDimensions(priorSun)));
+  let at = (prior.pixel - 0.5) * 0.5;
+  let low = vec2i(floor(at));
+  let part = at - vec2f(low);
+  let size = vec2i(textureDimensions(priorSky));
+  var near = vec4f(0);
+  var far = vec4f(0);
+  for (var i = 0; i < 4; i++) {
+    let step = vec2i(i & 1, i >> 1);
+    let texel = clamp(low + step, vec2i(0), size - 1);
+    let packed = textureLoad(priorSky, texel, 0);
+    if (packed.z >> 16) != v.surfaceId { continue; }
+    let share = select(1 - part, part, step == vec2i(1));
+    let weight = share.x * share.y + 0.001;
+    let apart = abs(f32(packed.z & 65535u) / 65535 - prior.depth);
+    let colour = vec4f(unpackSky(packed).rgb, 1) * weight;
+    if apart < 0.0006 { near += colour; }
+    if apart < 0.003 { far += colour; }
+  }
+  if near.a > 0 { return near.rgb / near.a; }
+  if far.a > 0 { return far.rgb / far.a; }
+  return skyFlat(n);
 }
 
 fn traceThisFrame(pixel: vec2u, frame: u32) -> bool {
@@ -459,14 +496,11 @@ fn hitAlbedo(material: u32) -> vec3f {
   return textureSampleLevel(atlas, filteredTiles, vec2f(0.5), i32(material), 4).rgb;
 }
 
-fn skyLighting(v: Vertex, n: vec3f, old: vec4f, selected: bool) -> vec4f {
-  if lighting.skyRays == 0u { return vec4f(skyFlat(n), 0); }
-  if old.w > 0 && !selected { return old; }
+// One sample of the sky light reaching [origin] (voxels) on a face with normal [n].
+fn gatherSky(origin: vec3f, n: vec3f, pixel: vec2u) -> vec3f {
   let up = select(vec3f(1, 0, 0), vec3f(0, 1, 0), abs(n.y) < 0.9);
   let a = normalize(cross(n, up));
   let b = cross(n, a);
-  let origin = v.world * 4 + n * 0.02;
-  let pixel = vec2u(v.position.xy);
   let frame = u32(view.map.w);
   var gathered = vec3f(0);
   for (var i = 0u; i < lighting.skyRays; i++) {
@@ -483,8 +517,56 @@ fn skyLighting(v: Vertex, n: vec3f, old: vec4f, selected: bool) -> vec4f {
       gathered += hitAlbedo(hitMaterial(hit)) * (direct + skyFlat(hit.normal));
     }
   }
-  let kept = min(old.w, view.history.y);
-  return vec4f(mix(old.rgb, gathered / f32(lighting.skyRays), 1 / (kept + 1)), kept + 1);
+  return gathered / f32(lighting.skyRays);
+}
+
+@group(0) @binding(24) var sceneDepth: texture_depth_2d;
+@group(0) @binding(25) var skyOut: texture_storage_2d<rgba32uint, write>;
+
+// The world point at [depth] under pixel centre [pixel]: the camera is
+// orthographic, so its three clip rows invert directly.
+fn worldAt(pixel: vec2f, depth: f32, size: vec2f) -> vec3f {
+  let clip = vec3f(pixel.x / size.x * 2 - 1, 1 - pixel.y / size.y * 2, depth) -
+    vec3f(view.cameraX.w, view.cameraY.w, view.cameraZ.w);
+  let x = view.cameraX.xyz;
+  let y = view.cameraY.xyz;
+  let z = view.cameraZ.xyz;
+  return (cross(y, z) * clip.x + cross(z, x) * clip.y + cross(x, y) * clip.z) / dot(x, cross(y, z));
+}
+
+// Trace the sky at every other pixel of the frame in priorSun and sceneDepth,
+// adding to what the last frame found at the same place.
+@compute @workgroup_size(8, 8) fn skyTrace(@builtin(global_invocation_id) id: vec3u) {
+  let half = textureDimensions(skyOut);
+  if any(id.xy >= half) { return; }
+  let size = textureDimensions(priorSun);
+  let pixel = min(id.xy * 2u, size - 1u);
+  let depth = textureLoad(sceneDepth, pixel, 0);
+  let face = textureLoad(priorSun, pixel, 0).x >> 29;
+  if depth >= 1 || face < 1u || face > 6u {
+    textureStore(skyOut, id.xy, vec4u(0));
+    return;
+  }
+  let centre = vec2f(pixel) + 0.5;
+  let n = normals[face - 1u];
+  let world = worldAt(centre, depth, vec2f(size));
+  var old = vec4f(0);
+  if view.history.x != 0 {
+    let prior = priorPlace(vec3f(centre, depth), world, vec2f(size));
+    let texel = vec2i(floor(prior.pixel * 0.5));
+    if all(texel >= vec2i(0)) && all(texel < vec2i(half)) {
+      let packed = textureLoad(priorSky, texel, 0);
+      if (packed.z >> 16) == face && abs(f32(packed.z & 65535u) / 65535 - prior.depth) < 0.0006 {
+        old = unpackSky(packed);
+      }
+    }
+  }
+  var sky = old;
+  if old.w == 0 || traceThisFrame(id.xy, u32(view.map.w)) {
+    let kept = min(old.w, view.history.y);
+    sky = vec4f(mix(old.rgb, gatherSky(world * 4 + n * 0.05, n, id.xy), 1 / (kept + 1)), kept + 1);
+  }
+  textureStore(skyOut, id.xy, packSky(sky, depth, face));
 }
 
 fn surfaceRoughness(material: u32) -> f32 {
@@ -625,19 +707,18 @@ fn surfaceColor(v: Vertex, n: vec3f, albedo: vec3f, sunVisible: f32, lit: vec3f)
 struct LitFragment {
   @location(0) color: vec4f,
   @location(1) history: u32,
-  @location(2) sky: vec4f,
 }
 @fragment fn fragment(v: Vertex) -> LitFragment {
   if cutAway(v.world, v.normal, v.surfaceId) { discard; }
   let n = normalize(v.normal);
-  var old = PriorSample(vec2f(0), vec4f(0));
-  if lighting.skyRays != 0u || (dot(n, light.sun.xyz) > 0 && light.color.r > 0) { old = previousSample(v); }
+  var old = vec2f(0);
+  if dot(n, light.sun.xyz) > 0 && light.color.r > 0 { old = previousSun(v); }
   let selected = traceThisFrame(vec2u(v.position.xy), u32(view.map.w));
-  let history = sunlight(v, n, old.sun, selected);
-  let ambient = skyLighting(v, n, old.sky, selected);
+  let history = sunlight(v, n, old, selected);
+  let ambient = skyAmbient(v, n);
   let albedo = tile(v.uv, v.material);
   let sun = sunLight(v.world, n, history.x);
-  var lit = surfaceLight(v, n, albedo, sun, ambient.rgb);
+  var lit = surfaceLight(v, n, albedo, sun, ambient);
   if lighting.reflections != 0u && v.material == 44u {
     let towardEye = normalize(view.eye.xyz - v.world);
     let roughness = 28.0 / 255;
@@ -647,7 +728,7 @@ struct LitFragment {
   // 10 bits of visibility, 7 of sample count, 12 of depth and 3 of face ID.
   let packed = u32(round(history.x * 1023)) | (u32(history.y) << 10) |
     (u32(round(v.position.z * 4095)) << 17) | (v.surfaceId << 29);
-  return LitFragment(surfaceColor(v, n, albedo, sun.hard, lit), packed, ambient);
+  return LitFragment(surfaceColor(v, n, albedo, sun.hard, lit), packed);
 }
 
 // Water, ported from Strata's water.frag. This pass blends in linear light

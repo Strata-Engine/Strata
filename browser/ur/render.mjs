@@ -1,5 +1,5 @@
-import { desktopRenderer } from './desktop-render.mjs?v=16';
-import { webglRenderer } from './webgl-render.mjs?v=7';
+import { desktopRenderer } from './desktop-render.mjs?v=17';
+import { webglRenderer } from './webgl-render.mjs?v=8';
 import { cameraProjection, fitCanvas } from './camera.mjs?v=3';
 import { configureWebGPUCanvas, requestWebGPUDevice, withDeadline } from '../host.mjs';
 
@@ -26,7 +26,8 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
   const projection = view.subarray(4, 20);
   const viewBuffer = device.createBuffer({ size: view.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const depthFor = () => device.createTexture({
-    size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    size: [canvas.width, canvas.height], format: 'depth24plus',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
   });
   fitCanvas(canvas);
   let depthTexture = depthFor();
@@ -63,6 +64,7 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
     } });
     desktop.draw(pass, projection);
     pass.end();
+    desktop.traceSky(encoder, depthTexture);
     const water = encoder.beginRenderPass({
       colorAttachments: [{ view: target.createView({ format: waterFormat }), loadOp: 'load', storeOp: 'store' }],
       depthStencilAttachment: { view: depthTexture.createView(), depthLoadOp: 'load', depthStoreOp: 'discard' },
