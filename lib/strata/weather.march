@@ -9,8 +9,9 @@
 -- strike a bright flash and a fainter second flicker; `strikes` counts
 -- them, so a game can time thunder. `apply` hands the frame's weather to
 -- the renderer (sv_set_weather, sv_set_rain), and `light` and `fog` say how
--- much to dim the sun and draw in the fog. Pure but for `apply`, and the
--- same calls give the same lightning.
+-- much to dim the sun and draw in the fog. Cloud softens and dims the sun as
+-- it gathers; `holding_shadows` keeps shadows crisp until it is heavy. Pure
+-- but for `apply`, and the same calls give the same lightning.
 mod Strata.Weather do
 
   -- what the sky is doing: overcast, rain and storm (how often lightning strikes) each 0..1, and the wind along x and z in m/s
@@ -20,9 +21,9 @@ mod Strata.Weather do
   -- flash's brightness, the second flicker's countdown (0: none owed), the
   -- rain's clock, seconds to the next strike, strikes so far, the seed, and
   -- the pace: seconds for cloud and for rain to come most of the way, and for
-  -- soaked ground to dry
+  -- soaked ground to dry; and the cover shadows hold up to (0: no hold)
   type Weather = { now : Sky, want : Sky, wet : Float, flash : Float, echo : Float, clock : Float,
-                   bolt : Float, strikes : Int, seed : Int, cloud_s : Float, rain_s : Float, dry_s : Float }
+                   bolt : Float, strikes : Int, seed : Int, cloud_s : Float, rain_s : Float, dry_s : Float, hold : Float }
 
   doc "A clear, still sky."
   fn clear() : Sky do { overcast: 0.0, rain: 0.0, storm: 0.0, wind_x: 0.0, wind_z: 0.0 } end
@@ -34,7 +35,7 @@ mod Strata.Weather do
   fn settled(seed : Int, s : Sky) : Weather do
     let sky = tidy(s)
     { now: sky, want: sky, wet: if sky.rain > 0.05 do unit(0.35 +. sky.rain) else 0.0 end, flash: 0.0, echo: 0.0, clock: 0.0,
-      bolt: 3.0, strikes: 0, seed: seed, cloud_s: 12.0, rain_s: 5.0, dry_s: 80.0 }
+      bolt: 3.0, strikes: 0, seed: seed, cloud_s: 12.0, rain_s: 5.0, dry_s: 80.0, hold: 0.0 }
   end
 
   doc "[w] changing at another pace: [cloud] and [rain] seconds for cloud and rain to come most of the way (about 63%) to what is wanted, [dry] seconds for soaked ground to dry. The default is 12, 5 and 80; a game whose days pass in seconds wants far less. These are the seconds `step_eased` is given, not necessarily the real ones."
@@ -106,8 +107,22 @@ mod Strata.Weather do
     if real <= 0.0 do moved else lightning(moved, real) end
   end
 
+  doc "[w] keeping its sun and crisp shadows until the cloud cover passes [cover] (0..1), then closing in smoothly to a fully soft light under a closed sky. The sky is drawn as cloudy as before. 0, the default, softens the light as the cover grows."
+  fn holding_shadows(w : Weather, cover : Float) : Weather do { w with hold: unit(cover) } end
+
+  doc "How closed the sky is to the sun, 0..1: what dims it and softens its shadows. The cloud cover itself unless the weather holds its shadows."
+  fn veil(w : Weather) : Float do
+    let cover = w.now.overcast
+    if w.hold <= 0.0 do cover
+    else if w.hold >= 1.0 do (if cover >= 1.0 do 1.0 else 0.0 end)
+    else
+      let t = unit((cover -. w.hold) /. (1.0 -. w.hold))
+      t *. t *. (3.0 -. 2.0 *. t)
+    end end
+  end
+
   doc "How much of the sun's light gets through, 0..1: dimmed by cloud, and more by rain."
-  fn light(w : Weather) : Float do unit(1.0 -. 0.6 *. w.now.overcast -. 0.12 *. w.now.rain) end
+  fn light(w : Weather) : Float do unit(1.0 -. 0.6 *. veil(w) -. 0.12 *. w.now.rain) end
 
   doc "A clear day's fog [start] and [stop] (metres) drawn in by rain and, a little, by cloud."
   fn fog(w : Weather, start : Float, stop : Float) : (Float, Float) do
@@ -121,6 +136,7 @@ mod Strata.Weather do
   doc "Draw this frame in [w]: the sky, wet surfaces, the flash, and rain falling at 9 m/s slanted by the wind. Light modes 1 and up."
   fn apply(w : Weather) : Unit do
     Strata.Ffi.Vk.set_weather(w.now.overcast, w.wet, w.flash, w.now.rain)
+    Strata.Ffi.Vk.set_cloud_veil(veil(w))
     Strata.Ffi.Vk.set_rain(w.now.wind_x, -9.0, w.now.wind_z, w.clock)
   end
 end

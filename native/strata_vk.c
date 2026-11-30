@@ -28,7 +28,7 @@
 /* Rewritten by build_shaders.sh whenever the shaders change: forge decides
  * whether to recompile this file from its text alone, not from the headers
  * it includes (GAPS S14). */
-#define STRATA_SHADERS_STAMP "bbf7d1f6103199ba"
+#define STRATA_SHADERS_STAMP "5c647ea3f4641248"
 #include "strata_shaders.h"
 #include "strata_particles.h"
 #include "strata_alloc.h"
@@ -378,7 +378,7 @@ static struct {
 #define UBO_RAIN_CELLS 512     /* 16 vec4: two a cell */
 #define SV_RAIN_CELLS 8
 #define UBO_FLOATS 576
-#define UBO_CLOUD 180          /* vec4: x blobs, y their darkness (sv_set_cloud_shadows) */
+#define UBO_CLOUD 180          /* vec4: x blobs, y their darkness (sv_set_cloud_shadows), z how much cloud softens the sun (sv_set_cloud_veil) */
 #define UBO_BLOBS 184          /* 64 vec4: the clouds' shadow blobs, centre and radius in metres */
 #define SV_CLOUD_BLOBS 64
 #define UBO_WEATHER 172        /* vec4: x overcast, y wetness, z lightning flash, w rain (sv_set_weather) */
@@ -4223,6 +4223,13 @@ void sv_set_weather(double overcast, double wet, double flash, double rain) {
     if (!g.ok) return;
     float *w = g.ubo_map + UBO_WEATHER;
     w[0] = clamp01(overcast); w[1] = clamp01(wet); w[2] = clamp01(flash); w[3] = clamp01(rain);
+    g.ubo_map[UBO_CLOUD + 2] = w[0];
+}
+/* How much the cloud softens the sun, 0 crisp to 1 from the whole sky, apart
+ * from how cloudy the sky is drawn; sv_set_weather resets it to the overcast. */
+void sv_set_cloud_veil(double veil) {
+    if (!g.ok) return;
+    g.ubo_map[UBO_CLOUD + 2] = clamp01(veil);
 }
 /* Clouds' shadows: [n] blobs (at most SV_CLOUD_BLOBS), four floats each in
  * [blobs]: a centre and a radius in metres. Ground the sun reaches through a

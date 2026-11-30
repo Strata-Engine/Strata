@@ -23,12 +23,12 @@ export function farToNear(poses, projection) {
 }
 
 export function readWeather(values) {
-  const [overcast, wet, flash, rain, x, y, z, clock, blobCount, darkness] = values;
+  const [overcast, wet, flash, rain, x, y, z, clock, blobCount, darkness, veil] = values;
   const cellCount = values[12], baseline = values[13], local = values[14] > 0;
   const cells = Array.from({ length: cellCount }, (_, i) => {
     const [cx, cz, radius, amount] = values.subarray(cellsAt + i * 8, cellsAt + i * 8 + 4);
     return { x: cx, z: cz, radius, rain: amount };
   });
   const blobs = Array.from({ length: blobCount }, (_, i) => values.slice(blobsAt + i * 4, blobsAt + i * 4 + 4));
-  return { overcast, wet, flash, rain, fall: [x, y, z], clock, darkness, local, baseline, cells, blobs };
+  return { overcast, wet, flash, rain, fall: [x, y, z], clock, darkness, veil, local, baseline, cells, blobs };
 }

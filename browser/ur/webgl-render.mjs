@@ -308,7 +308,7 @@ void main() {
   vec3 ambient = mix(vec3(0.016, 0.026, 0.047), vec3(0.15, 0.25, 0.40), day);
   ambient *= 0.55 + 0.45 * clamp(n.y, 0.0, 1.0);
   // Under cloud the sun comes from all over the sky; cloud shadows dim it.
-  float soft = 0.65 * overcast;
+  float soft = 0.65 * air[2].z;
   vec3 direct = sunlight * (max(dot(n, sun.xyz), 0.0) * (1.0 - soft) + soft * (0.45 + 0.55 * max(n.y, 0.0))) * cloudShadow(at);
   vec3 radiance = texelFetch(emission, ivec2(int(material), 0), 0).rgb * 5.0;
   vec3 color = texture(atlas, vec3(uv, float(material))).rgb * (ambient + direct + radiance);

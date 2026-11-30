@@ -125,7 +125,7 @@ void main() {
     uint cls = figure ? 0u : uint(nm.b * 255.0 + 0.5);
     if (cls == 0u && !figure) cls = class_at(at - n * 0.01);
     // under cloud the sun's light comes from all over the sky: shadows soften and faces turned from it still get some
-    float soft = 0.65 * u.weather.x;
+    float soft = 0.65 * u.cloud.z;
     float sun_term = ndl * sun_vis * (1.0 - soft) + soft * (0.45 + 0.55 * max(n.y, 0.0)) * mix(0.55, 1.0, sun_vis);
     float clouded = cloud_shadow(world);
     sun_term *= clouded;
