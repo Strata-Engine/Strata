@@ -13,6 +13,8 @@ function definition(name, kind = 'p?fn', from = scene) {
 }
 const names = [...scene.matchAll(/^  p?fn (\w+)\(/gm)].map(match => match[1]);
 const local = {
+  // The browser poses its 32 cloud bodies by their number.
+  cloud_slot: '  pfn cloud_slot(i : Int) : Int do i end',
   citizen_chunk_slots: '  fn citizen_chunk_slots() : Int do 17000 end',
   citizen_walker_slot: '  pfn citizen_walker_slot(slot : Int) : Int do 16120 + slot * 2 end',
 };
@@ -27,14 +29,22 @@ function include(name) {
   }
 }
 for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 'occupied', 'high_ground',
-  'bridge_deck', 'deck_mesh', 'deck_rotation', 'deck_shadow', 'lighting_on', 'sign_parts', 'new_weather',
+  'bridge_deck', 'deck_mesh', 'deck_rotation', 'deck_shadow', 'underside_shadow', 'lighting_on', 'sign_parts', 'new_weather',
   'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh',
   'section_heights', 'section_tunnel', 'road_snap', 'empty_flood', 'flood_probe', 'parcel_water',
-  'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand']) include(name);
+  'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand',
+  'cloud_bodies', 'cloud_puffs', 'cloud_grid', 'cloud_mesh', 'type_thin', 'type_dark', 'place_clouds',
+  'rain_cells_for', 'mountains']) include(name);
 // The sea's meshers append straight to the browser's buffers. A March mesh is
 // copied for every face in this build, and a reef has thousands in a parcel.
 const seaFaces = new Set(['seabed_rows', 'top_runs', 'z_runs', 'x_walls', 'sea_wall', 'dry_sand']);
 function appendSeaFaces(name, source) {
+  if (name === 'cloud_face') {
+    const body = /    let words = NativeArray\.set_i32\(m\.words, n, (Q\.pack0\([^\n]*\))\)\n    \{ words: NativeArray\.set_i32\(words, n \+ 1, (Q\.pack1\([^\n]*\))\), quads: m\.quads \+ 1 \}/;
+    assert.match(source, body, 'Ur.Scene.cloud_face no longer appends one quad');
+    return source.replace('\n    let n = m.quads * 2', '').replace(body, `    browser_cloud_quad($1, $2)
+    { m with quads: m.quads + 1 }`);
+  }
   if (name === 'ocean_surface_quad') {
     const body = /    let n = m\.quads \* 2\n[\s\S]*?\{ words: [^\n]*quads: m\.quads \+ 1 \}/;
     assert.match(source, body, 'Ur.Scene.ocean_surface_quad no longer appends one quad');
@@ -55,6 +65,9 @@ assert.ok(corals.at(-1).includes('sea_face('), 'Ur.ReefRender.coral_faces no lon
 const ocean = readFileSync(new URL('ocean.march', pathToFileURL(input)), 'utf8');
 const shore = ['land', 'low_or_shore', 'cells_wet_differ', 'same_ints']
   .map(name => definition(name, 'p?fn', ocean).replace(/(?<![.\w])ring\(\)/g, 'Ur.Ocean.ring()'));
+const cloudAdapters = {
+  chunk_show: 'browser_chunk_show', slot_voxel: 'browser_cloud_voxel', slot_pose: 'browser_cloud_pose',
+};
 // Distinct names keep the transpiled FFI calls from resolving to other modules' helpers.
 const adapters = {
   set_fog: 'browser_fog', set_sun: 'browser_sun', headlight: 'browser_headlight',
@@ -107,9 +120,11 @@ const adapted = names.filter(name => functions.has(name)).map(name => {
   if (seaFaces.has(name)) {
     assert.doesNotMatch(source, /(?<![.\w])(face|box|terrain_wall)\(/, `Ur.Scene.${name} still builds a March mesh`);
   }
+  // Cloud bodies have poses of their own, apart from the parcels'.
+  const calls = name === 'place_clouds' ? cloudAdapters : adapters;
   return source.replace(/Vk\.(\w+)/g, (_, call) => {
-    assert.ok(adapters[call], `Ur.Scene.${name} uses unsupported Vk.${call}`);
-    return adapters[call];
+    assert.ok(calls[call], `Ur.Scene.${name} uses unsupported Vk.${call}`);
+    return calls[call];
   });
 });
 writeFileSync(output, `mod Ur.BrowserScene do
@@ -119,7 +134,7 @@ writeFileSync(output, `mod Ur.BrowserScene do
   alias Ur.Landscape as L
   alias Ur.Architecture as A
   import Ur.SceneMesh.{empty, face, box, vehicle_body}
-${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe'].map(name => definition(name, 'type')).join('\n')}
+${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puff'].map(name => definition(name, 'type')).join('\n')}
   extern "browser_scene" : Cap(IO.Foreign) do
     fn browser_mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
     fn browser_water(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_water"
@@ -127,6 +142,13 @@ ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe'].map(name => 
     fn browser_ocean_origin(x : Int, y : Int, z : Int) : Unit = "ur_ocean_origin"
     fn browser_ocean_quad(word0 : Int, word1 : Int) : Unit = "ur_ocean_quad"
     fn browser_ocean_surface(word0 : Int, word1 : Int) : Unit = "ur_ocean_surface_quad"
+    fn browser_cloud_quad(word0 : Int, word1 : Int) : Unit = "ur_cloud_quad"
+    fn browser_cloud_show(body : Int, shown : Int) : Unit = "ur_cloud_show"
+    fn browser_cloud_voxel(body : Int, scale : Float) : Unit = "ur_cloud_voxel"
+    fn browser_cloud_pose(body : Int, x : Float, y : Float, z : Float, qx : Float, qy : Float, qz : Float, qw : Float) : Unit = "ur_cloud_pose"
+    fn browser_cloud_shadows(blobs : NativeF32Arr, count : Int, darkness : Float) : Unit = "ur_cloud_shadows"
+    fn browser_rain_cells(cells : NativeF32Arr, count : Int, baseline : Float) : Unit = "ur_rain_cells"
+    fn browser_weather(overcast : Float, wet : Float, flash : Float, rain : Float, wind_x : Float, wind_z : Float, clock : Float) : Unit = "ur_publish_weather"
     fn browser_quad(x : Int, y : Int, z : Int, word0 : Int, word1 : Int) : Unit = "ur_scene_quad"
     fn browser_emission(id : Int, r : Int, g : Int, b : Int, strength : Int) : Unit = "ur_scene_emission"
     fn browser_texture(id : Int, bytes : NativeU8Arr) : Unit = "ur_scene_texture"
@@ -230,14 +252,21 @@ ${browserPieces()}
       None -> ()
       Some(deck) ->
         let slot = lot * 4 + 3
-        let m = deck_mesh(deck, S.bridge_style(c, S.grade_source(c, lot)) == 2)
-        let shadow = deck_shadow(NativeArray.make_u8(deck.cells * deck.width * 4, 0), deck.cells, deck.width, 0)
+        let source = S.grade_source(c, lot)
+        -- A smooth deck is drawn with the arches; only its shadow is posed here.
+        let smooth = S.smooth_deck(c, source, S.grade_peer(c, source))
+        let blank = NativeArray.make_u8(deck.cells * deck.width * 4, 0)
         browser_begin(slot, 0, 0, 0, 1)
-        browser_part(m.words, m.quads)
+        let shadow = if smooth do underside_shadow(blank, deck.cells, deck.width, 0) else
+          let m = deck_mesh(deck, S.bridge_style(c, source) == 2)
+          browser_part(m.words, m.quads)
+          deck_shadow(blank, deck.cells, deck.width, 0)
+        end
         browser_deck(slot, shadow, deck.cells, 4, deck.width)
         browser_voxel(slot, deck.scale *. 0.25)
         let (qx, qy, qz, qw) = deck_rotation(deck)
-        browser_pose(slot, deck.x *. 0.25, deck.y *. 0.25, deck.z *. 0.25, qx, qy, qz, qw)
+        let y = if smooth do deck.y -. 1.0 else deck.y end
+        browser_pose(slot, deck.x *. 0.25, y *. 0.25, deck.z *. 0.25, qx, qy, qz, qw)
     end
   end
 
@@ -288,6 +317,37 @@ ${browserPieces()}
       ((a.harbour != b.harbour || a.harbour_basin != b.harbour_basin || S.public_work_visuals_changed(a, b)) &&
         Ur.Ocean.coast_touched(a, b)) ||
       shore_moved(a, b, 0)
+  end
+
+  pfn browser_chunk_show(body : Int, shown : Bool) : Unit do browser_cloud_show(body, if shown do 1 else 0 end) end
+
+  -- Ur.Scene.setup_clouds' mesh for one body.
+  fn cloud_body(i : Int) : Unit do
+    if i >= 0 && i < cloud_bodies() do
+      let puffs = cloud_puffs(i)
+      let t = cloud_type(i)
+      let top = List.fold_left(puffs, 1, fn (h, p) -> if p.py + p.ry > h do p.py + p.ry else h end)
+      let _ = cloud_mesh(cloud_grid(puffs), if top > 31 do 31 else top end, type_thin(t) + 16 * type_dark(t), 0,
+        { words: NativeArray.make_i32(2, 0), quads: 0 })
+      ()
+    else () end
+  end
+
+  -- Ur.Scene.clouds and Strata.Weather.apply, without the volcano's ash: the
+  -- clouds and their shadows, the rain cells active now and the sky drawn.
+  fn weather_frame(w : Strata.Weather.Weather, phase : Float, offset : (Float, Float), peaks : List(Peak), c : Ur.Sim.City) : Unit do
+    let hour = (phase -. Math.floor(phase /. S.day_seconds()) *. S.day_seconds()) *. 24.0 /. S.day_seconds()
+    let local = !S.uniform_rain(c)
+    let active = if local do List.filter(S.day_cells(c), fn cell -> hour >= cell.start && hour <= cell.stop) else Nil end
+    let storms = List.filter(active, fn cell -> cell.level >= 4)
+    let bands = List.filter(active, fn cell -> cell.level == 3)
+    let air = if local do c.air else Ur.Air.empty() end
+    let sky = Strata.Weather.now(w)
+    let (blobs, count) = place_clouds(sky, hour, offset, peaks, storms, bands, air, 0, NativeArray.make_f32(64 * 4, 0.0), 0)
+    browser_cloud_shadows(blobs, count, Strata.Weather.shadow_darkness(w))
+    let (cells, active_count, baseline) = rain_cells_for(c, hour, active, local)
+    browser_rain_cells(cells, active_count, baseline)
+    browser_weather(sky.overcast, Strata.Weather.wet(w), Strata.Weather.flash(w), sky.rain, sky.wind_x, sky.wind_z, w.clock)
   end
 
   -- Ur.SceneMesh.face, appended to the browser. Only the quad count advances,
@@ -354,7 +414,10 @@ ${shore.join('\n')}
         layers(c, i, x, z, hs, high_ground(hs, 0, 0), parts, probe, 0, window_lamps && lighting % 4 != 0)
       end
       match Ur.BridgeMesh.arch(c, i) do
-        Some(deck) -> browser_arch(x, deck.floor, z, Strata.Model.floats(deck.geometry), Strata.Model.count(deck.geometry))
+        Some(deck) ->
+          browser_arch(x, deck.floor, z, Strata.Model.floats(deck.geometry), Strata.Model.count(deck.geometry))
+          let source = S.grade_source(c, i)
+          if S.canal_arch(c, source, S.grade_peer(c, source)) do () else overpass(c, i) end
         None ->
           let source = S.grade_source(c, i)
           if S.grade_kind(c, source) == 1 && S.grade_link(c, source, S.grade_peer(c, source)) do overpass(c, i) else () end

@@ -11,6 +11,25 @@ const defaultAspect = 900 / 660;
 export const regionCamera = Object.freeze({ cx: 234, cz: 176, zoom: 345, yaw: 0.55 });
 export const trafficCamera = Object.freeze({ cx: 94, cz: 147, zoom: 38, yaw: 0.55 });
 
+// The 3D view draws a pixel for every screen pixel, so voxel edges stay sharp,
+// up to a budget that holds the frame rate on large displays. Null when hidden.
+export const pixelBudget = 3_700_000;
+export function drawingSize(width, height, ratio, budget = pixelBudget) {
+  if (!width || !height) return null;
+  const scale = Math.min(ratio, Math.sqrt(budget / (width * height)));
+  return [Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale))];
+}
+
+// Match [canvas]'s drawing buffer to the screen, reporting whether it changed.
+// A canvas marked fixed, as the desktop comparison views are, keeps its own size.
+export function fitCanvas(canvas) {
+  if (canvas.dataset.fixed) return false;
+  const size = drawingSize(canvas.clientWidth, canvas.clientHeight, globalThis.devicePixelRatio || 1);
+  if (!size || (canvas.width === size[0] && canvas.height === size[1])) return false;
+  [canvas.width, canvas.height] = size;
+  return true;
+}
+
 export function cameraProjection({ cx, cz, zoom, yaw }, aspect = defaultAspect) {
   const sin = Math.sin(yaw), cos = Math.cos(yaw);
   const sx = 1 / zoom, sy = aspect / zoom, sz = 1 / (far - near);

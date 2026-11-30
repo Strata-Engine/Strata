@@ -8,6 +8,16 @@ struct View {
   priorX: vec4f, priorY: vec4f, priorZ: vec4f, history: vec4f,
 }
 struct Light { sun: vec4f, color: vec4f, fog: vec4f }
+// The bridge's weather block (Strata's sv_set_weather, sv_set_rain,
+// sv_set_rain_cells and sv_set_cloud_shadows).
+struct Weather {
+  sky: vec4f,   // overcast, wetness, lightning flash, rain
+  fall: vec4f,  // the way rain falls, and its clock in seconds
+  cloud: vec4f, // shadow blobs, and how much of the sun one takes
+  rain: vec4f,  // rain cells, the rain everywhere, 1 when rain is local
+  cells: array<vec4f, 16>,
+  blobs: array<vec4f, 64>,
+}
 // The sea state Strata sets up each frame (sv_set_sea and sv_set_sea_map).
 struct Sea {
   wind: vec4f,   // direction x, z, wave height in metres, whitecaps
@@ -43,6 +53,7 @@ struct Lighting {
 @group(0) @binding(20) var selectedLayer: texture_2d<f32>;
 @group(0) @binding(21) var<uniform> sea: Sea;
 @group(0) @binding(22) var seaExposure: texture_2d<f32>;
+@group(0) @binding(23) var<uniform> weather: Weather;
 
 const normals = array(vec3f(0, 1, 0), vec3f(0, -1, 0), vec3f(1, 0, 0),
   vec3f(-1, 0, 0), vec3f(0, 0, 1), vec3f(0, 0, -1));
@@ -147,13 +158,16 @@ fn skyBase(d: vec3f) -> vec3f {
   horizon = mix(horizon, vec3f(0.62, 0.40, 0.26) * day, low * 0.55);
   zenith = mix(zenith, zenith * vec3f(0.55, 0.60, 0.85), low);
   let toward = max(dot(d, sun), 0);
-  return mix(zenith, horizon, pow(1 - max(d.y, 0), 4)) +
-    vec3f(1, 0.42, 0.12) * low * day * pow(toward, 5) * 0.7 +
-    light.color.rgb * 0.04 * pow(toward, 96);
+  let clear = 1 - weather.sky.x;
+  let color = mix(zenith, horizon, pow(1 - max(d.y, 0), 4)) +
+    vec3f(1, 0.42, 0.12) * low * day * pow(toward, 5) * 0.7 * clear +
+    light.color.rgb * 0.04 * pow(toward, 96) * clear;
+  return weatherSky(color, d, day, low);
 }
 
 fn skyColor(d: vec3f) -> vec3f {
-  return skyBase(d) + light.color.rgb * 12 * smoothstep(0.99975, 0.99990, dot(d, light.sun.xyz));
+  return skyBase(d) + light.color.rgb * 12 * (1 - weather.sky.x) *
+    smoothstep(0.99975, 0.99990, dot(d, light.sun.xyz));
 }
 
 fn skyFlat(n: vec3f) -> vec3f {
@@ -576,24 +590,36 @@ fn tintPlan(base: vec3f, world: vec3f, marks: u32) -> vec3f {
   return color;
 }
 
-fn surfaceLight(v: Vertex, n: vec3f, visibility: f32, ambient: vec3f) -> vec3f {
-  let albedo = tile(v.uv, v.material);
-  let direct = light.color.rgb * max(dot(n, light.sun.xyz), 0) * visibility;
-  return albedo * (direct + ambient + headlight(v.world, n) + standingLight(v.world, n) + emission[v.material].rgb * 5);
+// Under cloud the sun's light comes from all over the sky: shadows soften and
+// faces turned from it still get some.
+struct SunLight { direct: vec3f, hard: f32 }
+fn sunLight(world: vec3f, n: vec3f, visibility: f32) -> SunLight {
+  let soft = 0.65 * weather.sky.x;
+  let clouded = cloudShadow(world);
+  let term = max(dot(n, light.sun.xyz), 0) * visibility * (1 - soft) +
+    soft * (0.45 + 0.55 * max(n.y, 0)) * mix(0.55, 1.0, visibility);
+  return SunLight(light.color.rgb * term * clouded, visibility * (1 - soft) * clouded);
 }
 
-fn surfaceColor(v: Vertex, n: vec3f, visibility: f32, lit: vec3f) -> vec4f {
+fn surfaceLight(v: Vertex, n: vec3f, albedo: vec3f, sun: SunLight, ambient: vec3f) -> vec3f {
+  return albedo * (sun.direct + ambient + headlight(v.world, n) + standingLight(v.world, n) + emission[v.material].rgb * 5);
+}
+
+fn surfaceColor(v: Vertex, n: vec3f, albedo: vec3f, sunVisible: f32, lit: vec3f) -> vec4f {
   let delta = v.world - view.eye.xyz;
-  let highlight = sunHighlight(n, normalize(-delta), surfaceRoughness(v.material), visibility);
-  let color = displayColor(fogged(lit + highlight, delta));
+  let towardEye = normalize(-delta);
+  let highlight = sunHighlight(n, towardEye, surfaceRoughness(v.material), sunVisible);
+  let wet = weathered(lit + highlight, albedo, n, v.world, towardEye, sunVisible, v.surfaceId == 0u);
+  let color = displayColor(fogged(wet, delta));
   return vec4f(select(color, tintPlan(color, v.world, parcelMarks(v.world)), v.surfaceId == 1u), 1);
 }
 
 @fragment fn rasterFragment(v: Vertex) -> @location(0) vec4f {
   if cutAway(v.world, v.normal, v.surfaceId) { discard; }
   let n = normalize(v.normal);
-  let visibility = rasterVisibility(v.world, n);
-  return surfaceColor(v, n, visibility, surfaceLight(v, n, visibility, skyFlat(n)));
+  let albedo = tile(v.uv, v.material);
+  let sun = sunLight(v.world, n, rasterVisibility(v.world, n));
+  return surfaceColor(v, n, albedo, sun.hard, surfaceLight(v, n, albedo, sun, skyFlat(n)));
 }
 
 struct LitFragment {
@@ -609,7 +635,9 @@ struct LitFragment {
   let selected = traceThisFrame(vec2u(v.position.xy), u32(view.map.w));
   let history = sunlight(v, n, old.sun, selected);
   let ambient = skyLighting(v, n, old.sky, selected);
-  var lit = surfaceLight(v, n, history.x, ambient.rgb);
+  let albedo = tile(v.uv, v.material);
+  let sun = sunLight(v.world, n, history.x);
+  var lit = surfaceLight(v, n, albedo, sun, ambient.rgb);
   if lighting.reflections != 0u && v.material == 44u {
     let towardEye = normalize(view.eye.xyz - v.world);
     let roughness = 28.0 / 255;
@@ -619,7 +647,7 @@ struct LitFragment {
   // 10 bits of visibility, 7 of sample count, 12 of depth and 3 of face ID.
   let packed = u32(round(history.x * 1023)) | (u32(history.y) << 10) |
     (u32(round(v.position.z * 4095)) << 17) | (v.surfaceId << 29);
-  return LitFragment(surfaceColor(v, n, history.x, lit), packed, ambient);
+  return LitFragment(surfaceColor(v, n, albedo, sun.hard, lit), packed, ambient);
 }
 
 // Water, ported from Strata's water.frag. This pass blends in linear light
@@ -835,7 +863,8 @@ fn waterMirror(world: vec3f, water: Water, ocean: bool) -> Mirror {
 fn lightWater(world: vec3f, water: Water, mirror: Mirror, seen: vec3f, mirrors: bool, sunVisible: f32, ocean: bool) -> vec4f {
   let t = sea.clock.x;
   let exposed = 1 - water.sheltered;
-  var colour = water.base * (light.color.rgb * max(light.sun.y, 0) * sunVisible + skyFlat(up));
+  let clouded = cloudShadow(world);
+  var colour = water.base * (light.color.rgb * max(light.sun.y, 0) * sunVisible * clouded + skyFlat(up));
   var alpha = water.alpha;
   if mirrors { colour = mix(colour, seen, mirror.share); }
   if ocean { colour += exposed * 0.45 * (1 - water.openSea) * sunHighlight(mirror.normal, mirror.towardEye, 0.16, sunVisible); }
@@ -852,7 +881,8 @@ fn lightWater(world: vec3f, water: Water, mirror: Mirror, seen: vec3f, mirrors: 
     // Voxel-sized sparkles that come and go on the crests.
     let cell = floor(world.xz / voxel);
     let sparkle = step(0.72, oceanHash(cell + floor(t * 3) * vec2f(17, 31)));
-    colour += glitter * light.color.rgb * pow(max(dot(r, light.sun.xyz), 0), 160.0) * (0.15 + 1.2 * sparkle) * sunVisible;
+    colour += glitter * light.color.rgb * pow(max(dot(r, light.sun.xyz), 0), 160.0) * (0.15 + 1.2 * sparkle) *
+      sunVisible * clouded * (1 - weather.sky.x);
     let moon = normalize(vec3f(-light.sun.x, 0.45, -light.sun.z));
     colour += glitter * vec3f(0.55, 0.62, 0.80) * 0.6 * smoothstep(0.05, -0.15, light.sun.y) * pow(max(dot(r, moon), 0), 220.0);
   }
@@ -1009,4 +1039,195 @@ struct FarFragment {
   let water = oceanWater(world, vec2f(0), 0xffffffu, vec2f(1), 0u, px);
   let color = waterMarks(world, skyMirror(world, water, true));
   return FarFragment(clamp(depth, 0.0, 0.999999), vec4f(color.rgb, 1));
+}
+
+// Weather, ported from Strata's sky.glsl, reflect.glsl, composite.frag and
+// the cloud branch of water.frag.
+
+// How much of the sun gets past the clouds' shadow blobs.
+fn cloudShadow(world: vec3f) -> f32 {
+  let count = i32(weather.cloud.x);
+  let sun = light.sun.xyz;
+  if count == 0 || sun.y <= 0.02 { return 1.0; }
+  var lit = 1.0;
+  for (var k = 0; k < min(count, 64); k++) {
+    let blob = weather.blobs[k];
+    let toBlob = blob.xyz - world;
+    let t = dot(toBlob, sun);
+    if t <= 0 { continue; }
+    let distance2 = dot(toBlob, toBlob) - t * t;
+    let radius2 = blob.w * blob.w;
+    lit *= 1 - weather.cloud.y * (1 - smoothstep(0.1 * radius2, radius2, distance2));
+  }
+  return lit;
+}
+
+// An overcast sky is a flat grey, a little lighter overhead and toward the
+// sun; a lightning flash lights it from inside.
+fn weatherSky(color: vec3f, d: vec3f, day: f32, low: f32) -> vec3f {
+  let overcast = weather.sky.x;
+  let flash = weather.sky.z;
+  if overcast <= 0 && flash <= 0 { return color; }
+  let upward = max(d.y, 0);
+  var grey = mix(vec3f(0.006, 0.007, 0.010), vec3f(0.26, 0.28, 0.31), day);
+  grey = mix(grey, grey * vec3f(0.92, 0.86, 0.84), low * day);
+  grey *= 0.78 + 0.22 * upward + 0.25 * day * pow(max(dot(d, light.sun.xyz), 0), 3.0);
+  return mix(color, grey, smoothstep(0.0, 1.0, overcast)) + vec3f(0.62, 0.66, 0.85) * flash * (0.6 + 0.4 * upward);
+}
+
+// How hard it rains at ground point xz: the rain everywhere, or more under a cell.
+fn rainHere(xz: vec2f) -> f32 {
+  if weather.rain.z < 0.5 { return weather.sky.w; }
+  var amount = weather.rain.y;
+  for (var k = 0; k < min(i32(weather.rain.x), 8); k++) {
+    let cell = weather.cells[2 * k];
+    amount = max(amount, cell.w * (1 - smoothstep(0.75 * cell.z, cell.z, distance(xz, cell.xy))));
+  }
+  return amount;
+}
+// How wet the ground is: the weather's wetness, or more where a cell is raining
+// or has just passed.
+fn wetHere(xz: vec2f) -> f32 {
+  var wet = weather.sky.y;
+  if weather.rain.z < 0.5 { return wet; }
+  for (var k = 0; k < min(i32(weather.rain.x), 8); k++) {
+    let cell = weather.cells[2 * k];
+    let trail = weather.cells[2 * k + 1].xy;
+    let offset = xz - cell.xy;
+    let t = clamp(dot(offset, trail) / max(dot(trail, trail), 1e-4), 0.0, 1.0);
+    let d = length(offset - trail * t);
+    wet = max(wet, 0.9 * cell.w * (1 - 0.5 * t) * (1 - smoothstep(0.6 * cell.z, cell.z, d)));
+  }
+  return wet;
+}
+
+fn wetHash(c: vec2f) -> f32 { return fract(sin(dot(c, vec2f(127.1, 311.7))) * 43758.5453); }
+fn wetNoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p) * fract(p) * (3 - 2 * fract(p));
+  return mix(mix(wetHash(i), wetHash(i + vec2f(1, 0)), f.x), mix(wetHash(i + vec2f(0, 1)), wetHash(i + vec2f(1, 1)), f.x), f.y);
+}
+// How much of the ground stands under a puddle: low spots fill first.
+fn puddleAt(p: vec2f, wet: f32) -> f32 {
+  let n = 0.65 * wetNoise(p * 0.6) + 0.35 * wetNoise(p * 1.7 + 17);
+  let level = 1 - smoothstep(0.3, 1.0, wet) * 0.45;
+  return smoothstep(level, level + 0.05, n);
+}
+// Rings falling drops make on a puddle.
+fn rainRings(p: vec2f, rain: f32) -> f32 {
+  if rain <= 0 { return 0.0; }
+  let cell = floor(p * 2.5);
+  let f = fract(p * 2.5);
+  let h = wetHash(cell);
+  let t = fract(weather.fall.w * (1.2 + 2 * h) + h * 7);
+  let at = vec2f(wetHash(cell + 3.1), wetHash(cell + 5.7)) * 0.6 + 0.2;
+  let ring = 1 - smoothstep(0.0, 0.06, abs(length(f - at) - t * 0.4));
+  return ring * (1 - t) * step(h, 0.25 + 0.6 * rain);
+}
+
+// A lit colour made wet: darker, glossy on what faces up, the sky mirrored in
+// puddles; and lit by a flash. Moving things hold no puddles, nor does grass.
+fn weathered(color: vec3f, albedo: vec3f, n: vec3f, world: vec3f, towardEye: vec3f, sunVisible: f32, moving: bool) -> vec3f {
+  var col = color;
+  let wet = wetHere(world.xz);
+  if wet > 0 {
+    let upward = smoothstep(0.55, 0.95, n.y);
+    col *= 1 - wet * (0.30 * upward + 0.16 * (1 - upward));
+    let green = clamp((albedo.g - max(albedo.r, albedo.b)) * 6, 0.0, 1.0);
+    var puddle = 0.0;
+    if !moving { puddle = upward * (1 - green) * puddleAt(world.xz, wet); }
+    var m = n;
+    if puddle > 0 {
+      let ring = rainRings(world.xz, rainHere(world.xz));
+      m = normalize(n + vec3f(ring * 0.18, 0, ring * 0.11));
+    }
+    let fresnel = mirrorShare(n, towardEye, 0.04);
+    let seen = skyBase(mirrorDirection(m, towardEye));
+    col *= 1 - 0.25 * puddle;
+    let share = max(upward * wet * (1 - green) * (0.08 + 0.40 * fresnel), puddle * (0.30 + 0.60 * fresnel));
+    col = mix(col, seen, share);
+    col += sunHighlight(m, towardEye, mix(0.45, 0.08, puddle), sunVisible) * upward * wet;
+  }
+  let flash = weather.sky.z;
+  if flash > 0 { col += albedo * vec3f(0.75, 0.80, 1.0) * flash * (0.35 + 0.65 * max(n.y, 0)) * 1.4; }
+  return col;
+}
+
+// Clouds: posed voxel bodies, grey with the sky's light, darker at the base
+// and thinner at the outskirts and over the middle of the view.
+struct CloudVertex {
+  @builtin(position) position: vec4f,
+  @location(0) world: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) @interpolate(flat) look: u32,
+}
+@vertex fn cloudVertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> CloudVertex {
+  let s = surface(v, quads[i]);
+  return CloudVertex(project(s.world), s.world, s.normal, quads[i].words.y);
+}
+@fragment fn cloudDepthFragment() -> @location(0) vec4f { return vec4f(0); }
+@fragment fn cloudFragment(v: CloudVertex) -> @location(0) vec4f {
+  // The orthographic camera's half width in metres.
+  let zoom = 1 / max(length(view.cameraX.xyz), 0.0001);
+  var fade = mix(0.07, 0.96, smoothstep(28.0, 100.0, zoom));
+  let n = normalize(v.normal);
+  var sky = skyFlat(up);
+  sky = mix(vec3f(dot(sky, vec3f(0.3, 0.59, 0.11))), sky, 0.35);
+  let height = f32((v.look >> 16u) & 255u) / 255;
+  let outskirts = f32(v.look & 255u) / 255;
+  let thin = f32((v.look >> 8u) & 15u) / 15;
+  let dark = f32((v.look >> 12u) & 15u) / 15;
+  let lit = light.color.rgb * (0.62 + 0.38 * max(dot(n, light.sun.xyz), 0)) + sky * 1.9;
+  let shape = 0.52 + 0.48 * smoothstep(0.0, 0.85, height) + 0.05 * n.y;
+  var colour = mapped(vec3f(0.93, 0.94, 0.96) * lit * shape * (1 - 0.6 * dark));
+  fade *= (1 - 0.6 * smoothstep(0.5, 1.0, outskirts)) * (1 - 0.8 * thin);
+  fade *= mix(0.35, 1.0, smoothstep(0.15, 0.65, length(project(v.world).xy)));
+  colour = mix(colour, colour * vec3f(0.46, 0.49, 0.55), smoothstep(0.5, 1.0, weather.sky.x) * (0.4 + 0.6 * weather.sky.w));
+  colour += vec3f(0.70, 0.75, 0.95) * weather.sky.z;
+  return vec4f(colour, fade);
+}
+
+// Rain over the view.
+fn rainHash(x: f32) -> f32 { return fract(sin(x * 12.9898) * 43758.5453); }
+// One depth of streaks: columns [width] pixels wide along [dir].
+fn rainLayer(px: vec2f, dir: vec2f, width: f32, speed: f32, density: f32, seed: f32) -> f32 {
+  let q = vec2f(dot(px, vec2f(-dir.y, dir.x)), dot(px, dir)) / width;
+  let column = floor(q.x);
+  let h = rainHash(column + seed);
+  let along = q.y * 0.07 - weather.fall.w * speed * (0.8 + 0.4 * h) + h * 41;
+  let slot = floor(along);
+  let f = fract(along);
+  let h2 = rainHash(column * 7.31 + slot * 1.73 + seed);
+  if h2 > density { return 0.0; }
+  let reach = 0.22 + 0.3 * rainHash(h2 * 91);
+  let streak = smoothstep(0.0, 0.04, f) * (1 - smoothstep(reach * 0.5, reach, f));
+  let across = abs(fract(q.x) - 0.5 - (h - 0.5) * 0.6);
+  return streak * (1 - smoothstep(0.03, 0.14, across));
+}
+// Premultiplied: the haze of rain too fine to see, then the streaks over it.
+@fragment fn rainFragment(v: FarVertex) -> @location(0) vec4f {
+  // The viewport in pixels, from how fast clip space crosses it.
+  let size = 2 / max(abs(vec2f(dpdx(v.clip.x), dpdy(v.clip.y))), vec2f(1e-6));
+  // The rain falling on the ground under this pixel: its ray meeting y = 5 m.
+  let x = view.cameraX;
+  let z = view.cameraY;
+  let rhs = v.clip - vec2f(x.w, z.w) - vec2f(x.y, z.y) * 5;
+  let det = x.x * z.z - x.z * z.x;
+  let ground = vec2f(rhs.x * z.z - x.z * rhs.y, x.x * rhs.y - rhs.x * z.x) / det;
+  let rain = rainHere(ground);
+  if rain <= 0 { return vec4f(0); }
+  let fall = weather.fall.xyz * 4;
+  let across = vec2f(dot(x.xyz, fall), -dot(z.xyz, fall)) * 0.5 * size;
+  var dir = vec2f(0, 1);
+  if length(across) > 1e-3 { dir = mix(dir, normalize(across), smoothstep(2.0, 12.0, length(across))); }
+  let scale = size.y / 900;
+  let px = v.position.xy;
+  let s = 0.30 * rainLayer(px, dir, 17 * scale, 5.5, 0.10 + 0.25 * rain, 3.0) +
+    0.22 * rainLayer(px, dir, 9 * scale, 4.0, 0.12 + 0.30 * rain, 11.0) +
+    0.15 * rainLayer(px, dir, 5 * scale, 3.0, 0.15 + 0.35 * rain, 23.0);
+  let day = smoothstep(-0.15, 0.25, light.sun.y);
+  let drop = vec3f(0.70, 0.75, 0.82) * (0.05 + 0.68 * day) + vec3f(0.8, 0.85, 1.0) * weather.sky.z;
+  let haze = 0.07 * rain;
+  let streaks = clamp(s * (0.4 + 0.6 * rain), 0.0, 1.0);
+  return vec4f(drop * 0.5 * haze * (1 - streaks) + drop * streaks, 1 - (1 - haze) * (1 - streaks));
 }

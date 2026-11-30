@@ -91,12 +91,25 @@ to it, which exhausts memory on a reef.
 WebGPU ports the desktop water shader: depth colour, wind waves, foam,
 breakers and exposure to the wind. It does not refract the swell round the
 coast. The WebGL 2 renderer draws depth colour and shore foam without waves.
-Rain, clouds and wet streets are not drawn in either.
 
 Check the water meshes from the Ur root.
 
 ```sh
 node ../strata/browser/ur/test-water.mjs .march/browser-preview/build/core.wasm
+```
+
+## Weather
+
+The sky eases toward each day's weather as it does on the desktop, and edits
+keep it. `Ur.Scene` supplies the 32 cloud bodies, their placement and shadows,
+and the rain cells. WebGPU ports the desktop storm sky, soft overcast light,
+wet streets with puddles, cloud shadows, clouds and rain streaks. WebGL 2
+darkens wet ground without puddles. Neither draws volcanic ash.
+
+Check the weather data from the Ur root.
+
+```sh
+node ../strata/browser/ur/test-weather.mjs .march/browser-preview/build/core.wasm
 ```
 
 After building with the launcher, run the long-session check from the Ur root.
@@ -121,7 +134,9 @@ compact city with an overpass and active commuters. This preset starts at
 09:00 and cycles through 24 street hours in 24 real seconds.
 
 The build uses Ur’s desktop terrain, architecture, packed quads, textures,
-deck meshes, vehicle poses, and pedestrian gait. WebGPU uses the desktop
+deck meshes, vehicle poses, and pedestrian gait. Overpasses and canal arches are
+smooth meshes; an overpass carries its street's own cross-section. The view draws
+a pixel for every screen pixel, up to 3.7 million. WebGPU uses the desktop
 texture filtering, junction geometry and signal phases. Sunlight traces the
 terrain and posed deck voxel volumes on the GPU, then reuses and refines the visibility samples across frames. Powered streetlights,
 windows, and vehicle headlights use the desktop lighting formulas. The WebGPU

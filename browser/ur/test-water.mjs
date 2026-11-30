@@ -79,7 +79,7 @@ assert.ok(flood.water.every(quad => quad.flags === floodFlags && quad.face === 0
   'flood water lies over the ground as the desktop overlay');
 
 // A canal under a raised street makes the desktop's arched deck.
-const archMiddle = 19 * width + 9;
+const archMiddle = 18 * width + 9;
 const arched = await fixture(city => { city.canals[archMiddle] = 1; });
 function archQuads(core, lot) {
   batch(core, lot);
@@ -93,7 +93,10 @@ for (let i = 0; i < arch.length; i += 24) {
 }
 assert.ok(!batch(arched, archMiddle).solid.some(quad => quad.pose && lotOf(quad) === archMiddle),
   'the arch replaces the straight deck');
-assert.equal(archQuads(await fixture(), archMiddle).length, 0, 'a dry crossing keeps the straight deck');
+const dry = await fixture();
+assert.ok(archQuads(dry, archMiddle).length > 0, 'a dry crossing publishes its smooth deck');
+assert.ok(!batch(dry, archMiddle).solid.some(quad => quad.pose && lotOf(quad) === archMiddle),
+  'only the shadow of a dry crossing is posed');
 
 const triangles = archVertices(arch);
 assert.equal(triangles.length, arch.length / 24 * 6 * 9);

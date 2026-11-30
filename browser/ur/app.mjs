@@ -1,4 +1,4 @@
-import { makeRenderer } from './render.mjs?v=17';
+import { makeRenderer } from './render.mjs?v=19';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
@@ -9,6 +9,7 @@ import { autosaveSlot, captureSaveThumbnail, describeSavedCity, listSavedCities,
 import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
 import { archVertices, archRecordWords, joinWords, windSector } from './water.mjs';
+import { weatherFloats } from './weather.mjs';
 
 const canvas = document.querySelector('#world');
 const status = document.querySelector('#status');
@@ -86,7 +87,10 @@ try {
   const params = url.searchParams;
   const fresh = params.has('new');
   const comparison = params.has('compare');
-  if (comparison) document.body.classList.add('comparison');
+  if (comparison) {
+    document.body.classList.add('comparison');
+    canvas.dataset.fixed = 'true';
+  }
   const response = fetch(new URL('../assets/core.wasm', import.meta.url), { cache: 'no-cache' });
   const core = await withDeadline(response.then(instantiateUr), 30000, 'Downloading Ur took too long.');
   if (typeof core.ur_suggest_city_name !== 'function') {
@@ -500,8 +504,14 @@ try {
   }
 
   let lastFrame, animationFailed = false;
-  function updateFrameScene(step) {
-    const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
+  // The 32 cloud bodies are meshed once; each frame only poses them.
+  render.desktop.cloudMeshes(Array.from({ length: core.ur_cloud_count() }, (_, body) => {
+    const count = core.ur_cloud_body(body);
+    return new Uint32Array(core.memory.buffer, core.ur_cloud_quads(), count * 8).slice();
+  }));
+  // [step] is street time; [seconds] is real time, for falling rain and lightning.
+  function updateFrameScene(step, seconds = 0) {
+    const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide, seconds);
     const memory = core.memory.buffer;
     const light = new Float32Array(memory, core.ur_scene_light(), 12);
     uploadPoses(dynamicFirst, poseCount);
@@ -516,6 +526,8 @@ try {
         exposureSector = sector;
       }
     }
+    render.desktop.weather(new Float32Array(core.memory.buffer, core.ur_weather(), weatherFloats));
+    render.desktop.clouds(new Float32Array(core.memory.buffer, core.ur_cloud_poses(), core.ur_cloud_count() * 8));
     render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,
       new Float32Array(memory, core.ur_scene_lamps(), light[10] * 8));
   }
@@ -553,7 +565,7 @@ try {
         void settleDay(elapsed - day);
         return;
       }
-      updateFrameScene(step);
+      updateFrameScene(step, dt);
       const currentHour = hour(clock), meshHour = hour(meshPhase);
       if (timedInspection && currentHour !== inspectedHour) refreshInspection();
       const lightingChanged = currentHour !== meshHour && (night(currentHour) || night(meshHour));
