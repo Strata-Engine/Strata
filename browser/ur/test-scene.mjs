@@ -55,8 +55,9 @@ assert.equal(pickBounds.minY, -5.5, 'culling preserves the cutaway picking bound
 // The drawing buffer has a pixel for every screen pixel, up to a budget.
 assert.deepEqual(drawingSize(900, 620, 2), [1800, 1240]);
 assert.deepEqual(drawingSize(1200, 700, 1), [1200, 700]);
+assert.deepEqual(drawingSize(1728, 1000, 2), [3456, 2000], 'a full-screen laptop draws every pixel');
 const [wide, tall] = drawingSize(2560, 1440, 2);
-assert.ok(wide * tall <= 3_700_000 && wide * tall > 3_600_000, 'a large display stays within the budget');
+assert.ok(wide * tall <= 3840 * 2160 && wide * tall > 3830 * 2155, 'a larger display stays within a 4K budget');
 assert.ok(Math.abs(wide / tall - 16 / 9) < 0.01, 'the budget keeps the shape of the view');
 assert.equal(drawingSize(0, 0, 2), null, 'a hidden view keeps its buffer');
 // Sky light is traced at every other pixel, the last row and column included.

@@ -136,7 +136,7 @@ compact city with an overpass and active commuters. This preset starts at
 The build uses Ur’s desktop terrain, architecture, packed quads, textures,
 deck meshes, vehicle poses, and pedestrian gait. Overpasses and canal arches are
 smooth meshes; an overpass carries its street's own cross-section. The view draws
-a pixel for every screen pixel, up to 3.7 million. WebGPU uses the desktop
+a pixel for every screen pixel, up to a 4K budget. WebGPU uses the desktop
 texture filtering, junction geometry and signal phases. Sunlight traces the
 terrain and posed deck voxel volumes on the GPU, then reuses and refines the visibility samples across frames. Powered streetlights,
 windows, and vehicle headlights use the desktop lighting formulas. The WebGPU

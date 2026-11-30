@@ -334,6 +334,11 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     fragment: { module: shader, entryPoint: 'farSeaFragment', targets: [{ format: waterFormat }] },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
   });
+  const farSeaBackPipeline = await device.createRenderPipelineAsync({
+    layout: 'auto', vertex: { module: shader, entryPoint: 'farSeaBackVertex' },
+    fragment: { module: shader, entryPoint: 'farSeaBackFragment', targets: [{ format: waterFormat }] },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+  });
   // Clouds blend far to near, each laying down its depth first so only its
   // nearest faces show. Rain falls over the whole view.
   const cloudDepthPipeline = await device.createRenderPipelineAsync({
@@ -435,8 +440,10 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       bufferAt(14, deckBuffer), bufferAt(18, materialBuffer));
     return bind(waterPipeline, entries);
   }
-  const farSea = bind(farSeaPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), ...parcelBindings,
-    bufferAt(17, lightingBuffer), ...seaEntries, air]);
+  const farSeaEntries = [bufferAt(1, viewBuffer), bufferAt(5, light), ...parcelBindings,
+    bufferAt(17, lightingBuffer), ...seaEntries, air];
+  const farSea = bind(farSeaPipeline, farSeaEntries);
+  const farSeaBack = bind(farSeaBackPipeline, farSeaEntries);
   // Quad lists that grow with the city, uploaded a changed batch at a time.
   const growing = () => ({ buffer: makeBuffer(wordsPerQuad * 4, GPUBufferUsage.STORAGE), batches: [], count: 0 });
   const bed = growing(), lotWater = growing(), oceanWater = growing();
@@ -796,8 +803,8 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       historyValid = true;
     },
     drawWater(pass, projection) {
-      pass.setPipeline(farSeaPipeline);
-      pass.setBindGroup(0, farSea);
+      pass.setPipeline(nearSeaReady ? farSeaBackPipeline : farSeaPipeline);
+      pass.setBindGroup(0, nearSeaReady ? farSeaBack : farSea);
       pass.draw(3);
       pass.setPipeline(waterPipeline);
       for (const [list, group] of [[oceanWater, bound.oceanWater], [lotWater, bound.lotWater]]) {

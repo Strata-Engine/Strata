@@ -1,5 +1,5 @@
-import { makeRenderer } from './render.mjs?v=21';
-import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
+import { makeRenderer } from './render.mjs?v=22';
+import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=4';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
 import { makeGameMenu } from './game-menu.mjs?v=6';

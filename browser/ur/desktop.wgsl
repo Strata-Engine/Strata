@@ -1105,7 +1105,18 @@ struct FarFragment {
   @builtin(frag_depth) depth: f32,
   @location(0) color: vec4f,
 }
-@fragment fn farSeaFragment(v: FarVertex) -> FarFragment {
+// Once the near sea is meshed, the far sea shows only where nothing else was
+// drawn: it lies at the back, so covered pixels are rejected before shading.
+// A shader that writes its own depth is run for every pixel.
+@vertex fn farSeaBackVertex(@builtin(vertex_index) v: u32) -> FarVertex {
+  let clip = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3))[v];
+  return FarVertex(vec4f(clip, 0.999999, 1), clip);
+}
+@fragment fn farSeaBackFragment(v: FarVertex) -> @location(0) vec4f { return farSea(v).color; }
+// While the near sea is still being meshed, the far sea covers the map too and
+// depth-tests against the land.
+@fragment fn farSeaFragment(v: FarVertex) -> FarFragment { return farSea(v); }
+fn farSea(v: FarVertex) -> FarFragment {
   let x = view.cameraX;
   let z = view.cameraY;
   let rhs = v.clip - vec2f(x.w, z.w);
