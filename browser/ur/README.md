@@ -141,8 +141,11 @@ texture filtering, junction geometry and signal phases. Sunlight traces the
 terrain and posed deck voxel volumes on the GPU, then reuses and refines the visibility samples across frames. Powered streetlights,
 windows, and vehicle headlights use the desktop lighting formulas. The WebGPU
 renderer uses the Lighting menu settings for voxel sky visibility, indirect
-lighting, reflections, and local light shadows. Lighting and signal changes
-remesh only the batches that contain affected parcels.
+lighting, reflections, and local light shadows. Sky light is traced at half
+resolution in a compute pass after the surfaces are drawn, and the next frame
+smooths it onto surfaces facing the same way at the same depth; vehicles, decks
+and the seabed take the flat sky. Lighting and signal changes remesh only the
+batches that contain affected parcels.
 
 Run the scene regression check from the Ur root.
 

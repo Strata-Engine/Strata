@@ -208,6 +208,11 @@ function outsideClip(bounds, projection, row) {
   return Math.abs(centre) > 1.001 + radius;
 }
 
+// Half a drawing buffer, rounded up so every pixel has a traced point beside it.
+export function halfSize(width, height) {
+  return [Math.ceil(width / 2), Math.ceil(height / 2)];
+}
+
 export function drawVisibleSceneRanges(ranges, projection, draw) {
   let first = 0, count = 0;
   for (const range of ranges) {
@@ -286,14 +291,22 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     layout: 'auto', vertex: { module: shader, entryPoint: 'shadowVertex' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 },
   }) : null;
-  const historyFormats = ['r32uint', 'rgba16float'];
-  // The last frame's lighting, kept at the drawing buffer's size.
+  const historyFormats = ['r32uint'];
+  // The last frame's sunlight, depth and face, kept at the drawing buffer's size.
   const historyFor = () => rasterSun ? [] : Array.from({ length: 2 }, () => historyFormats.map(historyFormat => device.createTexture({
     size: [canvas.width, canvas.height], format: historyFormat,
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
   })));
   let historyTextures = historyFor();
   let history = historyTextures.map(pair => pair.map(texture => texture.createView()));
+  // Sky light is traced at half the drawing buffer's size, after the frame whose
+  // surfaces it lights; the next frame reads it back.
+  const skyFor = () => rasterSun ? [] : [0, 1].map(() => device.createTexture({
+    size: halfSize(canvas.width, canvas.height), format: 'rgba32uint',
+    usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+  }));
+  let skyTextures = skyFor();
+  let skyViews = skyTextures.map(texture => texture.createView());
   const targets = rasterSun ? [{ format }] : [{ format }, ...historyFormats.map(format => ({ format }))];
   const backgroundTargets = targets.map((target, index) => index ? { ...target, writeMask: 0 } : target);
   const pipeline = await device.createRenderPipelineAsync({
@@ -348,6 +361,9 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     fragment: { module: shader, entryPoint: rasterSun ? 'rasterWaterFragment' : 'waterFragment', targets: [waterTarget] },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
   });
+  const skyTracePipeline = rasterSun ? null : await device.createComputePipelineAsync({
+    layout: 'auto', compute: { module: shader, entryPoint: 'skyTrace' },
+  });
   const skyPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module: shader, entryPoint: 'skyVertex' },
     fragment: { module: shader, entryPoint: 'skyFragment', targets: backgroundTargets },
@@ -394,21 +410,21 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     { binding: 12, resource: filtered }];
   const air = bufferAt(23, weatherBuffer);
   const sky = bind(skyPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), air]);
-  function colorEntries(previous) {
+  function colorEntries(index) {
     const color = [bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light),
       ...tiles, bufferAt(8, lamps), bufferAt(9, emission), bufferAt(10, lampCells), bufferAt(11, lampList),
       ...parcelBindings, bufferAt(13, volumeBuffer), bufferAt(14, deckBuffer), bufferAt(17, lightingBuffer), air];
     if (rasterSun) color.push({ binding: 6, resource: shadow }, { binding: 7, resource: shadowSampler });
-    else color.push({ binding: 15, resource: previous[0] }, bufferAt(18, materialBuffer),
-      { binding: 19, resource: previous[1] });
+    else color.push({ binding: 15, resource: history[index][0] }, bufferAt(18, materialBuffer),
+      { binding: 19, resource: skyViews[index] });
     return color;
   }
   function bindings(quads) {
     const geometry = [bufferAt(0, quads), bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light)];
     return {
       shadow: rasterSun ? bind(shadowPipeline, geometry) : null,
-      color: (rasterSun ? [null] : history).map(previous =>
-        bind(pipeline, [bufferAt(0, quads), ...colorEntries(previous)])),
+      color: (rasterSun ? [null] : history).map((_, index) =>
+        bind(pipeline, [bufferAt(0, quads), ...colorEntries(index)])),
     };
   }
   const seaEntries = [bufferAt(21, seaBuffer), { binding: 22, resource: exposure.createView() }];
@@ -430,10 +446,27 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   let cloudBodies = [], cloudGroups = null, cloudOrder = [], cloudPoses = new Float32Array(0);
   const cloudPoseBuffer = makeBuffer(33 * 8 * 4, GPUBufferUsage.STORAGE);
   let bound;
+  // The sky trace's groups, made again when the depth texture or a buffer changes.
+  let skyGroups = null, skyDepth = null;
+  // Trace the frame just written (history[1 - index]), reusing sky[index].
+  function skyGroup(depthTexture, index) {
+    if (!skyGroups || skyDepth !== depthTexture) {
+      skyDepth = depthTexture;
+      const depthView = depthTexture.createView();
+      skyGroups = [0, 1].map(previous => bind(skyTracePipeline, [bufferAt(1, viewBuffer), bufferAt(4, poses),
+        bufferAt(5, light),
+        ...tiles.filter(entry => entry.binding !== 3), bufferAt(13, volumeBuffer), bufferAt(14, deckBuffer),
+        bufferAt(17, lightingBuffer), bufferAt(18, materialBuffer), air,
+        { binding: 15, resource: history[1 - previous][0] }, { binding: 19, resource: skyViews[previous] },
+        { binding: 24, resource: depthView }, { binding: 25, resource: skyViews[1 - previous] }]));
+    }
+    return skyGroups[index];
+  }
   function rebind() {
+    skyGroups = null;
     bound = {
       stationary: bindings(buffer), moving: bindings(movingBuffer), bed: bindings(bed.buffer),
-      arches: (rasterSun ? [null] : history).map(previous => bind(modelPipeline, colorEntries(previous))),
+      arches: (rasterSun ? [null] : history).map((_, index) => bind(modelPipeline, colorEntries(index))),
       lotWater: waterBindings(lotWater.buffer), oceanWater: waterBindings(oceanWater.buffer),
     };
   }
@@ -579,6 +612,9 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       for (const pair of historyTextures) for (const texture of pair) texture.destroy();
       historyTextures = historyFor();
       history = historyTextures.map(pair => pair.map(texture => texture.createView()));
+      for (const texture of skyTextures) texture.destroy();
+      skyTextures = skyFor();
+      skyViews = skyTextures.map(texture => texture.createView());
       historyValid = false;
       rebind();
     },
@@ -745,10 +781,19 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       pass.setPipeline(skyPipeline);
       pass.setBindGroup(0, sky);
       pass.draw(3);
-      if (!rasterSun) {
-        historyIndex ^= 1;
-        historyValid = true;
+    },
+    // Follows [draw]'s pass: light the half-resolution sky from what it wrote.
+    traceSky(encoder, depthTexture) {
+      if (rasterSun) return;
+      if (settings[0]) {
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(skyTracePipeline);
+        pass.setBindGroup(0, skyGroup(depthTexture, historyIndex));
+        pass.dispatchWorkgroups(...halfSize(canvas.width, canvas.height).map(side => Math.ceil(side / 8)));
+        pass.end();
       }
+      historyIndex ^= 1;
+      historyValid = true;
     },
     drawWater(pass, projection) {
       pass.setPipeline(farSeaPipeline);
