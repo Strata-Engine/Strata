@@ -36,6 +36,10 @@ static Array *allocate(int64_t length, int64_t kind, size_t width) {
     return a;
 }
 
+/* Bytes copied because a set found its array shared. Hosts read it to catch
+ * a per-element copy in a hot loop. */
+uint64_t native_arr_copied_bytes;
+
 #define ARRAY_OPS(name, type, value_type, kind)                                            \
     Array *native_##name##_arr_make(int64_t len, value_type value) {               \
         Array *a = allocate(len, kind, sizeof(type));                          \
@@ -53,6 +57,7 @@ static Array *allocate(int64_t length, int64_t kind, size_t width) {
         if (a->refs != 1) {                                                    \
             Array *copy = allocate(a->length, kind, sizeof(type));              \
             memcpy(copy + 1, a + 1, (size_t)a->length * sizeof(type));          \
+            native_arr_copied_bytes += (uint64_t)a->length * sizeof(type);       \
             if (a->refs > 1) a->refs--;                                        \
             a = copy;                                                         \
         }                                                                     \

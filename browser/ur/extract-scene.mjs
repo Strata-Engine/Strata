@@ -35,8 +35,8 @@ for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 
   'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand',
   'cloud_bodies', 'cloud_puffs', 'cloud_grid', 'cloud_mesh', 'type_thin', 'type_dark', 'place_clouds',
   'rain_cells_for', 'mountains']) include(name);
-// The sea's meshers append straight to the browser's buffers. A March mesh is
-// copied for every face in this build, and a reef has thousands in a parcel.
+// The sea's meshers append straight to the browser's buffers. A reef has
+// thousands of faces in a parcel, too many to size a March mesh for.
 const seaFaces = new Set(['seabed_rows', 'top_runs', 'z_runs', 'x_walls', 'sea_wall', 'dry_sand']);
 function appendSeaFaces(name, source) {
   if (name === 'cloud_face') {
@@ -78,6 +78,20 @@ const adapters = {
 const emissive = [...definition('palette').matchAll(
   /^(?: +)(\d+) -> Strata\.Blocks\.with_emission\(d, (\d+), (\d+), (\d+), (\d+)\)/gm)];
 assert.ok(emissive.length, 'Ur.Scene has no emissive materials');
+// Ur.SceneMesh.face and box, writing into the mesh's own words. A March set
+// copies an array read out of a record, so the desktop face copies the whole
+// mesh for every face, and moving vehicles and walkers are meshed every frame.
+// Two meshes extended from one base share its words, so Scene must not keep both.
+const mesher = readFileSync(new URL('scene_mesh.march', pathToFileURL(input)), 'utf8');
+function browserMesher() {
+  const body = /    let quads = m\.quads\n    let words = m\.words\n    let n = quads \* 2\n    \{ words: NativeArray\.set_i32\(NativeArray\.set_i32\(words, n, (Q\.pack0\([^\n]*?\))\), n \+ 1, (Q\.pack1\([^\n]*?\))\), quads: quads \+ 1 \}/;
+  const face = definition('face', 'fn', mesher);
+  assert.match(face, body, 'Ur.SceneMesh.face no longer appends one quad');
+  const box = definition('box', 'fn', mesher);
+  return [face.replace(body, `    browser_mesh_face(m.words, m.quads, $1, $2)
+    { m with quads: m.quads + 1 }`), box]
+    .map(source => source.replace(/^  fn /, '  pfn ').replace(/: Mesh\b/g, ': Ur.SceneMesh.Mesh')).join('\n');
+}
 // Keep the desktop's clipping and lamp order. Once the terrain is in the
 // browser buffer, append pieces there without copying a March mesh per face.
 function browserPieces() {
@@ -133,9 +147,10 @@ writeFileSync(output, `mod Ur.BrowserScene do
   alias Ur.Sim as S
   alias Ur.Landscape as L
   alias Ur.Architecture as A
-  import Ur.SceneMesh.{empty, face, box, vehicle_body}
+  import Ur.SceneMesh.{empty, vehicle_body}
 ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puff'].map(name => definition(name, 'type')).join('\n')}
   extern "browser_scene" : Cap(IO.Foreign) do
+    fn browser_mesh_face(words : NativeI32Arr, quad : Int, word0 : Int, word1 : Int) : Unit = "ur_mesh_face"
     fn browser_mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
     fn browser_water(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_water"
     fn browser_arch(x : Int, y : Int, z : Int, floats : NativeF32Arr, count : Int) : Unit = "ur_scene_arch"
@@ -192,6 +207,8 @@ ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puf
     end
   end
 ${adapted.join('\n').replaceAll(/Ur\.AppError\.stop\("[^"]+"\)/g, 'browser_failed()')}
+${browserMesher()}
+
   fn scheduled_walkers(c : Ur.Sim.City, map : Ur.Citizens.WalkMap, roster : Ur.Citizens.Roster) : Unit do
     Ur.Citizens.each_walk(roster, fn (slot, person) ->
       if citizen_car_slot(slot) < citizen_chunk_slots() do

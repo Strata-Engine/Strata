@@ -55,8 +55,9 @@ assert.equal(pickBounds.minY, -5.5, 'culling preserves the cutaway picking bound
 // The drawing buffer has a pixel for every screen pixel, up to a budget.
 assert.deepEqual(drawingSize(900, 620, 2), [1800, 1240]);
 assert.deepEqual(drawingSize(1200, 700, 1), [1200, 700]);
+assert.deepEqual(drawingSize(1728, 1000, 2), [3456, 2000], 'a full-screen laptop draws every pixel');
 const [wide, tall] = drawingSize(2560, 1440, 2);
-assert.ok(wide * tall <= 3_700_000 && wide * tall > 3_600_000, 'a large display stays within the budget');
+assert.ok(wide * tall <= 3840 * 2160 && wide * tall > 3830 * 2155, 'a larger display stays within a 4K budget');
 assert.ok(Math.abs(wide / tall - 16 / 9) < 0.01, 'the budget keeps the shape of the view');
 assert.equal(drawingSize(0, 0, 2), null, 'a hidden view keeps its buffer');
 // Sky light is traced at every other pixel, the last row and column included.
@@ -219,13 +220,14 @@ assert.equal(core.ur_overpass(0, 1), 0, 'accepted an invalid crossing');
 
 const drivers = new Map(), walkers = new Map();
 const times = [];
-let headlights = 0, warmBytes;
+let headlights = 0, warmBytes, copied = 0;
 for (let f = 0; f < 1440; f++) {
   const time = f * 0.05;
   const hour = (9 + time) % 24;
   const start = performance.now();
   const count = core.ur_scene_frame(time, 0.05, (9 + time) * 0.075);
   times.push(performance.now() - start);
+  copied += core.ur_frame_copied_bytes();
   const light = new Float32Array(core.memory.buffer, core.ur_scene_light(), 12);
   if (hour >= 18 || hour < 6) headlights = Math.max(headlights, light[10]);
   else assert.equal(light[10], 0);
@@ -246,7 +248,12 @@ for (let f = 0; f < 1440; f++) {
 assert.ok([...drivers.values()].some(positions => positions.size > 20), 'no cars travelled');
 assert.ok([...walkers.values()].some(positions => positions.size > 20), 'no pedestrians walked');
 assert.ok(headlights > 0, 'night traffic had no headlights');
+// Cars and walkers are meshed again every frame. Their faces are written in
+// place: a March mesh copied for each face costs megabytes a frame. The traffic
+// step still copies its lane arrays on some frames.
+const copiedKiB = Math.round(copied / times.length / 1024);
+assert.ok(copiedKiB < 1024, `a street frame copied ${copiedKiB} KiB of arrays on average`);
 assert.equal(core.memory.buffer.byteLength, warmBytes, 'WASM memory grew during the final day');
 times.sort((a, b) => a - b);
-console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights,
+console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,
   p95Ms: times[Math.floor(times.length * 0.95)].toFixed(2), wasmMiB: (warmBytes / (1024 * 1024)).toFixed(2) });

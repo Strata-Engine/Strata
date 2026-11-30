@@ -13,7 +13,7 @@ export const trafficCamera = Object.freeze({ cx: 94, cz: 147, zoom: 38, yaw: 0.5
 
 // The 3D view draws a pixel for every screen pixel, so voxel edges stay sharp,
 // up to a budget that holds the frame rate on large displays. Null when hidden.
-export const pixelBudget = 3_700_000;
+export const pixelBudget = 3840 * 2160;
 export function drawingSize(width, height, ratio, budget = pixelBudget) {
   if (!width || !height) return null;
   const scale = Math.min(ratio, Math.sqrt(budget / (width * height)));
