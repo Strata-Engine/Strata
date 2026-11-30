@@ -53,7 +53,7 @@ planning tool.
 recent building or facility edit. The preview keeps up to 16 edits in the
 current session.
 **Save city** writes a snapshot in Ur's desktop save format to one of three
-slots in this browser. New saves show the camera view, region seed, treasury,
+slots in this browser. New saves show the city name, camera view, region seed, treasury,
 city date, and local save time. Choose an occupied slot twice to overwrite it.
 Older saves appear in Slot 1. **Load city** also offers a separate autosave
 that updates after each in-game day. The **⋯** button

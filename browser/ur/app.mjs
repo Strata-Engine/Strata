@@ -2,7 +2,7 @@ import { makeRenderer } from './render.mjs?v=16';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
-import { makeGameMenu } from './game-menu.mjs?v=5';
+import { makeGameMenu } from './game-menu.mjs?v=6';
 import { autosaveSlot, captureSaveThumbnail, describeSavedCity, listSavedCities, localSaveTime,
   maxCityFileBytes, maxSaveBytes, readSavedCity, savePayload, withSavePreview, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
@@ -91,6 +91,9 @@ try {
   if (comparison) document.body.classList.add('comparison');
   const response = fetch(new URL('../assets/core.wasm', import.meta.url), { cache: 'no-cache' });
   const core = await withDeadline(response.then(instantiateUr), 30000, 'Downloading Ur took too long.');
+  if (typeof core.ur_suggest_city_name !== 'function') {
+    throw new Error('The Ur game and browser files use different versions. Rebuild the browser preview.');
+  }
   const commands = bindCommands(core);
   const saves = bindSaves(core);
   const { width, depth, read: snapshot, landings: readLandings } = bindSnapshot(core);
@@ -117,6 +120,7 @@ try {
   let saving = false;
   let loading = false;
   let settling = false;
+  let cityName = '';
   let mode = 0, spacing = 4, rise = 0, spot = 0, flip = false, follow = false, waypoints = false;
   let pins = [], pointer = null, pendingCut = null;
   let previewTimer = 0, previewRequest = null;
@@ -564,7 +568,7 @@ try {
       } catch (error) {
         console.warn('Could not capture the save preview.', error);
       }
-      const saved = withSavePreview(bytes, savedAt, thumbnail);
+      const saved = withSavePreview(bytes, savedAt, thumbnail, cityName);
       await writeSavedCity(slot, saved, overwrite);
       if (slot !== autosaveSlot) status.textContent = 'City saved in this browser.';
       return describeSavedCity(saved);
@@ -578,8 +582,9 @@ try {
     }
   }
 
-  function resetCity(cityCamera, message) {
+  function resetCity(cityCamera, message, name) {
     const [harbour] = snapshot().stats;
+    cityName = name;
     clock = core.ur_initial_clock() / 1000;
     motionTime = 0;
     lastFrame = undefined;
@@ -597,10 +602,10 @@ try {
     draw();
   }
 
-  function newRegion(...settings) {
+  function newRegion(name, ...settings) {
     try {
       if (!core.ur_start_region(...settings)) return false;
-      resetCity(null, foundingMessage);
+      resetCity(null, foundingMessage, name);
       return true;
     } catch (error) {
       stopSimulation(error);
@@ -608,11 +613,11 @@ try {
     }
   }
 
-  function startScenario(scenario, briefing) {
+  function startScenario(scenario, briefing, name) {
     try {
       if (!core.ur_start_scenario(scenario)) return false;
       const [cx, cz, zoom, yaw] = new Float64Array(core.memory.buffer, core.ur_saved_camera(), 4);
-      resetCity({ cx, cz, zoom, yaw }, briefing);
+      resetCity({ cx, cz, zoom, yaw }, briefing, name);
       return true;
     } catch (error) {
       stopSimulation(error);
@@ -628,7 +633,7 @@ try {
       const bytes = await readSavedCity(slot);
       if (!bytes) return false;
       const loaded = saves.load(savePayload(bytes));
-      resetCity(loaded.camera, 'Saved city resumed.');
+      resetCity(loaded.camera, 'Saved city resumed.', describeSavedCity(bytes)?.name ?? '');
       return true;
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) stopSimulation(error);
@@ -643,11 +648,13 @@ try {
   function exportCity() {
     if (exportButton.disabled) return;
     try {
-      const file = new Blob([saves.save(camera)], { type: 'application/json' });
+      const bytes = saves.save(camera);
+      const file = new Blob([cityName ? withSavePreview(bytes, '', '', cityName) : bytes], { type: 'application/json' });
       const url = URL.createObjectURL(file);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `ur-month-${snapshot().stats[1]}.json`;
+      const fileName = cityName.replace(/[<>:"/\\|?*]+/g, '-').replace(/^[\s.-]+|[\s.-]+$/g, '');
+      link.download = `ur-${fileName ? fileName + '-' : ''}month-${snapshot().stats[1]}.json`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       status.textContent = 'City file exported.';
@@ -664,12 +671,13 @@ try {
     updateActions(snapshot().stats[0]);
     try {
       if (!file.size || file.size > maxCityFileBytes) throw new Error('Choose a valid city save file.');
-      const bytes = savePayload(new Uint8Array(await file.arrayBuffer()));
+      const raw = new Uint8Array(await file.arrayBuffer());
+      const bytes = savePayload(raw);
       if (bytes.byteLength > maxSaveBytes) throw new Error('The city save is larger than 8 MiB.');
       if (failed || (founded && !window.confirm('Replace the current city with this file? Unsaved edits will be lost.'))) return;
       const loaded = saves.load(bytes);
       if (gameMenu.isOpen()) gameMenu.close();
-      resetCity(loaded.camera, 'City file loaded.');
+      resetCity(loaded.camera, 'City file loaded.', describeSavedCity(raw)?.name ?? '');
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) stopSimulation(error);
       else status.textContent = `Could not load the city. ${error.message}`;
@@ -1457,6 +1465,7 @@ try {
 
   const gameMenu = makeGameMenu(document.querySelector('#game-menu'), {
     listSaves: listSavedCities, canSave, create: newRegion, startScenario, save: saveCity, load: loadBrowserCity,
+    suggestName: entropy => readString(core, core.ur_suggest_city_name(entropy)),
     seaLevel: () => core.ur_sea_storms(),
     setSea: level => core.ur_set_sea_storms(level),
     regionSeed: () => core.ur_region_seed(),

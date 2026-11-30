@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describeSavedCity, localSaveTime, maxSaveBytes, savePayload, withSavePreview } from './city-save.mjs';
+import { describeSavedCity, localSaveTime, maxSaveBytes, normalizeCityName, savePayload, withSavePreview } from './city-save.mjs';
 
 const encoder = new TextEncoder();
 const snapshot = '{"version":2,"game":{"city":{"world_seed":777,"cash":12345,"month":2,"calendar_day":5}}}';
@@ -8,10 +8,13 @@ const captured = 'data:image/jpeg;base64,AAAA';
 const savedAt = localSaveTime(new Date(2026, 10, 29, 19, 4));
 assert.equal(savedAt, '2026-11-29 19:04');
 assert.equal(savePayload(bytes), bytes);
-assert.deepEqual(describeSavedCity(bytes), { seed: 777, cash: 12345, month: 2, day: 6, savedAt: '', thumbnail: '' });
+assert.deepEqual(describeSavedCity(bytes), { name: '', seed: 777, cash: 12345, month: 2, day: 6, savedAt: '', thumbnail: '' });
 
-const saved = withSavePreview(bytes, savedAt, captured);
-assert.deepEqual(describeSavedCity(saved), { seed: 777, cash: 12345, month: 2, day: 6, savedAt, thumbnail: captured });
+const name = 'Éclair "Quay"';
+const saved = withSavePreview(bytes, savedAt, captured, name);
+assert.deepEqual(describeSavedCity(saved), { name, seed: 777, cash: 12345, month: 2, day: 6, savedAt, thumbnail: captured });
+assert.equal(normalizeCityName('  ' + name + ' \n'), name);
+assert.equal(normalizeCityName('🐦'.repeat(33)), '🐦'.repeat(32));
 assert.deepEqual(savePayload(saved), bytes);
 assert.deepEqual(describeSavedCity(encoder.encode('invalid')), {});
 

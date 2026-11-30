@@ -6,12 +6,21 @@ const slotKeys = ['current', 'slot-2', 'slot-3', 'autosave'];
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 export const maxSaveBytes = 8 * 1024 * 1024;
+export const cityNameLimit = 32;
 const maxPreviewBytes = 64 * 1024;
 export const maxCityFileBytes = maxSaveBytes + maxPreviewBytes;
 const previewPrefix = '{"save_info":';
 
-export function withSavePreview(bytes, savedAt, thumbnail) {
-  const header = encoder.encode(previewPrefix + JSON.stringify({ saved_at: savedAt, thumbnail }) + ',\n');
+export function normalizeCityName(value) {
+  if (typeof value !== 'string') return '';
+  const singleLine = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/gu, '').trim();
+  return [...singleLine].slice(0, cityNameLimit).join('').trim();
+}
+
+export function withSavePreview(bytes, savedAt, thumbnail, name = '') {
+  const header = encoder.encode(previewPrefix + JSON.stringify({
+    saved_at: savedAt, thumbnail, city_name: normalizeCityName(name),
+  }) + ',\n');
   const result = new Uint8Array(bytes.byteLength + header.byteLength - 1);
   result.set(header);
   result.set(bytes.subarray(1), header.byteLength);
@@ -37,6 +46,7 @@ export function describeSavedCity(bytes) {
     const { world_seed, cash, month, calendar_day = 0 } = game.city;
     const image = save_info?.thumbnail;
     return {
+      name: normalizeCityName(save_info?.city_name),
       seed: world_seed ?? -1, cash, month, day: calendar_day + 1,
       savedAt: typeof save_info?.saved_at === 'string' ? save_info.saved_at : '',
       thumbnail: typeof image === 'string' && image.startsWith('data:image/jpeg;base64,') ? image : '',

@@ -1,4 +1,4 @@
-import { autosaveSlot } from './city-save.mjs';
+import { autosaveSlot, cityNameLimit, normalizeCityName } from './city-save.mjs';
 
 const levels = ['Low', 'Modest', 'Medium', 'High', 'Very high'];
 const seaNames = ['Calm', 'Mild', 'Normal', 'Rough', 'Harsh'];
@@ -78,16 +78,23 @@ export function makeGameMenu(dialog, actions) {
     image.className = 'save-thumbnail';
     const description = document.createElement('div');
     const title = document.createElement('span');
+    const city = document.createElement('span');
+    city.className = 'saved-city-name';
+    const heading = document.createElement('div');
+    heading.append(title, city);
     const summary = document.createElement('small');
     const date = document.createElement('small');
     const time = document.createElement('small');
-    description.append(title, summary, date, time);
+    description.append(heading, summary, date, time);
     button.append(image, description);
     slotRows.append(button);
-    return { button, title, summary, date, time, image };
+    return { button, title, city, summary, date, time, image };
   });
   const slotNotice = find('#slot-notice');
   const challenges = find('#menu-challenges');
+  const regionSetup = find('#menu-setup');
+  const nameControls = find('#city-name-controls');
+  const name = find('#city-name');
   const challengeNotice = find('#challenge-notice');
   const title = find('#menu-title');
   const subtitle = find('#menu-subtitle');
@@ -140,14 +147,19 @@ export function makeGameMenu(dialog, actions) {
     slots.hidden = next !== 'slots';
     challenges.hidden = next !== 'challenges';
     challengeNotice.textContent = '';
-    find('#menu-setup').hidden = next !== 'setup';
+    regionSetup.hidden = next !== 'setup';
     find('#menu-lighting').hidden = next !== 'lighting';
     title.textContent = next === 'setup' ? 'New island region' : next === 'challenges' ? 'New game' :
       next === 'lighting' ? 'Lighting' : next === 'slots' ? (slotMode === 'save' ? 'Save city' : 'Load city') :
       boot ? 'UR' : 'Game menu';
     subtitle.hidden = !boot || next !== 'main';
+    if (next === 'setup') regionSetup.prepend(nameControls);
+    if (next === 'challenges') challenges.prepend(nameControls);
     refresh();
-    if (next === 'setup' && matchMedia('(pointer: fine)').matches) seed.focus({ preventScroll: true });
+    if ((next === 'challenges' || next === 'setup') && matchMedia('(pointer: fine)').matches) {
+      name.focus({ preventScroll: true });
+      name.select();
+    }
     else title.focus({ preventScroll: true });
   }
 
@@ -182,9 +194,28 @@ export function makeGameMenu(dialog, actions) {
     seed.value = (Date.now() % maxSeed + 1).toString(36).toUpperCase();
   }
 
+  function newName() {
+    const [entropy] = crypto.getRandomValues(new Uint32Array(1));
+    const suggested = actions.suggestName(entropy);
+    name.value = suggested === name.value ? actions.suggestName((entropy + 1) >>> 0) : suggested;
+    return name.value;
+  }
+
+  function chosenName() {
+    return normalizeCityName(name.value) || newName();
+  }
+
+  function limitNameInput() {
+    const characters = [...name.value];
+    if (characters.length <= cityNameLimit) return;
+    const caret = name.selectionStart;
+    name.value = characters.slice(0, cityNameLimit).join('');
+    name.setSelectionRange(caret, caret);
+  }
+
   function refreshSlots() {
     const saving = slotMode === 'save';
-    for (const [index, { button, title, summary, date, time, image }] of slotButtons.entries()) {
+    for (const [index, { button, title, city, summary, date, time, image }] of slotButtons.entries()) {
       const slot = index + 1;
       const saved = occupied[index];
       const confirming = confirmSlot === slot;
@@ -193,6 +224,7 @@ export function makeGameMenu(dialog, actions) {
       button.toggleAttribute('data-confirm', confirming);
       const label = slot === autosaveSlot ? 'Autosave' : `Slot ${slot}`;
       title.textContent = confirming ? `${saving ? 'Overwrite' : 'Load'} ${label}` : label;
+      city.textContent = saved?.name ?? '';
       const fields = [];
       if (Number.isInteger(saved?.seed)) fields.push(`Seed ${saved.seed < 0 ? 'Classic' : saved.seed.toString(36).toUpperCase()}`);
       if (Number.isInteger(saved?.cash)) fields.push(`Treasury ${saved.cash < 0 ? '−' : ''}$${Math.abs(saved.cash).toLocaleString()}`);
@@ -235,8 +267,19 @@ export function makeGameMenu(dialog, actions) {
       notice.textContent = 'Click New game again to start over.';
       return;
     }
+    newName();
     show('challenges');
   });
+  find('#new-city-name').addEventListener('click', () => {
+    if (busy) return;
+    newName();
+    if (matchMedia('(pointer: fine)').matches) {
+      name.focus({ preventScroll: true });
+      name.select();
+    }
+  });
+  name.addEventListener('input', event => { if (!event.isComposing) limitNameInput(); });
+  name.addEventListener('compositionend', limitNameInput);
   find('#new-region').addEventListener('click', () => {
     if (busy) return;
     for (let i = 0; i < sliders.length; i++) {
@@ -253,7 +296,7 @@ export function makeGameMenu(dialog, actions) {
       button.disabled = true;
       try {
         await new Promise(requestAnimationFrame);
-        if (actions.startScenario(Number(button.dataset.scenario), button.querySelector('small').textContent)) close();
+        if (actions.startScenario(Number(button.dataset.scenario), button.querySelector('small').textContent, chosenName())) close();
         else challengeNotice.textContent = 'Could not start the scenario.';
       } finally {
         button.disabled = false;
@@ -280,7 +323,7 @@ export function makeGameMenu(dialog, actions) {
       await new Promise(requestAnimationFrame);
       const [size, islands, temperature, rainfall, mountains, founders, resources, storms] =
         sliders.map(row => row.input.valueAsNumber);
-      if (actions.create(value, size, islands, temperature, 16 + 8 * founders, mountains, rainfall, resources, storms)) close();
+      if (actions.create(chosenName(), value, size, islands, temperature, 16 + 8 * founders, mountains, rainfall, resources, storms)) close();
       else {
         show('main');
         notice.textContent = 'Could not create the island region.';
