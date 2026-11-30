@@ -3,6 +3,7 @@ import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
 import { makeGameMenu } from './game-menu.mjs?v=6';
+import { failMapLoading, finishMapLoading, isMapLoading, showMapLoading } from './loading-screen.mjs';
 import { autosaveSlot, captureSaveThumbnail, describeSavedCity, listSavedCities, localSaveTime,
   maxCityFileBytes, maxSaveBytes, readSavedCity, savePayload, withSavePreview, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
@@ -83,10 +84,6 @@ try {
   const url = new URL(location.href);
   const params = url.searchParams;
   const fresh = params.has('new');
-  if (fresh) {
-    params.delete('new');
-    history.replaceState(null, '', url);
-  }
   const comparison = params.has('compare');
   if (comparison) document.body.classList.add('comparison');
   const response = fetch(new URL('../assets/core.wasm', import.meta.url), { cache: 'no-cache' });
@@ -246,6 +243,7 @@ try {
           meshTick = tick;
           meshCutSide = side;
           sceneUpdating = false;
+          if (isMapLoading()) updateFrameScene(0);
           draw(hovered);
           finishScene(true);
           if (comparison && render.desktop.usesSunVolumes) {
@@ -268,6 +266,20 @@ try {
     sceneUpdating = true;
     if (!relight && !keepReady) delete document.documentElement.dataset.sceneReady;
     requestAnimationFrame(loadFrame);
+  }
+  function loadMap() {
+    showMapLoading('Assembling the island…');
+    rebuildScene();
+    const building = sceneReady;
+    return building.then(ready => {
+      if (building === sceneReady) {
+        if (ready) finishMapLoading();
+        else failMapLoading(status.textContent || 'Ur could not build the island.', () => {
+          try { void loadMap(); } catch (error) { stopSimulation(error); }
+        });
+      }
+      return ready;
+    });
   }
   if (demo) {
     initialCamera = demo === 'traffic' ? trafficCamera : { ...regionCamera, cx: 76, cz: 156, zoom: 42 };
@@ -447,7 +459,7 @@ try {
   function animate(now) {
     if (animationFailed || failed) return;
     if (!comparison) requestAnimationFrame(animate);
-    if (settling || document.hidden || !meshBatches) { lastFrame = undefined; return; }
+    if (settling || document.hidden || isMapLoading() || !meshBatches) { lastFrame = undefined; return; }
     const dt = lastFrame === undefined || gameMenu.isOpen() || pointer || pendingCut || saving || loading
       ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
     lastFrame = now;
@@ -542,6 +554,7 @@ try {
     closeInspection();
     canvas.style.pointerEvents = 'none';
     toolbarPanel.hidden = true;
+    if (isMapLoading()) failMapLoading(status.textContent);
     console.error(error);
   }
 
@@ -598,8 +611,7 @@ try {
     restoreCamera(cityCamera, harbour);
     refreshToolbar();
     status.textContent = message;
-    rebuildScene();
-    draw();
+    void loadMap();
   }
 
   function newRegion(name, ...settings) {
@@ -1611,7 +1623,7 @@ try {
     if (event.deltaY) zoomBy(event.deltaY < 0 ? 1.14 : 1 / 1.14);
   }, { passive: false });
   document.addEventListener('keydown', event => {
-    if (failed || settling || saving || loading || comparison || gameMenu.isOpen() || event.altKey || event.defaultPrevented) return;
+    if (failed || settling || saving || loading || comparison || isMapLoading() || gameMenu.isOpen() || event.altKey || event.defaultPrevented) return;
     if (event.target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)) return;
     if (detailsHost.contains(event.target) && event.key !== 'Escape') return;
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !undoButton.disabled) {
@@ -1704,11 +1716,14 @@ try {
     'Click a highlighted shoreline parcel to found your harbour.';
   status.textContent = '';
   refreshToolbar();
-  animate(performance.now());
-  draw();
+  if (!await loadMap()) throw new Error(status.textContent || 'Ur could not build the island.');
+  if (fresh) {
+    params.delete('new');
+    history.replaceState(null, '', url);
+  }
   if (!demo && !fresh) gameMenu.open(true);
   document.documentElement.dataset.ready = 'true';
-  rebuildScene();
+  animate(performance.now());
 } catch (error) {
   status.textContent = error.message;
   throw error;
