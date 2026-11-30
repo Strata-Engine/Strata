@@ -1368,6 +1368,12 @@ extern uint64_t native_arr_copied_bytes;
 static uint32_t frame_copied_bytes;
 EXPORT(ur_frame_copied_bytes) uint32_t ur_frame_copied_bytes(void) { return frame_copied_bytes; }
 
+/* Whether the frame's city lacked today's air, which the weather would then
+ * rebuild (Ur.Sim.ensure_dawn). */
+static uint32_t frame_air_stale;
+void ur_report_stale_air(int64_t stale) { frame_air_stale = stale != 0; }
+EXPORT(ur_frame_air_stale) uint32_t ur_frame_air_stale(void) { return frame_air_stale; }
+
 EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double phase, int side, double real) {
     if (!has_idle_city() || side < 0 || side > 4) return 0;
     weather_dt = __builtin_isfinite(real) && real > 0 ? (real < 0.25 ? real : 0.25) : 0;

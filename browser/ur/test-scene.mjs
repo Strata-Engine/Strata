@@ -220,7 +220,7 @@ assert.equal(core.ur_overpass(0, 1), 0, 'accepted an invalid crossing');
 
 const drivers = new Map(), walkers = new Map();
 const times = [];
-let headlights = 0, warmBytes, copied = 0;
+let headlights = 0, warmBytes, copied = 0, staleAir = 0;
 for (let f = 0; f < 1440; f++) {
   const time = f * 0.05;
   const hour = (9 + time) % 24;
@@ -228,6 +228,7 @@ for (let f = 0; f < 1440; f++) {
   const count = core.ur_scene_frame(time, 0.05, (9 + time) * 0.075);
   times.push(performance.now() - start);
   copied += core.ur_frame_copied_bytes();
+  staleAir += core.ur_frame_air_stale();
   const light = new Float32Array(core.memory.buffer, core.ur_scene_light(), 12);
   if (hour >= 18 || hour < 6) headlights = Math.max(headlights, light[10]);
   else assert.equal(light[10], 0);
@@ -253,6 +254,9 @@ assert.ok(headlights > 0, 'night traffic had no headlights');
 // step still copies its lane arrays on some frames.
 const copiedKiB = Math.round(copied / times.length / 1024);
 assert.ok(copiedKiB < 1024, `a street frame copied ${copiedKiB} KiB of arrays on average`);
+// The city keeps the day's air and rain cells, so the weather does not rebuild
+// them every frame.
+assert.equal(staleAir, 0, `${staleAir} frames rebuilt the day's air`);
 assert.equal(core.memory.buffer.byteLength, warmBytes, 'WASM memory grew during the final day');
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,
