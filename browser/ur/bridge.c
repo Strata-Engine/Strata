@@ -265,7 +265,7 @@ EXPORT(ur_landings) uintptr_t ur_landings(void) { return (uintptr_t)landings; }
 enum { TOOLBAR_COMMAND = 9, BUILD_COMMAND = 10, LAYER_COMMAND = 11, REFRESH_COMMAND = 12,
        SAVE_COMMAND = 13, LOAD_COMMAND = 14, RESTORE_COMMAND = 15, INSPECT_COMMAND = 16, FACILITY_EDIT_COMMAND = 17,
        EMERGENCY_COMMAND = 18, NEW_REGION_COMMAND = 19, SURVEY_REGION_COMMAND = 20, SET_SEA_STORMS_COMMAND = 21,
-       ROAD_SNAP_COMMAND = 22, DETAILS_COMMAND = 23 };
+       ROAD_SNAP_COMMAND = 22, DETAILS_COMMAND = 23, CITY_NAME_COMMAND = 24 };
 
 EXPORT(ur_sea_storms) int ur_sea_storms(void) { return sea_storms; }
 EXPORT(ur_region_seed) double ur_region_seed(void) { return (double)region_seed; }
@@ -289,6 +289,18 @@ static unsigned copy_text(char *out, unsigned size, void *text) {
     memcpy(out, march_string_data_ptr(text), (unsigned)length);
     out[length] = '\0';
     return (unsigned)length + 1;
+}
+
+static uint32_t name_entropy;
+static char suggested_name[128];
+
+int64_t ur_city_name_entropy(void) { return name_entropy; }
+void ur_publish_city_name(void *text) { copy_text(suggested_name, sizeof suggested_name, text); }
+
+EXPORT(ur_suggest_city_name) uintptr_t ur_suggest_city_name(uint32_t entropy) {
+    name_entropy = entropy;
+    run_command(CITY_NAME_COMMAND);
+    return (uintptr_t)suggested_name;
 }
 
 enum { DETAILS_DRAW, DETAILS_CLICK, DETAILS_SELECT, DETAILS_PICK };

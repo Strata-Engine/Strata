@@ -354,6 +354,8 @@ static struct {
     /* gamepads as of the last poll: GLFW's 15 buttons; axes 0..3 the sticks, 4 and 5 the triggers as 0..1 */
     struct { unsigned char on; unsigned char button[15]; float axis[6]; } pad[SV_MAX_PADS];
     int shot_pending; char shot_path[1024];
+    uint8_t *thumbnail;
+    int thumbnail_ready;
 } g;
 
 /* The uniform block: view-projection, sun, sky, fog, voxel scale, then 256
@@ -4353,7 +4355,7 @@ void sv_set_eye(double x, double y, double z, double scale) {
     if (!g.ok) return;
     g.ubo_map[28] = (float)x; g.ubo_map[29] = (float)y; g.ubo_map[30] = (float)z; g.ubo_map[31] = (float)scale;
 }
-static void write_shot(Frame *F, VkImage image, VkImageLayout layout);
+static int capture_frame(Frame *F, VkImage image, VkImageLayout layout, const char *path, uint8_t *thumbnail);
 
 /* ── Draw ─────────────────────────────────────────────────────────────────── */
 static int rebuild_swapchain(void) {
@@ -4451,7 +4453,12 @@ static int draw_mesh_batches(Frame *F) {
  * 0 when it was skipped (minimised, swapchain being rebuilt, submit failed). */
 int64_t sv_frame(void) {
     if (!g.ok) return 0;
-    if (g.resized || !g.swap_ok) { g.resized = 0; if (!rebuild_swapchain()) return 0; }
+    if (g.resized || !g.swap_ok) {
+        int w = 1, h = 1;
+        if (g.thumbnail && g.off_fb) glfwGetFramebufferSize(g.win, &w, &h);
+        // A minimized window can still capture into its last offscreen framebuffer.
+        if (w != 0 && h != 0) { g.resized = 0; if (!rebuild_swapchain()) return 0; }
+    }
     Frame *F = &g.frames[g.frame_no % SV_FRAMES];
     uint32_t q0 = (uint32_t)(g.frame_no % SV_FRAMES) * 8;
     double t_start = glfwGetTime();
@@ -4848,7 +4855,13 @@ int64_t sv_frame(void) {
     if (sr != VK_SUCCESS) { die("vkQueueSubmit", (int)sr); heal_fence(F); return 0; }
     F->ts_written = g.have_ts;
     double submit_ms = (glfwGetTime() - t_sub) * 1000.0;
-    if (g.shot_pending) { g.shot_pending = 0; write_shot(F, offscreen ? g.off : g.images[idx], offscreen ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR); }
+    if (g.thumbnail) {
+        g.thumbnail_ready = capture_frame(F, g.off, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, NULL, g.thumbnail);
+    } else if (g.shot_pending) {
+        g.shot_pending = 0;
+        capture_frame(F, offscreen ? g.off : g.images[idx],
+            offscreen ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, g.shot_path, NULL);
+    }
     if (!offscreen) {
         /* on MoltenVK the display's pacing is paid inside the submit that carries a presentable image */
         wait_ms += submit_ms;
@@ -4876,23 +4889,68 @@ void sv_request_shot(void) {
     g.shot_pending = 1;
 }
 
-static void write_shot(Frame *F, VkImage image, VkImageLayout layout) {
-    vkWaitForFences(g.dev, 1, &F->fence, VK_TRUE, UINT64_MAX);     /* the frame just submitted */
+enum { THUMB_WIDTH = 144, THUMB_HEIGHT = 81 };
+
+/* Render the current scene without the interface or presenting it. */
+int64_t sv_frame_thumbnail(void *rgba) {
+    if (!rgba || narr_len(rgba) < THUMB_WIDTH * THUMB_HEIGHT * 4) return 0;
+    int offscreen = g.offscreen, ui = g.ui_n;
+    g.offscreen = 1;
+    g.ui_n = 0;
+    g.thumbnail = narr_data(rgba);
+    g.thumbnail_ready = 0;
+    sv_frame();
+    g.thumbnail = NULL;
+    g.ui_n = ui;
+    g.offscreen = offscreen;
+    return g.thumbnail_ready;
+}
+
+static void thumbnail_pixels(uint8_t *out, const uint8_t *source, uint32_t width, uint32_t height, int bgr) {
+    uint32_t crop_w = width, crop_h = height;
+    if (width * THUMB_HEIGHT > height * THUMB_WIDTH) crop_w = height * THUMB_WIDTH / THUMB_HEIGHT;
+    else crop_h = width * THUMB_HEIGHT / THUMB_WIDTH;
+    uint32_t left = (width - crop_w) / 2, top = (height - crop_h) / 2;
+    for (uint32_t y = 0; y < THUMB_HEIGHT; y++) {
+        for (uint32_t x = 0; x < THUMB_WIDTH; x++) {
+            uint32_t sx = left + (2 * x + 1) * crop_w / (2 * THUMB_WIDTH);
+            uint32_t sy = top + (2 * y + 1) * crop_h / (2 * THUMB_HEIGHT);
+            const uint8_t *pixel = source + (sy * width + sx) * 4;
+            *out++ = pixel[bgr ? 2 : 0];
+            *out++ = pixel[1];
+            *out++ = pixel[bgr ? 0 : 2];
+            *out++ = 255;
+        }
+    }
+}
+
+static int capture_frame(Frame *F, VkImage image, VkImageLayout layout, const char *path, uint8_t *thumbnail) {
+    if (vkWaitForFences(g.dev, 1, &F->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return 0;
     VkDeviceSize size = (VkDeviceSize)g.extent.width * g.extent.height * 4;
-    VkBuffer buf; VkDeviceMemory mem; void *map = NULL;
-    if (!make_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &buf, &mem, &map)) return;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    void *map = NULL;
     VkCommandBufferAllocateInfo cai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g.cpool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
-    VkCommandBuffer cb; if (vkAllocateCommandBuffers(g.dev, &cai, &cb) != VK_SUCCESS) return;
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    int captured = 0;
+    if (!make_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &buf, &mem, &map)) goto finish;
+    if (vkAllocateCommandBuffers(g.dev, &cai, &cb) != VK_SUCCESS) goto finish;
     VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     vkBeginCommandBuffer(cb, &bi);
-    VkImageMemoryBarrier to_src = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+    VkImageMemoryBarrier to_src = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
         .oldLayout = layout, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = image,
         .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
-    if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
-        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &to_src);
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, NULL, 0, NULL, 1, &to_src);
     VkBufferImageCopy reg = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { g.extent.width, g.extent.height, 1 } };
     vkCmdCopyImageToBuffer(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &reg);
+    VkBufferMemoryBarrier to_host = { .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = buf, .size = VK_WHOLE_SIZE };
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+        0, 0, NULL, 1, &to_host, 0, NULL);
     if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
         VkImageMemoryBarrier back = to_src;
         back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; back.dstAccessMask = 0;
@@ -4901,19 +4959,26 @@ static void write_shot(Frame *F, VkImage image, VkImageLayout layout) {
     }
     vkEndCommandBuffer(cb);
     VkSubmitInfo sub = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb };
-    vkQueueSubmit(g.queue, 1, &sub, VK_NULL_HANDLE);
-    vkQueueWaitIdle(g.queue);
-    FILE *f = fopen(g.shot_path, "wb");
+    if (vkQueueSubmit(g.queue, 1, &sub, VK_NULL_HANDLE) != VK_SUCCESS || vkQueueWaitIdle(g.queue) != VK_SUCCESS) goto finish;
+    const uint8_t *px = map;
+    int bgr = (g.format == VK_FORMAT_B8G8R8A8_SRGB || g.format == VK_FORMAT_B8G8R8A8_UNORM);
+    if (thumbnail) {
+        thumbnail_pixels(thumbnail, px, g.extent.width, g.extent.height, bgr);
+        captured = 1;
+    }
+    FILE *f = path ? fopen(path, "wb") : NULL;
     if (f) {
         fprintf(f, "P6\n%u %u\n255\n", g.extent.width, g.extent.height);
-        const unsigned char *px = map;
-        int bgr = (g.format == VK_FORMAT_B8G8R8A8_SRGB || g.format == VK_FORMAT_B8G8R8A8_UNORM);
         for (size_t i = 0; i < (size_t)g.extent.width * g.extent.height; i++) {
             unsigned char rgb[3] = { px[i * 4 + (bgr ? 2 : 0)], px[i * 4 + 1], px[i * 4 + (bgr ? 0 : 2)] };
             fwrite(rgb, 1, 3, f);
         }
         fclose(f);
     }
-    vkFreeCommandBuffers(g.dev, g.cpool, 1, &cb);
-    vkDestroyBuffer(g.dev, buf, NULL); vkFreeMemory(g.dev, mem, NULL);
+finish:
+    if (cb) vkFreeCommandBuffers(g.dev, g.cpool, 1, &cb);
+    if (map) vkUnmapMemory(g.dev, mem);
+    if (buf) vkDestroyBuffer(g.dev, buf, NULL);
+    if (mem) vkFreeMemory(g.dev, mem, NULL);
+    return captured;
 }

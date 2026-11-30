@@ -52,11 +52,13 @@ planning tool.
 **Undo** or **Z** restores the city and street clock from before the most
 recent building or facility edit. The preview keeps up to 16 edits in the
 current session.
-**Save city** writes a snapshot in Ur's desktop save format to this browser's
-storage. Use **Load city** to resume it from the title menu. The **⋯** button
+**Save city** writes a snapshot in Ur's desktop save format to one of three
+slots in this browser. New saves show the city name, camera view, region seed, treasury,
+city date, and local save time. Choose an occupied slot twice to overwrite it.
+Older saves appear in Slot 1. **Load city** also offers a separate autosave
+that updates after each in-game day. The **⋯** button
 in the game opens **Export city** and **Load file** for portable saves.
-**New game** returns to the region setup and keeps the previous browser save
-available until you save again.
+**New game** keeps all three save slots available.
 Active evacuations and eruptions use the game speed. Select a speed when
 loading a paused save. Orange parcels show the active eruption footprint in
 both views. Browser saves retain evacuation trips and active lava routes.

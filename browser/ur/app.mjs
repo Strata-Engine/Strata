@@ -2,8 +2,10 @@ import { makeRenderer } from './render.mjs?v=16';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
-import { makeGameMenu } from './game-menu.mjs?v=3';
-import { readSavedCity, writeSavedCity } from './city-save.mjs';
+import { makeGameMenu } from './game-menu.mjs?v=6';
+import { failMapLoading, finishMapLoading, isMapLoading, showMapLoading } from './loading-screen.mjs';
+import { autosaveSlot, captureSaveThumbnail, describeSavedCity, listSavedCities, localSaveTime,
+  maxCityFileBytes, maxSaveBytes, readSavedCity, savePayload, withSavePreview, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
 
@@ -72,7 +74,6 @@ const streetModes = ['Quick bend', 'Waypoints', 'Block', 'Grid', 'Replace corrid
 const crossings = [[124, 'Bridge'], [125, 'Suspension'], [126, 'Drawbridge'],
   [50, 'Overpass'], [51, 'Underpass'], [52, 'Tunnel']];
 const maxPins = 24;
-const maxCityFileBytes = 8 * 1024 * 1024;
 const tunnelLayer = 35;
 const foundedNotice = 'Harbour founded.';
 const defaultCamera = narrow.matches ? { ...regionCamera, zoom: 270 } : regionCamera;
@@ -83,14 +84,13 @@ try {
   const url = new URL(location.href);
   const params = url.searchParams;
   const fresh = params.has('new');
-  if (fresh) {
-    params.delete('new');
-    history.replaceState(null, '', url);
-  }
   const comparison = params.has('compare');
   if (comparison) document.body.classList.add('comparison');
   const response = fetch(new URL('../assets/core.wasm', import.meta.url), { cache: 'no-cache' });
   const core = await withDeadline(response.then(instantiateUr), 30000, 'Downloading Ur took too long.');
+  if (typeof core.ur_suggest_city_name !== 'function') {
+    throw new Error('The Ur game and browser files use different versions. Rebuild the browser preview.');
+  }
   const commands = bindCommands(core);
   const saves = bindSaves(core);
   const { width, depth, read: snapshot, landings: readLandings } = bindSnapshot(core);
@@ -102,14 +102,6 @@ try {
   if (!commands.start(preset)) throw new Error('Ur could not start.');
   if (demo === 'traffic' && !comparison) core.ur_set_game_speed(1);
   let calendar = readCalendar(core);
-  let saveNotice = '', savedCity = false;
-  if (!demo && !fresh) {
-    try {
-      savedCity = Boolean(await readSavedCity());
-    } catch (error) {
-      saveNotice = `Could not check for a saved city. ${error.message}`;
-    }
-  }
   let foundingLots = readLandings();
   const landing = lot => foundingLots[lot] !== 0;
   const materialCount = core.ur_scene_material_count();
@@ -125,6 +117,7 @@ try {
   let saving = false;
   let loading = false;
   let settling = false;
+  let cityName = '';
   let mode = 0, spacing = 4, rise = 0, spot = 0, flip = false, follow = false, waypoints = false;
   let pins = [], pointer = null, pendingCut = null;
   let previewTimer = 0, previewRequest = null;
@@ -179,7 +172,7 @@ try {
   const volumeWords = core.ur_scene_volume_words();
   const deckWords = core.ur_scene_deck_words();
   render.desktop.configureSun(volumeWords, deckWords);
-  let sceneVersion = 0, sceneUpdating = false;
+  let sceneVersion = 0, sceneUpdating = false, sceneReady = Promise.resolve(true);
   function rebuildScene(relight = false, windowLamps = false, keepReady = false) {
     const version = ++sceneVersion;
     const phase = clock, tick = signalTick();
@@ -203,10 +196,15 @@ try {
       }
     }
     let next = 0;
+    let finishScene;
+    sceneReady = new Promise(resolve => { finishScene = resolve; });
     const { stats } = snapshot();
     const landingLots = stats[0] < 0 ? foundingLots : null;
     function loadFrame() {
-      if (version !== sceneVersion) return;
+      if (version !== sceneVersion) {
+        finishScene(false);
+        return;
+      }
       if (settling) {
         requestAnimationFrame(loadFrame);
         return;
@@ -245,7 +243,9 @@ try {
           meshTick = tick;
           meshCutSide = side;
           sceneUpdating = false;
+          if (isMapLoading()) updateFrameScene(0);
           draw(hovered);
+          finishScene(true);
           if (comparison && render.desktop.usesSunVolumes) {
             let remaining = 63;
             function settleSun() {
@@ -258,6 +258,7 @@ try {
         }
       } catch (error) {
         sceneUpdating = false;
+        finishScene(false);
         status.textContent = error.message;
         console.error(error);
       }
@@ -265,6 +266,20 @@ try {
     sceneUpdating = true;
     if (!relight && !keepReady) delete document.documentElement.dataset.sceneReady;
     requestAnimationFrame(loadFrame);
+  }
+  function loadMap() {
+    showMapLoading('Assembling the island…');
+    rebuildScene();
+    const building = sceneReady;
+    return building.then(ready => {
+      if (building === sceneReady) {
+        if (ready) finishMapLoading();
+        else failMapLoading(status.textContent || 'Ur could not build the island.', () => {
+          try { void loadMap(); } catch (error) { stopSimulation(error); }
+        });
+      }
+      return ready;
+    });
   }
   if (demo) {
     initialCamera = demo === 'traffic' ? trafficCamera : { ...regionCamera, cx: 76, cz: 156, zoom: 42 };
@@ -303,7 +318,7 @@ try {
     updateSpeedControls();
     updateEmergencyActions();
     if (!comparison) {
-      undoButton.disabled = locked || core.ur_undo_count() === 0;
+      undoButton.disabled = locked || saving || loading || core.ur_undo_count() === 0;
       loadButton.disabled = Boolean(demo) || locked || saving || loading;
       webMenu.disabled = loadButton.disabled;
       saveButton.disabled = !canSave();
@@ -432,10 +447,19 @@ try {
   }
 
   let lastFrame, animationFailed = false;
+  function updateFrameScene(step) {
+    const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
+    const memory = core.memory.buffer;
+    const light = new Float32Array(memory, core.ur_scene_light(), 12);
+    uploadPoses(dynamicFirst, poseCount);
+    render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,
+      new Float32Array(memory, core.ur_scene_lamps(), light[10] * 8));
+  }
+
   function animate(now) {
     if (animationFailed || failed) return;
     if (!comparison) requestAnimationFrame(animate);
-    if (settling || document.hidden || !meshBatches) { lastFrame = undefined; return; }
+    if (settling || document.hidden || isMapLoading() || !meshBatches) { lastFrame = undefined; return; }
     const dt = lastFrame === undefined || gameMenu.isOpen() || pointer || pendingCut || saving || loading
       ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
     lastFrame = now;
@@ -463,12 +487,7 @@ try {
         void settleDay(elapsed - day);
         return;
       }
-      const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
-      const memory = core.memory.buffer;
-      const light = new Float32Array(memory, core.ur_scene_light(), 12);
-      uploadPoses(dynamicFirst, poseCount);
-      render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,
-        new Float32Array(memory, core.ur_scene_lamps(), light[10] * 8));
+      updateFrameScene(step);
       const currentHour = hour(clock), meshHour = hour(meshPhase);
       if (timedInspection && currentHour !== inspectedHour) refreshInspection();
       const lightingChanged = currentHour !== meshHour && (night(currentHour) || night(meshHour));
@@ -535,6 +554,7 @@ try {
     closeInspection();
     canvas.style.pointerEvents = 'none';
     toolbarPanel.hidden = true;
+    if (isMapLoading()) failMapLoading(status.textContent);
     console.error(error);
   }
 
@@ -542,16 +562,32 @@ try {
     return !demo && !failed && !settling && !saving && !loading;
   }
 
-  async function saveCity() {
+  async function saveCity(slot, overwrite) {
     if (!canSave()) return false;
     saving = true;
     updateActions(snapshot().stats[0]);
     try {
-      await writeSavedCity(saves.save(camera));
-      status.textContent = 'City saved in this browser.';
-      return true;
+      core.ur_set_street_clock(clock);
+      const savedAt = localSaveTime(new Date());
+      const bytes = saves.save(camera);
+      let thumbnail = '';
+      try {
+        const ready = !sceneUpdating || await withDeadline(sceneReady, 2000, 'The scene took too long to refresh.');
+        if (ready && meshBatches && !sceneUpdating) {
+          updateFrameScene(0);
+          draw();
+          thumbnail = captureSaveThumbnail(canvas);
+        }
+      } catch (error) {
+        console.warn('Could not capture the save preview.', error);
+      }
+      const saved = withSavePreview(bytes, savedAt, thumbnail, cityName);
+      await writeSavedCity(slot, saved, overwrite);
+      if (slot !== autosaveSlot) status.textContent = 'City saved in this browser.';
+      return describeSavedCity(saved);
     } catch (error) {
-      status.textContent = `Could not save the city. ${error.message}`;
+      if (error.name === 'ConstraintError') return 'occupied';
+      status.textContent = `Could not ${slot === autosaveSlot ? 'autosave' : 'save the city'}. ${error.message}`;
       return false;
     } finally {
       saving = false;
@@ -559,8 +595,9 @@ try {
     }
   }
 
-  function resetCity(cityCamera, message) {
+  function resetCity(cityCamera, message, name) {
     const [harbour] = snapshot().stats;
+    cityName = name;
     clock = core.ur_initial_clock() / 1000;
     motionTime = 0;
     lastFrame = undefined;
@@ -574,14 +611,13 @@ try {
     restoreCamera(cityCamera, harbour);
     refreshToolbar();
     status.textContent = message;
-    rebuildScene();
-    draw();
+    void loadMap();
   }
 
-  function newRegion(...settings) {
+  function newRegion(name, ...settings) {
     try {
       if (!core.ur_start_region(...settings)) return false;
-      resetCity(null, foundingMessage);
+      resetCity(null, foundingMessage, name);
       return true;
     } catch (error) {
       stopSimulation(error);
@@ -589,11 +625,11 @@ try {
     }
   }
 
-  function startScenario(scenario, briefing) {
+  function startScenario(scenario, briefing, name) {
     try {
       if (!core.ur_start_scenario(scenario)) return false;
       const [cx, cz, zoom, yaw] = new Float64Array(core.memory.buffer, core.ur_saved_camera(), 4);
-      resetCity({ cx, cz, zoom, yaw }, briefing);
+      resetCity({ cx, cz, zoom, yaw }, briefing, name);
       return true;
     } catch (error) {
       stopSimulation(error);
@@ -601,28 +637,36 @@ try {
     }
   }
 
-  async function loadBrowserCity() {
+  async function loadBrowserCity(slot) {
+    if (!canSave()) return false;
+    loading = true;
+    updateActions(snapshot().stats[0]);
     try {
-      const bytes = await readSavedCity();
+      const bytes = await readSavedCity(slot);
       if (!bytes) return false;
-      const loaded = saves.load(bytes);
-      resetCity(loaded.camera, 'Saved city resumed.');
+      const loaded = saves.load(savePayload(bytes));
+      resetCity(loaded.camera, 'Saved city resumed.', describeSavedCity(bytes)?.name ?? '');
       return true;
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) stopSimulation(error);
       else status.textContent = `Could not load the city. ${error.message}`;
       return false;
+    } finally {
+      loading = false;
+      updateActions(snapshot().stats[0]);
     }
   }
 
   function exportCity() {
     if (exportButton.disabled) return;
     try {
-      const file = new Blob([saves.save(camera)], { type: 'application/json' });
+      const bytes = saves.save(camera);
+      const file = new Blob([cityName ? withSavePreview(bytes, '', '', cityName) : bytes], { type: 'application/json' });
       const url = URL.createObjectURL(file);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `ur-month-${snapshot().stats[1]}.json`;
+      const fileName = cityName.replace(/[<>:"/\\|?*]+/g, '-').replace(/^[\s.-]+|[\s.-]+$/g, '');
+      link.download = `ur-${fileName ? fileName + '-' : ''}month-${snapshot().stats[1]}.json`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       status.textContent = 'City file exported.';
@@ -638,12 +682,14 @@ try {
     loading = true;
     updateActions(snapshot().stats[0]);
     try {
-      if (!file.size || file.size > maxCityFileBytes) throw new Error('Choose a city file between 1 byte and 8 MiB.');
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!file.size || file.size > maxCityFileBytes) throw new Error('Choose a valid city save file.');
+      const raw = new Uint8Array(await file.arrayBuffer());
+      const bytes = savePayload(raw);
+      if (bytes.byteLength > maxSaveBytes) throw new Error('The city save is larger than 8 MiB.');
       if (failed || (founded && !window.confirm('Replace the current city with this file? Unsaved edits will be lost.'))) return;
       const loaded = saves.load(bytes);
       if (gameMenu.isOpen()) gameMenu.close();
-      resetCity(loaded.camera, 'City file loaded.');
+      resetCity(loaded.camera, 'City file loaded.', describeSavedCity(raw)?.name ?? '');
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) stopSimulation(error);
       else status.textContent = `Could not load the city. ${error.message}`;
@@ -654,7 +700,7 @@ try {
   }
 
   function undoCity() {
-    if (failed || !core.ur_undo_count()) return;
+    if (failed || settling || saving || loading || !core.ur_undo_count()) return;
     try {
       const previousMonth = snapshot().stats[1];
       if (!commands.undo()) return;
@@ -716,6 +762,7 @@ try {
       status.textContent = core.ur_sand_day() > sandDay ? 'A coastal storm passed.' : settled;
       if (core.ur_day_scene_changed()) rebuildScene(false, false, true);
       draw(hovered);
+      if (!demo) await saveCity(autosaveSlot, true);
       if (!wasInsolvent) {
         const notice = readString(core, core.ur_insolvency_notice());
         if (notice) gameMenu.open(true, notice);
@@ -1429,7 +1476,8 @@ try {
   }
 
   const gameMenu = makeGameMenu(document.querySelector('#game-menu'), {
-    saved: savedCity, canSave, create: newRegion, startScenario, save: saveCity, load: loadBrowserCity,
+    listSaves: listSavedCities, canSave, create: newRegion, startScenario, save: saveCity, load: loadBrowserCity,
+    suggestName: entropy => readString(core, core.ur_suggest_city_name(entropy)),
     seaLevel: () => core.ur_sea_storms(),
     setSea: level => core.ur_set_sea_storms(level),
     regionSeed: () => core.ur_region_seed(),
@@ -1575,7 +1623,7 @@ try {
     if (event.deltaY) zoomBy(event.deltaY < 0 ? 1.14 : 1 / 1.14);
   }, { passive: false });
   document.addEventListener('keydown', event => {
-    if (failed || settling || comparison || gameMenu.isOpen() || event.altKey || event.defaultPrevented) return;
+    if (failed || settling || saving || loading || comparison || isMapLoading() || gameMenu.isOpen() || event.altKey || event.defaultPrevented) return;
     if (event.target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)) return;
     if (detailsHost.contains(event.target) && event.key !== 'Escape') return;
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !undoButton.disabled) {
@@ -1668,11 +1716,14 @@ try {
     'Click a highlighted shoreline parcel to found your harbour.';
   status.textContent = '';
   refreshToolbar();
-  animate(performance.now());
-  draw();
-  if (!demo && !fresh) gameMenu.open(true, saveNotice || (savedCity ? '' : 'No saved city yet.'));
+  if (!await loadMap()) throw new Error(status.textContent || 'Ur could not build the island.');
+  if (fresh) {
+    params.delete('new');
+    history.replaceState(null, '', url);
+  }
+  if (!demo && !fresh) gameMenu.open(true);
   document.documentElement.dataset.ready = 'true';
-  rebuildScene();
+  animate(performance.now());
 } catch (error) {
   status.textContent = error.message;
   throw error;
