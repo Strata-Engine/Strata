@@ -1,3 +1,5 @@
+import { autosaveSlot } from './city-save.mjs';
+
 const levels = ['Low', 'Modest', 'Medium', 'High', 'Very high'];
 const seaNames = ['Calm', 'Mild', 'Normal', 'Rough', 'Harsh'];
 const setup = [
@@ -66,7 +68,24 @@ export function makeGameMenu(dialog, actions) {
   const find = selector => dialog.querySelector(selector);
   const main = find('#menu-main');
   const slots = find('#menu-slots');
-  const slotButtons = [...slots.querySelectorAll('[data-save-slot]')];
+  const slotRows = find('#slot-rows');
+  const slotButtons = Array.from({ length: autosaveSlot }, (_, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.saveSlot = index + 1;
+    const image = document.createElement('img');
+    image.alt = '';
+    image.className = 'save-thumbnail';
+    const description = document.createElement('div');
+    const title = document.createElement('span');
+    const summary = document.createElement('small');
+    const date = document.createElement('small');
+    const time = document.createElement('small');
+    description.append(title, summary, date, time);
+    button.append(image, description);
+    slotRows.append(button);
+    return { button, title, summary, date, time, image };
+  });
   const slotNotice = find('#slot-notice');
   const challenges = find('#menu-challenges');
   const challengeNotice = find('#challenge-notice');
@@ -165,15 +184,26 @@ export function makeGameMenu(dialog, actions) {
 
   function refreshSlots() {
     const saving = slotMode === 'save';
-    for (const [index, button] of slotButtons.entries()) {
+    for (const [index, { button, title, summary, date, time, image }] of slotButtons.entries()) {
       const slot = index + 1;
       const saved = occupied[index];
       const confirming = confirmSlot === slot;
+      button.hidden = saving && slot === autosaveSlot;
       button.disabled = busy || saved === undefined || (saving ? !actions.canSave() : !saved);
       button.toggleAttribute('data-confirm', confirming);
-      const label = `Slot ${slot}`;
-      button.querySelector('span').textContent = confirming ? `${saving ? 'Overwrite' : 'Load'} ${label}` : label;
-      button.querySelector('small').textContent = saved === undefined ? '' : saved ? 'Saved city' : 'Empty';
+      const label = slot === autosaveSlot ? 'Autosave' : `Slot ${slot}`;
+      title.textContent = confirming ? `${saving ? 'Overwrite' : 'Load'} ${label}` : label;
+      const fields = [];
+      if (Number.isInteger(saved?.seed)) fields.push(`Seed ${saved.seed < 0 ? 'Classic' : saved.seed.toString(36).toUpperCase()}`);
+      if (Number.isInteger(saved?.cash)) fields.push(`Treasury ${saved.cash < 0 ? '−' : ''}$${Math.abs(saved.cash).toLocaleString()}`);
+      summary.textContent = fields.join(' · ') || (saved === undefined ? '' : saved ? 'Saved city' : 'Empty');
+      date.textContent = Number.isInteger(saved?.month) && Number.isInteger(saved?.day)
+        ? `Month ${saved.month} · Day ${saved.day}` : '';
+      time.textContent = saved?.savedAt ? `Saved ${saved.savedAt}` : '';
+      image.hidden = !saved?.thumbnail;
+      if (saved?.thumbnail) {
+        if (image.getAttribute('src') !== saved.thumbnail) image.src = saved.thumbnail;
+      } else image.removeAttribute('src');
     }
   }
 
@@ -263,7 +293,7 @@ export function makeGameMenu(dialog, actions) {
   resume.addEventListener('click', back);
   save.addEventListener('click', () => openSlots('save'));
   load.addEventListener('click', () => openSlots('load'));
-  for (const [index, button] of slotButtons.entries()) {
+  for (const [index, { button }] of slotButtons.entries()) {
     button.addEventListener('keydown', event => {
       if (event.key === 'Enter' && event.repeat) event.preventDefault();
     });
@@ -274,8 +304,9 @@ export function makeGameMenu(dialog, actions) {
       const saved = occupied[index];
       if (saved && (saving || !boot) && confirmSlot !== slot) {
         confirmSlot = slot;
+        const name = slot === autosaveSlot ? 'Autosave' : `Slot ${slot}`;
         slotNotice.textContent = saving ? `Select Slot ${slot} again to replace its save.` :
-          `Select Slot ${slot} again to replace the current city.`;
+          `Select ${name} again to replace the current city.`;
         refreshSlots();
         return;
       }
@@ -285,12 +316,13 @@ export function makeGameMenu(dialog, actions) {
       try {
         slotNotice.textContent = '';
         if (saving) {
-          const result = await actions.save(slot, saved);
+          const result = await actions.save(slot, Boolean(saved));
           if (result === 'occupied') {
-            occupied[index] = true;
+            occupied[index] = {};
+            try { occupied = await actions.listSaves(); } catch { /* Keep the occupied state if storage cannot be read. */ }
             slotNotice.textContent = `Slot ${slot} already has a save.`;
           } else if (result) {
-            occupied[index] = true;
+            occupied[index] = result;
             slotNotice.textContent = `Saved to Slot ${slot}.`;
           } else slotNotice.textContent = 'Could not save the city.';
         } else if (await actions.load(slot)) close();

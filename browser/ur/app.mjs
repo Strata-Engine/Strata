@@ -2,8 +2,9 @@ import { makeRenderer } from './render.mjs?v=16';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
-import { makeGameMenu } from './game-menu.mjs?v=4';
-import { listSavedCities, readSavedCity, writeSavedCity } from './city-save.mjs';
+import { makeGameMenu } from './game-menu.mjs?v=5';
+import { autosaveSlot, captureSaveThumbnail, describeSavedCity, listSavedCities, localSaveTime,
+  maxCityFileBytes, maxSaveBytes, readSavedCity, savePayload, withSavePreview, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
 
@@ -72,7 +73,6 @@ const streetModes = ['Quick bend', 'Waypoints', 'Block', 'Grid', 'Replace corrid
 const crossings = [[124, 'Bridge'], [125, 'Suspension'], [126, 'Drawbridge'],
   [50, 'Overpass'], [51, 'Underpass'], [52, 'Tunnel']];
 const maxPins = 24;
-const maxCityFileBytes = 8 * 1024 * 1024;
 const tunnelLayer = 35;
 const foundedNotice = 'Harbour founded.';
 const defaultCamera = narrow.matches ? { ...regionCamera, zoom: 270 } : regionCamera;
@@ -171,7 +171,7 @@ try {
   const volumeWords = core.ur_scene_volume_words();
   const deckWords = core.ur_scene_deck_words();
   render.desktop.configureSun(volumeWords, deckWords);
-  let sceneVersion = 0, sceneUpdating = false;
+  let sceneVersion = 0, sceneUpdating = false, sceneReady = Promise.resolve(true);
   function rebuildScene(relight = false, windowLamps = false, keepReady = false) {
     const version = ++sceneVersion;
     const phase = clock, tick = signalTick();
@@ -195,10 +195,15 @@ try {
       }
     }
     let next = 0;
+    let finishScene;
+    sceneReady = new Promise(resolve => { finishScene = resolve; });
     const { stats } = snapshot();
     const landingLots = stats[0] < 0 ? foundingLots : null;
     function loadFrame() {
-      if (version !== sceneVersion) return;
+      if (version !== sceneVersion) {
+        finishScene(false);
+        return;
+      }
       if (settling) {
         requestAnimationFrame(loadFrame);
         return;
@@ -238,6 +243,7 @@ try {
           meshCutSide = side;
           sceneUpdating = false;
           draw(hovered);
+          finishScene(true);
           if (comparison && render.desktop.usesSunVolumes) {
             let remaining = 63;
             function settleSun() {
@@ -250,6 +256,7 @@ try {
         }
       } catch (error) {
         sceneUpdating = false;
+        finishScene(false);
         status.textContent = error.message;
         console.error(error);
       }
@@ -295,7 +302,7 @@ try {
     updateSpeedControls();
     updateEmergencyActions();
     if (!comparison) {
-      undoButton.disabled = locked || core.ur_undo_count() === 0;
+      undoButton.disabled = locked || saving || loading || core.ur_undo_count() === 0;
       loadButton.disabled = Boolean(demo) || locked || saving || loading;
       webMenu.disabled = loadButton.disabled;
       saveButton.disabled = !canSave();
@@ -424,6 +431,15 @@ try {
   }
 
   let lastFrame, animationFailed = false;
+  function updateFrameScene(step) {
+    const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
+    const memory = core.memory.buffer;
+    const light = new Float32Array(memory, core.ur_scene_light(), 12);
+    uploadPoses(dynamicFirst, poseCount);
+    render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,
+      new Float32Array(memory, core.ur_scene_lamps(), light[10] * 8));
+  }
+
   function animate(now) {
     if (animationFailed || failed) return;
     if (!comparison) requestAnimationFrame(animate);
@@ -455,12 +471,7 @@ try {
         void settleDay(elapsed - day);
         return;
       }
-      const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide);
-      const memory = core.memory.buffer;
-      const light = new Float32Array(memory, core.ur_scene_light(), 12);
-      uploadPoses(dynamicFirst, poseCount);
-      render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,
-        new Float32Array(memory, core.ur_scene_lamps(), light[10] * 8));
+      updateFrameScene(step);
       const currentHour = hour(clock), meshHour = hour(meshPhase);
       if (timedInspection && currentHour !== inspectedHour) refreshInspection();
       const lightingChanged = currentHour !== meshHour && (night(currentHour) || night(meshHour));
@@ -539,12 +550,27 @@ try {
     saving = true;
     updateActions(snapshot().stats[0]);
     try {
-      await writeSavedCity(slot, saves.save(camera), overwrite);
-      status.textContent = 'City saved in this browser.';
-      return true;
+      core.ur_set_street_clock(clock);
+      const savedAt = localSaveTime(new Date());
+      const bytes = saves.save(camera);
+      let thumbnail = '';
+      try {
+        const ready = !sceneUpdating || await withDeadline(sceneReady, 2000, 'The scene took too long to refresh.');
+        if (ready && meshBatches && !sceneUpdating) {
+          updateFrameScene(0);
+          draw();
+          thumbnail = captureSaveThumbnail(canvas);
+        }
+      } catch (error) {
+        console.warn('Could not capture the save preview.', error);
+      }
+      const saved = withSavePreview(bytes, savedAt, thumbnail);
+      await writeSavedCity(slot, saved, overwrite);
+      if (slot !== autosaveSlot) status.textContent = 'City saved in this browser.';
+      return describeSavedCity(saved);
     } catch (error) {
       if (error.name === 'ConstraintError') return 'occupied';
-      status.textContent = `Could not save the city. ${error.message}`;
+      status.textContent = `Could not ${slot === autosaveSlot ? 'autosave' : 'save the city'}. ${error.message}`;
       return false;
     } finally {
       saving = false;
@@ -601,7 +627,7 @@ try {
     try {
       const bytes = await readSavedCity(slot);
       if (!bytes) return false;
-      const loaded = saves.load(bytes);
+      const loaded = saves.load(savePayload(bytes));
       resetCity(loaded.camera, 'Saved city resumed.');
       return true;
     } catch (error) {
@@ -637,8 +663,9 @@ try {
     loading = true;
     updateActions(snapshot().stats[0]);
     try {
-      if (!file.size || file.size > maxCityFileBytes) throw new Error('Choose a city file between 1 byte and 8 MiB.');
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!file.size || file.size > maxCityFileBytes) throw new Error('Choose a valid city save file.');
+      const bytes = savePayload(new Uint8Array(await file.arrayBuffer()));
+      if (bytes.byteLength > maxSaveBytes) throw new Error('The city save is larger than 8 MiB.');
       if (failed || (founded && !window.confirm('Replace the current city with this file? Unsaved edits will be lost.'))) return;
       const loaded = saves.load(bytes);
       if (gameMenu.isOpen()) gameMenu.close();
@@ -653,7 +680,7 @@ try {
   }
 
   function undoCity() {
-    if (failed || !core.ur_undo_count()) return;
+    if (failed || settling || saving || loading || !core.ur_undo_count()) return;
     try {
       const previousMonth = snapshot().stats[1];
       if (!commands.undo()) return;
@@ -715,6 +742,7 @@ try {
       status.textContent = core.ur_sand_day() > sandDay ? 'A coastal storm passed.' : settled;
       if (core.ur_day_scene_changed()) rebuildScene(false, false, true);
       draw(hovered);
+      if (!demo) await saveCity(autosaveSlot, true);
       if (!wasInsolvent) {
         const notice = readString(core, core.ur_insolvency_notice());
         if (notice) gameMenu.open(true, notice);
@@ -1574,7 +1602,7 @@ try {
     if (event.deltaY) zoomBy(event.deltaY < 0 ? 1.14 : 1 / 1.14);
   }, { passive: false });
   document.addEventListener('keydown', event => {
-    if (failed || settling || comparison || gameMenu.isOpen() || event.altKey || event.defaultPrevented) return;
+    if (failed || settling || saving || loading || comparison || gameMenu.isOpen() || event.altKey || event.defaultPrevented) return;
     if (event.target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)) return;
     if (detailsHost.contains(event.target) && event.key !== 'Escape') return;
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !undoButton.disabled) {
