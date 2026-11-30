@@ -140,7 +140,9 @@ compact city with an overpass and active commuters. This preset starts at
 The build uses Ur’s desktop terrain, architecture, packed quads, textures,
 deck meshes, vehicle poses, and pedestrian gait. Wind turbines turn, and ferries,
 canal boats and water buses run their routes; they sit level on the water, and
-harbour cranes are not drawn. Overpasses and canal arches are
+harbour cranes are not drawn. Police, fire and ambulance vehicles answer the
+month's calls with flashing beacons that light the street, and the trash truck
+runs its round. Overpasses and canal arches are
 smooth meshes; an overpass carries its street's own cross-section. The view draws
 a pixel for every screen pixel, up to a 4K budget. WebGPU uses the desktop
 texture filtering, junction geometry and signal phases. Sunlight traces the

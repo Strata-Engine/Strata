@@ -19,6 +19,10 @@ const local = {
   citizen_walker_slot: '  pfn citizen_walker_slot(slot : Int) : Int do 16120 + slot * 2 end',
   // Water buses take the desktop's overlay slots, which the browser does not use.
   water_bus_slot: '  pfn water_bus_slot(i : Int) : Int do 13240 + i end',
+  // Incident vehicles and the trash truck take overlay slots too: the desktop's
+  // fall among the browser's citizen slots.
+  incident_slot: '  pfn incident_slot(index : Int) : Int do 14000 + index * 2 end',
+  sanitation_slot: '  pfn sanitation_slot() : Int do 14100 end',
   // The browser has no harbour cranes yet.
   refresh_crane: '  pfn refresh_crane(c : Ur.Sim.City, quay : Int) : Unit do () end',
   crane_transfer: '  pfn crane_transfer(c : Ur.Sim.City, quay : Int, peer : Int, dwell : Float) : Unit do () end',
@@ -35,7 +39,7 @@ function include(name) {
 }
 for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 'occupied', 'high_ground',
   'bridge_deck', 'deck_mesh', 'deck_rotation', 'deck_shadow', 'underside_shadow', 'lighting_on', 'sign_parts', 'new_weather',
-  'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh', 'vehicles', 'water_buses',
+  'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh', 'vehicles', 'water_buses', 'incidents', 'sanitation_moment', 'sanitation_shift_indexed', 'sanitation_traffic', 'sanitation_truck', 'empty_sanitation',
   'section_heights', 'section_tunnel', 'road_snap', 'empty_flood', 'flood_probe', 'parcel_water',
   'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand',
   'cloud_bodies', 'cloud_puffs', 'cloud_grid', 'cloud_mesh', 'type_thin', 'type_dark', 'place_clouds',
@@ -79,6 +83,7 @@ const adapters = {
   body_begin: 'browser_body_begin', chunk_begin: 'browser_chunk_begin', chunk_part: 'browser_chunk_part',
   chunk_commit: 'browser_chunk_commit', slot_voxel: 'browser_voxel', slot_pose: 'browser_pose',
   chunk_free: 'browser_chunk_free', footprint: 'browser_footprint',
+  beacon: 'browser_beacon', time: 'browser_time',
 };
 const emissive = [...definition('palette').matchAll(
   /^(?: +)(\d+) -> Strata\.Blocks\.with_emission\(d, (\d+), (\d+), (\d+), (\d+)\)/gm)];
@@ -153,7 +158,7 @@ writeFileSync(output, `mod Ur.BrowserScene do
   alias Ur.Landscape as L
   alias Ur.Architecture as A
   import Ur.SceneMesh.{empty, vehicle_body}
-${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puff'].map(name => definition(name, 'type')).join('\n')}
+${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puff', 'SanitationShift', 'SanitationMoment'].map(name => definition(name, 'type')).join('\n')}
   extern "browser_scene" : Cap(IO.Foreign) do
     fn browser_mesh_face(words : NativeI32Arr, quad : Int, word0 : Int, word1 : Int) : Unit = "ur_mesh_face"
     fn browser_mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
@@ -179,6 +184,8 @@ ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puf
     fn browser_pose(slot : Int, x : Float, y : Float, z : Float, qx : Float, qy : Float, qz : Float, qw : Float) : Unit = "ur_scene_pose"
     fn browser_fog(near : Float, far : Float) : Unit = "ur_scene_fog"
     fn browser_sun(x : Float, y : Float, z : Float, r : Float, g : Float, b : Float) : Unit = "ur_scene_sun"
+    fn browser_beacon(x : Float, y : Float, z : Float, material : Int) : Unit = "ur_scene_beacon"
+    fn browser_time() : Float = "ur_scene_time"
     fn browser_lamp(x : Float, y : Float, z : Float, dx : Float, dz : Float, material : Int) : Unit = "ur_scene_lamp"
     fn browser_volume_begin(x : Int, y : Int, z : Int, hs : NativeIntArr) : Unit = "ur_scene_volume_begin"
     fn browser_volume_box(x : Int, low : Int, z : Int, w : Int, high : Int, d : Int) : Unit = "ur_scene_volume_box"

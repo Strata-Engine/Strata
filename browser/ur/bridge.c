@@ -1032,8 +1032,20 @@ void ur_scene_lamp(double x, double y, double z, double dx, double dz, int64_t m
     if (lamp_count >= LAMP_LIMIT) return;
     float *lamp = lamps[lamp_count++];
     lamp[0] = (float)(x * 0.25); lamp[1] = (float)(y * 0.25); lamp[2] = (float)(z * 0.25);
+    lamp[3] = lamp[5] = 0; /* a beam: a beacon may have used this entry */
     lamp[4] = (float)dx; lamp[6] = (float)dz; lamp[7] = (float)material;
 }
+/* A flashing beacon: a lamp that lights all round (the shader's non-beam lamp). */
+void ur_scene_beacon(double x, double y, double z, int64_t material) {
+    if (lamp_count >= LAMP_LIMIT) return;
+    float *lamp = lamps[lamp_count++];
+    lamp[0] = (float)(x * 0.25); lamp[1] = (float)(y * 0.25); lamp[2] = (float)(z * 0.25);
+    lamp[3] = 1; lamp[4] = lamp[5] = lamp[6] = 0; lamp[7] = (float)material;
+}
+/* Real seconds the streets have been drawn, for flashing beacons (Vk.time). */
+static double scene_seconds;
+double ur_scene_time(void) { return scene_seconds; }
+
 static void write_static_lamp(unsigned slot, int64_t x, int64_t y, int64_t z, unsigned voxel, int64_t material) {
     if (slot >= SCENE_LIMIT) __builtin_trap();
     float *lamp = static_lamps[slot];
@@ -1377,6 +1389,7 @@ EXPORT(ur_frame_air_stale) uint32_t ur_frame_air_stale(void) { return frame_air_
 EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double phase, int side, double real) {
     if (!has_idle_city() || side < 0 || side > 4) return 0;
     weather_dt = __builtin_isfinite(real) && real > 0 ? (real < 0.25 ? real : 0.25) : 0;
+    scene_seconds += weather_dt;
     if (emergency_flags && desktop_paused) {
         time = traffic_time;
         dt = 0;
