@@ -1,0 +1,64 @@
+# Known limits
+
+- A saved world is the world at rest: the fluid's active cells, bodies in
+  flight and what an entity was seeing are not kept. On loading, a game
+  wakes the fluid in the chunks that were edited (`wake_outcome`), and
+  `flush` writes loose bodies into the world as blocks.
+- A store survives the game crashing, not the machine losing power: March
+  has no way to force a file's data to disk (GAPS S49), so after a power
+  cut a region can fail its checksum; it is then set aside and its edits
+  regenerate away.
+- A freshly loaded store shows a saved edit on the horizon only once its
+  chunks have loaded: the coarse copies the far field uses are made as
+  chunks leave memory and are not saved.
+- Water has no pressure: it does not rise in a pipe or push uphill behind a
+  dam. It leaves a lake only over the lip of its outlet, so a big lake
+  takes minutes to drain, and a wet bed keeps a film of an eighth or two.
+- Water moves only in loaded chunks; at the edge of the loaded world it
+  waits.
+- Spray is a picture: it meets nothing and carries no water.
+- Particles meet the world only if their effect asks, and then as it was
+  when they were born: a block placed or dug mid-flight is not seen, nor a
+  chunk not yet loaded. They bounce once at most, and water, glass, thin
+  blocks, bodies and figures stop nothing (`RESULTS.md`, Particles that
+  meet the world).
+- Lighting reaches as far as the stream does and no further: nothing outside
+  the loaded chunks casts a shadow or is reflected.
+- One bounce of light. No light shafts, no refraction, no coloured shadows
+  through glass.
+- The lighting keeps a byte per voxel on the GPU for every loaded chunk:
+  156 MB at the viewer's default radius.
+- A lake that fills the view costs about 10 ms of GPU time at 2560 x 1600,
+  because each water pixel traces its own rays every frame.
+- Light from a small lamp takes several seconds to stop shimmering.
+- A reflection shows surfaces lit by the sun and a flat sky term, without
+  their own highlights or sky light, and misses thin things far away.
+- The far field is lit without rays: no shadows, sky light or reflections
+  past the near chunks. Where two levels meet the ground can step by one
+  coarse voxel; the levels meet on whole coarse chunks.
+- Translucent quads are in the right order inside a chunk, and a pane
+  blends once, but chunks are still ordered among themselves by the
+  distance of their centres: a long quad in one chunk and a pane just
+  across the border can blend in the wrong order. A chunk with more than
+  512 translucent quads is drawn in mesh order. Crosses, models and
+  particles are not sorted against translucent quads, and the browser
+  preview does not sort at all.
+- Model faces light as the nearest of the six axis directions.
+- On MoltenVK presentation paces to the display even with vsync off;
+  uncapped timing uses `STRATA_OFFSCREEN=1`.
+- There is no separate upload path for devices without unified memory:
+  the mapped buffer is correct everywhere and slower on a discrete GPU.
+- The frame in which the camera enters a new chunk spends 5 to 7 ms in
+  `Strata.Stream.set_focus`. See `RESULTS.md`.
+- Generating an island surface chunk at level 0 costs about 3.7 to 3.8 ms
+  of CPU made one at a time (load 11 to 21), against a 1 ms target. A
+  coarse chunk cost about 11 ms and the far field about 30 s to fill from
+  cold when last measured, before the March fix of S44 (load 34). See
+  `RESULTS.md`.
+- The population's limits are listed in [Population](population.md), and the
+  shapes' in [Shapes](shapes.md).
+- The island's thermal scree and its cave and density sampling are tuned
+  at 1 m a voxel: their reach and spacing are counted in voxels, so at a
+  finer scale steep slopes relax less and the lattice is finer. The rest of
+  the island is the same in metres at any scale that divides a metre.
+- March and forge gaps met on the way are in `GAPS.md`.

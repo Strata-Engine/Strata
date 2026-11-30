@@ -778,7 +778,7 @@ frame means:
 
 - **A hit ray every frame forfeits culling's CPU saving** (final review). The
   first query after an update poses every figure the update skipped, and
-  README's frame loop casts a hit ray every frame, so a game written from it
+  the frame loop in docs/guide/animation.md casts a hit ray every frame, so a game written from it
   poses every figure every frame until the kernel poses only the figures
   along the ray; the update row above assumes no per-frame query.
 - **The far tier is unmeasured on the drawn arena** (final review): neither

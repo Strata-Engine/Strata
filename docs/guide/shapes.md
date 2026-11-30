@@ -1,0 +1,71 @@
+# Shapes
+
+Design: `docs/2026-11-19-shapes-design.md`. Plan:
+`docs/2026-11-19-shapes-plan.md`. Rulings: `docs/shapes-ledger.md`.
+
+A shape is one voxel object that is not terrain: a grid of the registry's
+blocks (`Strata.Body.Grid`, up to 128 a side), the size of its voxels in
+metres, a pose and a mode (fixed, kinematic, dynamic). A prop standing on
+the ground and a loose physics body are the same thing in two modes, and a
+prop knocked loose is handed to physics as the grid it already was.
+
+```march
+-- start-up: the prototypes (four a variant, one a quarter turn), and the generator's props
+let (sh0, base) = Strata.Shapes.add_set(Strata.Shapes.new(reg, scale), fine_templates)
+let gen = Strata.Terrain.with_props(g, Strata.Terrain.TnProps(fn (k, seed) ->
+    List.map(Pq.props_with(plan, seed, k, ground, table), fn pr ->
+      Strata.Shapes.stand(sh0, Strata.Shapes.proto_index(base, Pq.pr_variant(pr), Pq.pr_rot(pr)),
+                          Pq.pr_hash(pr), Pq.pr_xm(pr), Pq.pr_zm(pr), Pq.pr_top(pr)))))
+
+-- each frame: props of chunks that loaded are listed on workers and stood; then drawn
+let (sh1, s1) = Strata.Shapes.sync(sh, stream)
+let (r1, sh2) = Strata.Render.shapes(r, sh1)
+
+-- a ray: the world, the bodies and the standing shapes; kind 0 world, 1 body, 2 shape
+let (hit, kind, id) = Strata.Shapes.raycast_all(sh, physics, world, ox, oy, oz, dx, dy, dz, 250.0, stop)
+
+-- a blast or a blade: voxels within r metres go; what the ground no longer holds is loose
+let (sh3, loose, taken, crumbs) = Strata.Shapes.carve_sphere(sh, world, x, y, z, r)
+let p2 = List.fold_left(loose, p, fn (q, sp) -> match Strata.Physics.add_shape(q, sp, Strata.Physics.dynamic()) do (q2, _) -> q2 end)
+-- after an edit of the world: shapes whose ground went
+let (sh4, fallen) = Strata.Shapes.unrooted(sh3, Strata.Edit.world(o), o)
+```
+
+- **Standing costs nothing.** An unedited prop holds its prototype's grid
+  and no other. Nothing steps it; the renderer draws it from the
+  prototype's mesh (one mesh for every instance) and gives the rays the
+  prototype's light classes, so it is shadowed, shades the ground and is
+  reflected as a body is. In light mode 1 (no rays) it casts no shadow.
+- **Carved and remembered.** A carved prop gets a grid of its own: the
+  parts still held by the ground (`Strata.Shape.held`, physics' rule for a
+  pinned body). What happened to a prop is kept by its hash and its chunk,
+  so it survives the chunk unloading. `Strata.Shapes.take_dirty` gives the
+  bytes of each save region whose memory changed and `adopt` takes them
+  back; a game moves them through `Strata.Save.set_region_section` and
+  `region_section` under a name of its choice (the viewer's is `shapes`).
+- **Falling.** A loose part is a `Strata.Physics` body at its own voxel
+  size (the world's divided by 1, 2, 4 or 8), made by `add_shape` of the
+  very grid; `Strata.Fracture` and `Strata.Physics.cut` then apply to it
+  as to any body.
+
+**Limits.**
+
+- Walkers, entities and falling bodies pass through a standing shape:
+  there are no proxy boxes yet, and static shapes are not in physics.
+- A fallen part stays a sleeping fine body. It is not saved, and it counts
+  against physics' caps (256 awake, 4,096 in all).
+- A loose part under 8 colliding voxels is dropped, and voxels that do not
+  collide are dropped when a shape is split.
+- Each instance takes a renderer slot for each 32-cubed part of its
+  prototype that draws, and one row of the rays' table, which holds
+  16,384; a slot numbered above that is drawn but not traced.
+- A prototype is meshed on the main thread the first time one of its
+  instances appears.
+- `Strata.Shapes.sync` takes the stream's change lists
+  (`Strata.Stream.take_changed`), which have one reader. A game that also
+  runs `Strata.Entities` must take them once and hand them to both
+  (`Strata.Shapes.changed`); the viewer does not yet, so its match and
+  its props are not run together.
+- The viewer places props only with `STRATA_PROPS=1` (the stored goldens
+  show stamped trees), and rereading the settings (`R`) puts the forest
+  back to stamps until the next run.
