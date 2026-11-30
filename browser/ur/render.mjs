@@ -1,5 +1,5 @@
-import { desktopRenderer } from './desktop-render.mjs?v=13';
-import { webglRenderer } from './webgl-render.mjs?v=3';
+import { desktopRenderer } from './desktop-render.mjs?v=14';
+import { webglRenderer } from './webgl-render.mjs?v=4';
 import { cameraProjection } from './camera.mjs?v=2';
 import { configureWebGPUCanvas, requestWebGPUDevice, withDeadline } from '../host.mjs';
 
@@ -28,7 +28,8 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
   const depthTexture = device.createTexture({
     size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
-  const desktop = await desktopRenderer(device, format, viewBuffer, width, depth, rasterSun, canvas, atlasLayers);
+  const waterFormat = `${format}-srgb`;
+  const desktop = await desktopRenderer(device, format, waterFormat, viewBuffer, width, depth, rasterSun, canvas, atlasLayers);
   let frame = 0;
   let priorCamera;
 
@@ -44,21 +45,28 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
     device.queue.writeBuffer(viewBuffer, 0, view);
     const encoder = device.createCommandEncoder();
     if (rasterSun) desktop.drawShadows(encoder);
+    const target = context.getCurrentTexture();
     const attachments = [{
-      view: context.getCurrentTexture().createView(),
+      view: target.createView(),
       clearValue: { r: 0.075, g: 0.29, b: 0.37, a: 1 }, loadOp: 'clear', storeOp: 'store',
     }];
     if (!rasterSun) attachments.push(...desktop.historyAttachments());
     const pass = encoder.beginRenderPass({ colorAttachments: attachments, depthStencilAttachment: {
-      view: depthTexture.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard',
+      view: depthTexture.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store',
     } });
     desktop.draw(pass, projection);
     pass.end();
+    const water = encoder.beginRenderPass({
+      colorAttachments: [{ view: target.createView({ format: waterFormat }), loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: depthTexture.createView(), depthLoadOp: 'load', depthStoreOp: 'discard' },
+    });
+    desktop.drawWater(water);
+    water.end();
     device.queue.submit([encoder.finish()]);
   }
 
   return target => {
-    context = configureWebGPUCanvas(target, device, format);
+    context = configureWebGPUCanvas(target, device, format, [`${format}-srgb`]);
     device.addEventListener('uncapturederror', event => console.error(event.error.message));
     return Object.assign(render, { desktop, backend: 'webgpu' });
   };

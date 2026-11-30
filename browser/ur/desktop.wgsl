@@ -8,6 +8,14 @@ struct View {
   priorX: vec4f, priorY: vec4f, priorZ: vec4f, history: vec4f,
 }
 struct Light { sun: vec4f, color: vec4f, fog: vec4f }
+// The sea state Strata sets up each frame (sv_set_sea and sv_set_sea_map).
+struct Sea {
+  wind: vec4f,   // direction x, z, wave height in metres, whitecaps
+  clock: vec4f,  // seconds, exposure grid width and depth, cell metres
+  corner: vec4f, // exposure grid low corner x, z; 1 once the near sea is meshed
+  waves: array<vec4f, 9>,
+  amps: array<vec4f, 3>,
+}
 struct Lighting {
   skyRays: u32, reflections: u32, streetShadows: u32, carShadows: u32,
   buildingShadows: u32, reach: u32,
@@ -33,6 +41,8 @@ struct Lighting {
 @group(0) @binding(18) var<storage, read> hitMaterials: array<u32>;
 @group(0) @binding(19) var priorSky: texture_2d<f32>;
 @group(0) @binding(20) var selectedLayer: texture_2d<f32>;
+@group(0) @binding(21) var<uniform> sea: Sea;
+@group(0) @binding(22) var seaExposure: texture_2d<f32>;
 
 const normals = array(vec3f(0, 1, 0), vec3f(0, -1, 0), vec3f(1, 0, 0),
   vec3f(-1, 0, 0), vec3f(0, 0, 1), vec3f(0, 0, -1));
@@ -90,6 +100,16 @@ fn sunClip(world: vec3f) -> vec3f {
   return vec4f(sunClip(surface(v, quads[i]).world), 1);
 }
 
+// The bridge marks seabed quads with their own slot; they keep light history
+// under a surface ID no face uses.
+const seabedSlot = 20000;
+const seabed = 7u;
+
+// The tunnel cutaway opens the seabed over the parcels it cuts.
+fn cutAway(world: vec3f, normal: vec3f, surfaceId: u32) -> bool {
+  return surfaceId == seabed && (parcelMarks(world - normal * 0.01) & 8u) != 0u;
+}
+
 struct Vertex {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
@@ -107,19 +127,15 @@ fn project(position: vec3f) -> vec4f {
   let quad = quads[i];
   let s = surface(v, quad);
   let face = ((quad.words.x >> 25) & 7u) + 1;
+  let surfaceId = select(face, 0u, quad.origin.w >= 10601);
   return Vertex(project(s.world), s.uv, s.material, s.normal, s.world,
-    select(face, 0u, quad.origin.w >= 10601));
+    select(surfaceId, seabed, quad.origin.w == seabedSlot));
 }
 
-struct SeaVertex {
-  @builtin(position) position: vec4f,
-  @location(0) world: vec3f,
-}
-@vertex fn seaVertex(@builtin(vertex_index) v: u32) -> SeaVertex {
-  // Ur.Scene.sea spans 4 × 4 level-five chunks, with its top at y=0.
-  let corner = array(0u, 1u, 2u, 2u, 1u, 3u)[v];
-  let world = vec3f(f32(corner & 1u) * 1024 - 256, 0, f32(corner >> 1u) * 1024 - 256);
-  return SeaVertex(project(world), world);
+// Canal arches are Strata models: free triangles in metres.
+@vertex fn modelVertex(@location(0) position: vec3f, @location(1) normal: vec3f,
+  @location(2) uv: vec2f, @location(3) material: f32) -> Vertex {
+  return Vertex(project(position), uv, u32(material), normal, position, 0u);
 }
 
 fn skyBase(d: vec3f) -> vec3f {
@@ -560,38 +576,6 @@ fn tintPlan(base: vec3f, world: vec3f, marks: u32) -> vec3f {
   return color;
 }
 
-fn seaLight(v: SeaVertex) -> vec3f {
-  let n = vec3f(0, 1, 0);
-  let direct = light.color.rgb * max(light.sun.y, 0);
-  return tile(v.world.xz * 4, 3u) * (direct + skyFlat(n));
-}
-
-fn seaColor(v: SeaVertex, lit: vec3f) -> vec4f {
-  let marks = parcelMarks(v.world);
-  if (marks & 8u) != 0u { discard; }
-  return vec4f(tintPlan(displayColor(fogged(lit, v.world - view.eye.xyz)), v.world, marks), 1);
-}
-
-@fragment fn rasterSeaFragment(v: SeaVertex) -> @location(0) vec4f {
-  return seaColor(v, seaLight(v));
-}
-
-@fragment fn seaFragment(v: SeaVertex) -> @location(0) vec4f {
-  var lit = seaLight(v);
-  if lighting.reflections != 0u {
-    let n = vec3f(0, 1, 0);
-    let towardEye = normalize(view.eye.xyz - v.world);
-    let direction = mirrorDirection(n, towardEye);
-    let parcel = v.world.xz / 8;
-    let inside = all(parcel >= vec2f(0)) && all(parcel < view.map.xy);
-    let share = mirrorShare(n, towardEye, 0.03) * select(0.35, 1, inside) * 0.97;
-    var mirror = skyColor(direction);
-    if inside { mirror = reflected(v.world, n, direction); }
-    lit = mix(lit, mirror, share);
-  }
-  return seaColor(v, lit);
-}
-
 fn surfaceLight(v: Vertex, n: vec3f, visibility: f32, ambient: vec3f) -> vec3f {
   let albedo = tile(v.uv, v.material);
   let direct = light.color.rgb * max(dot(n, light.sun.xyz), 0) * visibility;
@@ -606,6 +590,7 @@ fn surfaceColor(v: Vertex, n: vec3f, visibility: f32, lit: vec3f) -> vec4f {
 }
 
 @fragment fn rasterFragment(v: Vertex) -> @location(0) vec4f {
+  if cutAway(v.world, v.normal, v.surfaceId) { discard; }
   let n = normalize(v.normal);
   let visibility = rasterVisibility(v.world, n);
   return surfaceColor(v, n, visibility, surfaceLight(v, n, visibility, skyFlat(n)));
@@ -617,6 +602,7 @@ struct LitFragment {
   @location(2) sky: vec4f,
 }
 @fragment fn fragment(v: Vertex) -> LitFragment {
+  if cutAway(v.world, v.normal, v.surfaceId) { discard; }
   let n = normalize(v.normal);
   var old = PriorSample(vec2f(0), vec4f(0));
   if lighting.skyRays != 0u || (dot(n, light.sun.xyz) > 0 && light.color.r > 0) { old = previousSample(v); }
@@ -634,4 +620,393 @@ struct LitFragment {
   let packed = u32(round(history.x * 1023)) | (u32(history.y) << 10) |
     (u32(round(v.position.z * 4095)) << 17) | (v.surfaceId << 29);
   return LitFragment(surfaceColor(v, n, history.x, lit), packed, ambient);
+}
+
+// Water, ported from Strata's water.frag. This pass blends in linear light
+// through an sRGB view, as the desktop's swapchain does.
+const voxel = 0.25;
+const up = vec3f(0, 1, 0);
+// The map's ring of parcels that carries its own sea (Ur.Ocean.ring), in metres.
+const nearSea = 104.0;
+
+struct WaterVertex {
+  @builtin(position) position: vec4f,
+  @location(0) world: vec3f,
+  @location(1) uv: vec2f,
+  @location(2) @interpolate(flat) data: u32,
+  @location(3) @interpolate(flat) size: vec2f,
+  @location(4) @interpolate(flat) shelter: u32,
+}
+@vertex fn waterVertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> WaterVertex {
+  var quad = quads[i];
+  var shelter = 0u;
+  // An ocean quad keeps its sheltered corners where others keep their drop.
+  if (quad.words.y >> 24u) == 249u {
+    shelter = quad.words.x >> 28u;
+    quad.words.x &= 0x0fffffffu;
+  }
+  let s = surface(v, quad);
+  let size = vec2f(f32(1u + ((quad.words.x >> 15u) & 31u)), f32(1u + ((quad.words.x >> 20u) & 31u)));
+  return WaterVertex(project(s.world), s.world, s.uv, quad.words.y, size, shelter);
+}
+
+fn oceanHash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+fn oceanNoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p) * fract(p) * (3 - 2 * fract(p));
+  return mix(mix(oceanHash(i), oceanHash(i + vec2f(1, 0)), f.x),
+    mix(oceanHash(i + vec2f(0, 1)), oceanHash(i + vec2f(1, 1)), f.x), f.y);
+}
+
+fn exposureCell(x: f32, z: f32) -> f32 { return textureLoad(seaExposure, vec2i(i32(x), i32(z)), 0).x; }
+
+// How exposed open water is to the wind: the sea map's cells, bilinearly.
+fn seaExposureAt(xz: vec2f) -> f32 {
+  if sea.clock.y < 1 { return 1.0; }
+  let top = sea.clock.yz - 1;
+  let g = (xz - sea.corner.xy) / sea.clock.w - 0.5;
+  let low = clamp(floor(g), vec2f(0), top);
+  let high = min(low + 1, top);
+  let f = clamp(g - low, vec2f(0), vec2f(1));
+  return mix(mix(exposureCell(low.x, low.y), exposureCell(high.x, low.y), f.x),
+    mix(exposureCell(low.x, high.y), exposureCell(high.x, high.y), f.x), f.y);
+}
+
+fn bilinear(c: vec4f, f: vec2f) -> f32 { return mix(mix(c.x, c.y, f.x), mix(c.z, c.w, f.x), f.y); }
+fn sixBits(data: u32) -> vec4f { return vec4f((vec4u(data) >> vec4u(0u, 6u, 12u, 18u)) & vec4u(63u)); }
+
+fn oceanColour(d: f32) -> vec3f {
+  let shallow = vec3f(0.10, 0.52, 0.54);
+  let middle = vec3f(0.04, 0.34, 0.47);
+  let deep = vec3f(0.02, 0.13, 0.30);
+  if d < 4 { return mix(shallow, middle, smoothstep(0.0, 4.0, d)); }
+  return mix(middle, deep, smoothstep(4.0, 12.0, d));
+}
+
+fn shelteredNormal(n: vec3f, world: vec3f) -> vec3f {
+  let q = floor(world.xz / voxel * 4) / 4;
+  let t = sea.clock.x;
+  return normalize(n + 0.010 * vec3f(sin(q.x * 2.3 + t * 1.3) + sin(q.y * 1.1 - t * 0.9), 0,
+    sin(q.y * 2.9 + t * 1.6) + sin(q.x * 0.7 + t * 1.1)));
+}
+
+// How rough the sea is here, 0.15..1; -1 without a sea state.
+fn seaScale(xz: vec2f) -> f32 {
+  if sea.wind.z <= 0 { return -1.0; }
+  return clamp(sea.wind.z / 3, 0.15, 1.0) * mix(0.25, 1.0, seaExposureAt(xz));
+}
+
+fn oceanNormal(world: vec3f, d: f32) -> vec3f {
+  let q = floor(world.xz / voxel * 4) / 4 * voxel;
+  let t = sea.clock.x;
+  let s = seaScale(world.xz);
+  var g = vec2f(0);
+  var amp: f32;
+  if s < 0 {
+    let a = vec2f(0.8, 0.6);
+    let b = vec2f(-0.45, 0.89);
+    g = a * cos(dot(q, a) * 1.0472 + t * 0.6) + 0.5 * b * cos(dot(q, b) * 2.5133 + t * 1.1) +
+      0.25 * vec2f(0.3, -0.95) * cos(dot(q, vec2f(0.3, -0.95)) * 4.1 + t * 1.7);
+    amp = 0.06 * smoothstep(0.0, 3.0, d);
+  } else {
+    for (var i = 0; i < 3; i++) {
+      let wave = sea.waves[i];
+      g += sea.amps[0][i] * 2 * (wave.xy / wave.z) * cos(dot(q, wave.xy) - t * wave.w + f32(i) * 2.399);
+    }
+    amp = (0.03 + 0.07 * s) * smoothstep(0.0, 3.0, d);
+  }
+  // Each voxel's facet tilts its own way a little, so light breaks up.
+  let cell = floor(world.xz / voxel);
+  let phase = floor(t * 0.7);
+  g += (vec2f(oceanHash(cell + phase), oceanHash(cell.yx + phase + 7)) - 0.5) * 1.6;
+  return normalize(vec3f(-g.x * amp, 1, -g.y * amp));
+}
+
+// A column's height under the nine waves, with sharper crests than troughs.
+fn seaColumn(p: vec2f, amp: f32, chop: f32) -> f32 {
+  var height = 0.0;
+  let sharp = 1 + 1.5 * chop;
+  for (var i = 0; i < 9; i++) {
+    let wave = sea.waves[i];
+    let s = sin(dot(p, wave.xy) - wave.w * sea.clock.x + f32(i) * 2.399);
+    height += sea.amps[i >> 2u][i & 3] * (2 * pow(clamp(0.5 * s + 0.5, 0.0, 1.0), sharp) - 1);
+  }
+  return amp * height;
+}
+
+// The open sea's five colours, trough to crest.
+fn seaShade(i: i32) -> vec3f {
+  var shades = array(vec3f(0.006, 0.040, 0.140), vec3f(0.008, 0.054, 0.172), vec3f(0.011, 0.070, 0.205),
+    vec3f(0.017, 0.090, 0.236), vec3f(0.032, 0.118, 0.270));
+  return shades[i];
+}
+fn seaGradient(t: f32) -> vec3f {
+  let x = clamp(t, 0.0, 1.0) * 4;
+  let i = min(i32(x), 3);
+  return mix(seaShade(i), seaShade(i + 1), x - f32(i));
+}
+
+struct Water {
+  base: vec3f, alpha: f32, depth: f32, slope: vec2f, sheltered: f32, openSea: f32, foam: f32, inlet: bool,
+}
+
+// The ocean's colour before lighting, from the depth at a quad's corners.
+fn oceanWater(world: vec3f, uv: vec2f, data: u32, size: vec2f, mask: u32, px: f32) -> Water {
+  let f = clamp(uv / max(size, vec2f(1)), vec2f(0), vec2f(1));
+  let c = sixBits(data);
+  let d = bilinear(c, f) * voxel;
+  // Depth voxels per voxel: the same in metres per metre.
+  let slope = vec2f(mix(c.y - c.x, c.w - c.z, f.y), mix(c.z - c.x, c.w - c.y, f.x)) / max(size, vec2f(1));
+  let inlet = mask != 0u;
+  var sheltered = 0.0;
+  if inlet { sheltered = smoothstep(0.0, 1.0, bilinear(vec4f((vec4u(mask) >> vec4u(0u, 1u, 2u, 3u)) & vec4u(1u)), f)); }
+  let exposed = 1 - sheltered;
+  var base = oceanColour(d);
+  var alpha = mix(0.6, 0.97, 1 - exp(-0.35 * d));
+  if inlet {
+    let calm = oceanColour(max(d, 1.0)) * vec3f(0.55, 0.50, 0.46);
+    base = mix(base, calm, sheltered);
+    alpha = mix(alpha, mix(0.65, 0.82, smoothstep(0.0, 3.0, d)), sheltered);
+  }
+  var openSea = 0.0;
+  var foam = 0.0;
+  if exposed > 0 && sea.wind.z > 0 {
+    let swellPatch = oceanNoise(world.xz * 0.004 + vec2f(3.1, 7.7));
+    let amp = 0.5 * sea.wind.z * mix(0.3, 1.0, seaExposureAt(world.xz)) * mix(0.35, 1.3, swellPatch);
+    let chop = clamp(sea.wind.w, 0.0, 1.0);
+    // Columns two voxels across, doubling as the view pulls back.
+    let grow = exp2(max(ceil(log2(2.5 * px / (voxel * 2))), 0.0));
+    let cs = voxel * 2 * grow;
+    let rise = voxel * grow;
+    let cell = floor(world.xz / cs);
+    let middle = (cell + 0.5) * cs;
+    let level = floor(seaColumn(middle, amp, chop) / rise);
+    var t = clamp(level * rise / (2.2 * max(amp, 0.05)) + 0.5 +
+      0.18 * (oceanNoise(world.xz * 0.0067 + 1.3) - 0.5), 0.0, 1.0);
+    let near = 1 - smoothstep(4.0, 14.0, d);
+    let patchy = smoothstep(0.35, 0.75, oceanNoise(world.xz * 0.02 + vec2f(5.3, 1.9)));
+    t = 0.5 + (t - 0.5) * mix(0.3 + 0.45 * patchy, 1.35, near);
+    let smoothSea = smoothstep(1.5, 4.0, grow);
+    let zoomFade = smoothstep(0.12, 0.42, px);
+    t = 0.5 + (t - 0.5) * mix(1.3, 1.0, smoothstep(0.05, 0.12, px)) * mix(1.0, 0.1, zoomFade);
+    var colour = mix(seaShade(i32(floor(clamp(t, 0.0, 0.999) * 5))), seaGradient(t), smoothSea) *
+      (0.93 + 0.14 * oceanHash(cell) * (1 - smoothSea));
+    colour = mix(colour, oceanColour(d) * (0.55 + 0.75 * t), 0.75 * near);
+    let detail = (1 - smoothSea) * (1 - zoomFade);
+    if detail > 0 {
+      let lx = floor(seaColumn(middle + vec2f(cs, 0), amp, chop) / rise);
+      let lz = floor(seaColumn(middle + vec2f(0, cs), amp, chop) / rise);
+      let g = fract(world.xz / cs);
+      // The riser up to a higher neighbour stands in shadow.
+      let shade = select(0.0, smoothstep(0.55, 1.0, g.x), lx > level) + select(0.0, smoothstep(0.55, 1.0, g.y), lz > level);
+      colour *= 1 - 0.55 * detail * min(shade, 1.0);
+      let steep = (abs(lx - level) + abs(lz - level)) * rise / cs;
+      let clump = step(mix(0.35, 0.15, near), oceanHash(floor(world.xz / (cs * 3)) + 3.7));
+      foam = detail * step(mix(0.9, 0.45, chop) * mix(1.0, 0.65, near), steep) * step(0.55, t) * clump *
+        mix(0.6 * patchy, 1.0, near);
+    }
+    foam *= exposed;
+    openSea = smoothstep(0.6, 3.5, d) * exposed;
+    base = mix(base, colour, openSea);
+    // Deep water closes fully, so the near sea matches the open sea beyond it.
+    alpha = mix(alpha, 1.0, openSea * mix(0.8, 1.0, smoothstep(8.0, 15.0, d)));
+  }
+  return Water(base, alpha, d, slope, sheltered, openSea, foam, inlet);
+}
+
+struct Mirror { normal: vec3f, towardEye: vec3f, direction: vec3f, share: f32, roughness: f32, sky: f32 }
+
+fn waterMirror(world: vec3f, water: Water, ocean: bool) -> Mirror {
+  let towardEye = normalize(view.eye.xyz - world);
+  let exposed = 1 - water.sheltered;
+  let roughness = select(28.0 / 255, mix(0.03, 28.0 / 255, water.sheltered), ocean);
+  let skyShare = select(0.0, smoothstep(0.4, 0.6, water.openSea), ocean);
+  var n = up;
+  if !ocean || exposed == 0 { n = shelteredNormal(up, world); }
+  else {
+    if skyShare < 1 { n = normalize(mix(oceanNormal(world, water.depth), up, skyShare)); }
+    if water.inlet { n = normalize(mix(n, shelteredNormal(up, world), water.sheltered)); }
+  }
+  let share = mirrorShare(n, towardEye, 0.03) * (1 - roughness) * (1 - 0.65 * water.openSea);
+  return Mirror(n, towardEye, mirrorDirection(n, towardEye), share, roughness, skyShare);
+}
+
+// Light the water: sun and sky, the mirror, glitter, breakers and shore foam.
+fn lightWater(world: vec3f, water: Water, mirror: Mirror, seen: vec3f, mirrors: bool, sunVisible: f32, ocean: bool) -> vec4f {
+  let t = sea.clock.x;
+  let exposed = 1 - water.sheltered;
+  var colour = water.base * (light.color.rgb * max(light.sun.y, 0) * sunVisible + skyFlat(up));
+  var alpha = water.alpha;
+  if mirrors { colour = mix(colour, seen, mirror.share); }
+  if ocean { colour += exposed * 0.45 * (1 - water.openSea) * sunHighlight(mirror.normal, mirror.towardEye, 0.16, sunVisible); }
+  if !ocean || water.inlet {
+    colour += select(1.0, water.sheltered, water.inlet) * sunHighlight(mirror.normal, mirror.towardEye, mirror.roughness, sunVisible);
+  }
+  alpha = mix(alpha, 1.0, mirror.share);
+  if !ocean { return vec4f(colour, alpha); }
+  let daylight = clamp(0.25 + 0.85 * max(light.sun.y, 0), 0.12, 1.0);
+  let tint = light.color.rgb * 0.5 + 0.5;
+  let glitter = exposed * (1 - smoothstep(0.4, 0.6, water.openSea));
+  if glitter > 0 {
+    let r = reflect(-mirror.towardEye, oceanNormal(world, water.depth));
+    // Voxel-sized sparkles that come and go on the crests.
+    let cell = floor(world.xz / voxel);
+    let sparkle = step(0.72, oceanHash(cell + floor(t * 3) * vec2f(17, 31)));
+    colour += glitter * light.color.rgb * pow(max(dot(r, light.sun.xyz), 0), 160.0) * (0.15 + 1.2 * sparkle) * sunVisible;
+    let moon = normalize(vec3f(-light.sun.x, 0.45, -light.sun.z));
+    colour += glitter * vec3f(0.55, 0.62, 0.80) * 0.6 * smoothstep(0.05, -0.15, light.sun.y) * pow(max(dot(r, moon), 0), 220.0);
+  }
+  // Water never goes black or grey in any light.
+  colour = mix(colour, max(colour, water.base * vec3f(0.06, 0.12, 0.25) + vec3f(0.010, 0.020, 0.040)), exposed);
+  let rough = seaScale(world.xz);
+  let steep = length(water.slope);
+  if exposed > 0 && rough > 0 && steep > 0.002 {
+    // Breakers roll shoreward, hardest where the shore faces the wind.
+    let q = floor(world.xz / voxel * 4) / 4 * voxel;
+    let shoreward = -water.slope / steep;
+    let facing = clamp(dot(shoreward, sea.wind.xy), 0.0, 1.0);
+    let roll = fract(dot(q, shoreward) / 5 - t * (0.25 + 0.2 * rough));
+    let width = mix(0.10, 0.22, 1 - smoothstep(0.5, 2.5, water.depth));
+    let band = (1 - smoothstep(0.0, width, roll)) * smoothstep(0.2, 0.6, water.depth) * (1 - smoothstep(1.8, 3.0, water.depth));
+    let breaker = exposed * band * sqrt(facing) * smoothstep(0.08, 0.45, rough) *
+      step(0.25, oceanHash(floor(world.xz / (voxel * 2)) + floor(t * 1.5)));
+    colour = mix(colour, vec3f(0.93, 0.96, 0.97) * daylight * tint, breaker);
+    alpha = max(alpha, mix(alpha, 0.92, breaker));
+  }
+  if water.foam > 0 {
+    colour = mix(colour, vec3f(0.90, 0.95, 0.97) * daylight * tint, water.foam);
+    alpha = max(alpha, water.foam);
+  }
+  if exposed > 0 {
+    // Flecks that wash in and out where the water thins against the shore.
+    let q = floor(world.xz / voxel) * voxel;
+    let wash = oceanNoise(q * 1.3 + vec2f(t * 0.4, -t * 0.3)) * 0.6 + 0.4 * oceanNoise(q * 3.1 - t * 0.25);
+    let edge = 1 - smoothstep(0.15, 0.9, water.depth);
+    let foam = exposed * edge * step(0.45, wash + 0.35 * edge);
+    colour = mix(colour, vec3f(0.80, 0.85, 0.86) * daylight * tint, foam);
+    alpha = max(alpha, mix(alpha, 0.9, foam));
+  }
+  return vec4f(colour, alpha);
+}
+
+fn toDisplay(c: vec3f) -> vec3f {
+  return select(c * 12.92, 1.055 * pow(c, vec3f(1 / 2.4)) - 0.055, c > vec3f(0.0031308));
+}
+fn toLinear(c: vec3f) -> vec3f {
+  return select(c / 12.92, pow((c + 0.055) / 1.055, vec3f(2.4)), c > vec3f(0.04045));
+}
+
+// Planning marks and map layers colour water as they colour the ground.
+fn waterMarks(world: vec3f, color: vec4f) -> vec4f {
+  let marks = parcelMarks(world);
+  if (marks & 8u) != 0u { discard; }
+  let lot = vec2i(floor(world.xz / 8));
+  var layer = 0.0;
+  if all(lot >= vec2i(0)) && all(lot < vec2i(view.map.xy)) { layer = textureLoad(selectedLayer, lot, 0).a; }
+  let shown = toLinear(tintPlan(toDisplay(color.rgb), world, marks));
+  return vec4f(shown, max(color.a, max(layer, select(0.0, 0.9, marks != 0u))));
+}
+
+fn mapped(colour: vec3f) -> vec3f {
+  let over = max(colour - 0.6, vec3f(0));
+  return min(colour, vec3f(0.6)) + 0.4 * (1 - exp(-over / 0.4));
+}
+
+// A flood's four samples of depth at the corners of its eight-voxel cell.
+fn floodColor(world: vec3f, data: u32) -> vec4f {
+  let cell = 8 * voxel;
+  let uv = clamp((world.xz - floor(world.xz / cell) * cell) / cell, vec2f(0), vec2f(1));
+  let amount = bilinear(sixBits(data) / 63, uv);
+  return vec4f(mix(vec3f(0.31, 0.81, 0.95), vec3f(0.11, 0.37, 0.76), smoothstep(0.18, 0.90, amount)),
+    0.72 * (1 - exp(-3 * amount)));
+}
+
+fn insideMap(world: vec3f) -> bool {
+  let parcel = world.xz / 8;
+  return all(parcel >= vec2f(0)) && all(parcel < view.map.xy);
+}
+
+fn skyMirror(world: vec3f, water: Water, ocean: bool) -> vec4f {
+  let mirror = waterMirror(world, water, ocean);
+  var sunVisible = 0.0;
+  if light.sun.y > 0 { sunVisible = 1.0; }
+  let lit = lightWater(world, water, mirror, skyColor(mirror.direction), lighting.reflections != 0u, sunVisible, ocean);
+  return vec4f(mapped(fogged(lit.rgb, world - view.eye.xyz)), lit.a);
+}
+
+// Trace the sun and the mirror ray over the map's water.
+fn tracedWater(world: vec3f, water: Water, ocean: bool) -> vec4f {
+  let mirror = waterMirror(world, water, ocean);
+  let inside = insideMap(world);
+  var sunVisible = 0.0;
+  if light.sun.y > 0 && light.color.r > 0 {
+    sunVisible = 1.0;
+    if inside && traceVoxels(world * 4 + up * 0.02, light.sun.xyz, 384, 160u).distance >= 0 { sunVisible = 0.0; }
+  }
+  var seen = vec3f(0);
+  if lighting.reflections != 0u {
+    if mirror.sky >= 1 || !inside { seen = skyColor(mirror.direction); }
+    else { seen = mix(reflected(world, up, mirror.direction), skyColor(mirror.direction), mirror.sky); }
+  }
+  let lit = lightWater(world, water, mirror, seen, lighting.reflections != 0u, sunVisible, ocean);
+  return vec4f(mapped(fogged(lit.rgb, world - view.eye.xyz)), lit.a);
+}
+
+// Canal water is a textured surface rippling in the lee of its walls.
+fn channelWater(textured: vec4f) -> Water {
+  return Water(textured.rgb, textured.a, 0, vec2f(0), 0, 0, 0, false);
+}
+
+fn waterAt(v: WaterVertex, px: f32, textured: vec4f) -> Water {
+  if (v.data >> 24u) == 249u { return oceanWater(v.world, v.uv, v.data, v.size, v.shelter, px); }
+  return channelWater(textured);
+}
+
+@fragment fn waterFragment(v: WaterVertex) -> @location(0) vec4f {
+  let px = max(length(fwidth(v.world.xz)), 1e-5);
+  let textured = tile(v.uv, 44u);
+  let alpha = textureSampleLevel(atlas, tileSampler, v.uv, 44, 0).a;
+  let kind = v.data >> 24u;
+  if kind == 252u { return waterMarks(v.world, floodColor(v.world, v.data)); }
+  return waterMarks(v.world, tracedWater(v.world, waterAt(v, px, vec4f(textured, alpha)), kind == 249u));
+}
+
+@fragment fn rasterWaterFragment(v: WaterVertex) -> @location(0) vec4f {
+  let px = max(length(fwidth(v.world.xz)), 1e-5);
+  let textured = tile(v.uv, 44u);
+  let alpha = textureSampleLevel(atlas, tileSampler, v.uv, 44, 0).a;
+  let kind = v.data >> 24u;
+  if kind == 252u { return waterMarks(v.world, floodColor(v.world, v.data)); }
+  return waterMarks(v.world, skyMirror(v.world, waterAt(v, px, vec4f(textured, alpha)), kind == 249u));
+}
+
+// The open sea to the horizon: a screen of rays met with sea level, so no
+// plane's edge or near clip shows however far the view pulls back.
+struct FarVertex {
+  @builtin(position) position: vec4f,
+  @location(0) clip: vec2f,
+}
+@vertex fn farSeaVertex(@builtin(vertex_index) v: u32) -> FarVertex {
+  let clip = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3))[v];
+  return FarVertex(vec4f(clip, 0, 1), clip);
+}
+struct FarFragment {
+  @builtin(frag_depth) depth: f32,
+  @location(0) color: vec4f,
+}
+@fragment fn farSeaFragment(v: FarVertex) -> FarFragment {
+  let x = view.cameraX;
+  let z = view.cameraY;
+  let rhs = v.clip - vec2f(x.w, z.w);
+  let det = x.x * z.z - x.z * z.x;
+  let world = vec3f((rhs.x * z.z - x.z * rhs.y) / det, 0, (x.x * rhs.y - rhs.x * z.x) / det);
+  let px = max(length(fwidth(world.xz)), 1e-5);
+  let far = vec2f(view.map.xy * 8) + nearSea;
+  let depth = dot(view.cameraZ, vec4f(world, 1));
+  // Once the near sea is meshed, leave its water to those quads, except
+  // where the camera's clip planes cut them away.
+  if sea.corner.z > 0 && all(world.xz > vec2f(-nearSea)) && all(world.xz < far) && depth >= 0 && depth <= 1 { discard; }
+  let water = oceanWater(world, vec2f(0), 0xffffffu, vec2f(1), 0u, px);
+  let color = waterMarks(world, skyMirror(world, water, true));
+  return FarFragment(clamp(depth, 0.0, 0.999999), vec4f(color.rgb, 1));
 }

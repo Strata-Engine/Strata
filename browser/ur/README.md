@@ -79,6 +79,26 @@ coastal surge. Inspect open water to see its wave height and fish stocks, or
 use the fish layer to see stocks across the coast. When a sustained storm
 passes, the new seabed affects shoals, fishing grounds, and future waves.
 
+## Water
+
+The browser meshes the desktop's water: the sea and its seabed and reefs,
+canals, floods, and the arched decks over canals. `Ur.Scene` supplies the
+meshes. The sea is meshed a block of parcels at a time, and again only where an
+edit or a storm moves the coast. Seabed and coral faces go straight to the
+browser's buffers, because this build copies a March mesh for every face added
+to it, which exhausts memory on a reef.
+
+WebGPU ports the desktop water shader: depth colour, wind waves, foam,
+breakers and exposure to the wind. It does not refract the swell round the
+coast. The WebGL 2 renderer draws depth colour and shore foam without waves.
+Rain, clouds and wet streets are not drawn in either.
+
+Check the water meshes from the Ur root.
+
+```sh
+node ../strata/browser/ur/test-water.mjs .march/browser-preview/build/core.wasm
+```
+
 After building with the launcher, run the long-session check from the Ur root.
 It settles 300 months with natural storms and checks both peak linear memory
 and the memory retained after collection.
@@ -102,9 +122,8 @@ compact city with an overpass and active commuters. This preset starts at
 
 The build uses Ur’s desktop terrain, architecture, packed quads, textures,
 deck meshes, vehicle poses, and pedestrian gait. WebGPU uses the desktop
-texture filtering, junction geometry and signal phases, and distant-sea
-lighting. Sunlight traces the terrain and posed deck voxel volumes on the GPU,
-then reuses and refines the visibility samples across frames. Powered streetlights,
+texture filtering, junction geometry and signal phases. Sunlight traces the
+terrain and posed deck voxel volumes on the GPU, then reuses and refines the visibility samples across frames. Powered streetlights,
 windows, and vehicle headlights use the desktop lighting formulas. The WebGPU
 renderer uses the Lighting menu settings for voxel sky visibility, indirect
 lighting, reflections, and local light shadows. Lighting and signal changes

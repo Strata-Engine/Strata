@@ -1,25 +1,35 @@
 import { cameraProjection } from './camera.mjs';
-import { drawVisibleSceneRanges, indexSceneBatches, makeParcelOverlay, pickScene, uploadSceneBatches, wordsPerQuad } from './desktop-render.mjs?v=13';
+import { archVertexWords } from './water.mjs';
+import { drawVisibleSceneRanges, indexSceneBatches, makeParcelOverlay, pickScene, uploadSceneBatches, seaRing, wordsPerQuad } from './desktop-render.mjs?v=14';
 
 const poseWidth = 256;
 const poseRows = Math.ceil(17001 * 2 / poseWidth);
 const atlasSide = 16;
 const skyNight = [0.01, 0.015, 0.03];
 const skyDay = [0.24, 0.38, 0.57];
+// The vertex and fragment shaders' draws.
+const draws = Object.freeze({ solid: 0, farSea: 1, water: 2, model: 3 });
 
 const vertexSource = `#version 300 es
 precision highp float;
 precision highp int;
 layout(location = 0) in uvec4 quad;
 layout(location = 1) in ivec4 origin;
+layout(location = 2) in vec3 modelPosition;
+layout(location = 3) in vec3 modelNormal;
+layout(location = 4) in vec2 modelUv;
+layout(location = 5) in float modelMaterial;
 uniform vec4 camera[3];
 uniform highp sampler2D poses;
-uniform bool sea;
+uniform int draw;
 out vec3 world;
 out vec2 uv;
 out vec3 normal;
 flat out uint material;
 flat out uint parcelTop;
+flat out uint data;
+flat out vec2 size;
+out vec2 clip;
 const uint forward[] = uint[6](0u, 1u, 2u, 2u, 1u, 3u);
 const uint reversed[] = uint[6](0u, 2u, 1u, 2u, 3u, 1u);
 const vec3 normals[] = vec3[6](vec3(0, 1, 0), vec3(0, -1, 0), vec3(1, 0, 0),
@@ -35,15 +45,33 @@ vec3 rotate(vec4 q, vec3 p) {
 }
 
 void main() {
-  uint corner = forward[gl_VertexID];
-  if (sea) {
-    world = vec3(float(corner & 1u) * 1024.0 - 256.0, 0, float(corner >> 1u) * 1024.0 - 256.0);
-    uv = world.xz * 4.0;
+  data = 0u;
+  size = vec2(1);
+  clip = vec2(0);
+  if (draw == ${draws.farSea}) {
+    // The open sea fills the screen; each ray meets sea level in the fragment.
+    clip = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+    world = vec3(0);
+    uv = vec2(0);
     normal = normals[0];
     material = 3u;
-    parcelTop = 1u;
+    parcelTop = 0u;
+    gl_Position = vec4(clip, 0, 1);
+    return;
+  }
+  if (draw == ${draws.model}) {
+    world = modelPosition;
+    uv = modelUv;
+    normal = modelNormal;
+    material = uint(modelMaterial);
+    parcelTop = 0u;
   } else {
+    uint corner = forward[gl_VertexID];
     uint word = quad.x;
+    data = quad.y;
+    // An ocean quad keeps its sheltered corners where others keep their drop.
+    if (draw == ${draws.water} && (quad.y >> 24u) == 249u) word &= 0x0fffffffu;
+    size = vec2(float(1u + ((word >> 15u) & 31u)), float(1u + ((word >> 20u) & 31u)));
     uint face = (word >> 25u) & 7u;
     if (face == 0u || face == 2u || face == 5u) corner = reversed[gl_VertexID];
     float height = float(1u + ((word >> 20u) & 31u));
@@ -74,7 +102,8 @@ void main() {
     }
     uv = vec2(u, face < 2u ? v : height - up);
     material = quad.y & 65535u;
-    parcelTop = face == 0u && origin.w < 10601 ? 1u : 0u;
+    // 1: a parcel's top face, which takes planning tints. 2: the seabed.
+    parcelTop = origin.w == 20000 ? 2u : face == 0u && origin.w < 10601 ? 1u : 0u;
   }
   vec4 point = vec4(world, 1);
   gl_Position = vec4(dot(camera[0], point), dot(camera[1], point), 2.0 * dot(camera[2], point) - 1.0, 1);
@@ -89,6 +118,10 @@ in vec2 uv;
 in vec3 normal;
 flat in uint material;
 flat in uint parcelTop;
+flat in uint data;
+flat in vec2 size;
+in vec2 clip;
+uniform vec4 camera[3];
 uniform highp sampler2DArray atlas;
 uniform highp usampler2D marks;
 uniform sampler2D layers;
@@ -97,7 +130,8 @@ uniform vec3 eye;
 uniform vec4 sun;
 uniform vec3 sunlight;
 uniform vec2 fog;
-uniform bool sea;
+uniform int draw;
+uniform bool nearSea;
 out vec4 pixel;
 
 vec3 displayColor(vec3 value) {
@@ -120,11 +154,55 @@ vec3 tint(vec3 color, vec4 layer, uint mark) {
   return color;
 }
 
+vec3 oceanColour(float d) {
+  vec3 shallow = vec3(0.10, 0.52, 0.54), middle = vec3(0.04, 0.34, 0.47), deep = vec3(0.02, 0.13, 0.30);
+  return d < 4.0 ? mix(shallow, middle, smoothstep(0.0, 4.0, d)) : mix(middle, deep, smoothstep(4.0, 12.0, d));
+}
+
+// A plainer sea than the WebGPU renderer's: depth colour and shore foam.
+vec4 water(vec3 at, vec3 lit) {
+  uint kind = data >> 24u;
+  vec4 corners = vec4((uvec4(data) >> uvec4(0u, 6u, 12u, 18u)) & uvec4(63u));
+  if (kind == 252u) {
+    vec2 f = fract(at.xz / 2.0);
+    float amount = mix(mix(corners.x, corners.y, f.x), mix(corners.z, corners.w, f.x), f.y) / 63.0;
+    return vec4(mix(vec3(0.31, 0.81, 0.95), vec3(0.11, 0.37, 0.76), smoothstep(0.18, 0.90, amount)),
+      0.72 * (1.0 - exp(-3.0 * amount)));
+  }
+  if (kind != 249u) {
+    vec4 texel = texture(atlas, vec3(uv, 44.0));
+    return vec4(texel.rgb * lit, texel.a);
+  }
+  vec2 f = clamp(uv / size, 0.0, 1.0);
+  float d = draw == ${draws.farSea} ? 16.0 : mix(mix(corners.x, corners.y, f.x), mix(corners.z, corners.w, f.x), f.y) * 0.25;
+  vec3 color = mix(oceanColour(d), vec3(0.011, 0.070, 0.205), smoothstep(0.6, 3.5, d));
+  vec3 daylight = clamp(lit, 0.06, 1.2);
+  float foam = 1.0 - smoothstep(0.15, 0.6, d);
+  return vec4(mix(color * daylight, vec3(0.80, 0.85, 0.86) * daylight, foam),
+    mix(mix(0.6, 0.97, 1.0 - exp(-0.35 * d)), 0.9, foam));
+}
+
 void main() {
-  ivec2 lot = ivec2(floor(world.xz / 8.0));
+  vec3 at = world;
+  gl_FragDepth = gl_FragCoord.z;
+  if (draw == ${draws.farSea}) {
+    vec2 rhs = clip - vec2(camera[0].w, camera[1].w);
+    float det = camera[0].x * camera[1].z - camera[0].z * camera[1].x;
+    at = vec3((rhs.x * camera[1].z - camera[0].z * rhs.y) / det, 0,
+      (camera[0].x * rhs.y - rhs.x * camera[1].x) / det);
+    vec2 far = vec2(textureSize(marks, 0)) * 8.0 + ${seaRing * 8}.0;
+    float depth = dot(camera[2], vec4(at, 1));
+    // The near sea's quads draw this water, except where clipping cuts them away.
+    if (nearSea && all(greaterThan(at.xz, vec2(-${seaRing * 8}.0))) && all(lessThan(at.xz, far)) &&
+        depth >= 0.0 && depth <= 1.0) discard;
+    gl_FragDepth = clamp(depth, 0.0, 0.999999);
+  }
+  bool wet = draw == ${draws.farSea} || draw == ${draws.water};
+  ivec2 lot = ivec2(floor(at.xz / 8.0));
   bool inside = all(greaterThanEqual(lot, ivec2(0))) && all(lessThan(lot, textureSize(marks, 0)));
   uint mark = inside ? texelFetch(marks, lot, 0).r : 0u;
-  if (sea && (mark & 8u) != 0u) discard;
+  // The tunnel cutaway opens the water and the seabed.
+  if ((wet || parcelTop == 2u) && (mark & 8u) != 0u) discard;
   vec3 n = normalize(normal);
   float day = smoothstep(-0.15, 0.25, sun.y);
   vec3 ambient = mix(vec3(0.016, 0.026, 0.047), vec3(0.15, 0.25, 0.40), day);
@@ -132,12 +210,21 @@ void main() {
   vec3 direct = sunlight * max(dot(n, sun.xyz), 0.0);
   vec3 radiance = texelFetch(emission, ivec2(int(material), 0), 0).rgb * 5.0;
   vec3 color = texture(atlas, vec3(uv, float(material))).rgb * (ambient + direct + radiance);
-  float distance = length(world - eye);
+  float alpha = 1.0;
+  if (wet) {
+    vec4 surface = water(at, ambient + direct);
+    color = surface.rgb;
+    alpha = draw == ${draws.farSea} ? 1.0 : surface.a;
+  }
+  float distance = length(at - eye);
   float haze = clamp((distance - fog.x) / max(fog.y - fog.x, 0.001), 0.0, 1.0);
   vec3 horizon = mix(vec3(${skyNight.join(", ")}), vec3(${skyDay.join(", ")}), day);
   color = displayColor(mix(color, horizon, haze * haze));
-  if (parcelTop != 0u && inside) color = tint(color, texelFetch(layers, lot, 0), mark);
-  pixel = vec4(color, 1);
+  if ((parcelTop == 1u || wet) && inside) {
+    color = tint(color, texelFetch(layers, lot, 0), mark);
+    if (wet && mark != 0u) alpha = max(alpha, 0.9);
+  }
+  pixel = vec4(color, alpha);
 }
 `;
 
@@ -165,7 +252,7 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
   const pipeline = program(gl);
   gl.useProgram(pipeline);
   const uniform = name => gl.getUniformLocation(pipeline, name);
-  const cameraMatrix = uniform('camera[0]'), eye = uniform('eye'), sea = uniform('sea');
+  const cameraMatrix = uniform('camera[0]'), eye = uniform('eye'), draw = uniform('draw'), nearSea = uniform('nearSea');
   const sun = uniform('sun'), sunlight = uniform('sunlight'), fog = uniform('fog');
 
   function texture(name, unit, target, filter = gl.NEAREST) {
@@ -258,6 +345,16 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
 
   const terrain = mesh(gl.STATIC_DRAW), moving = mesh(gl.DYNAMIC_DRAW);
   let meshBatches = [], terrainRanges = [];
+  const floor = mesh(gl.STATIC_DRAW), lotWater = mesh(gl.STATIC_DRAW), oceanWater = mesh(gl.STATIC_DRAW);
+  let floorBatches = [], waterBatches = [], surfaceBatches = [];
+  const arches = gl.createVertexArray(), archBuffer = gl.createBuffer();
+  let archCount = 0;
+  gl.bindVertexArray(arches);
+  gl.bindBuffer(gl.ARRAY_BUFFER, archBuffer);
+  for (const [location, length, offset] of [[2, 3, 0], [3, 3, 12], [4, 2, 24], [5, 1, 32]]) {
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribPointer(location, length, gl.FLOAT, false, archVertexWords * 4, offset);
+  }
   const empty = gl.createVertexArray();
   gl.vertexAttribI4ui(0, 0, 0, 0, 0);
   gl.vertexAttribI4i(1, 0, 0, 0, 0);
@@ -287,6 +384,32 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
       pickState.cutMask = mask;
       overlay.cutaway(mask);
     },
+    water(batches) {
+      lotWater.replace(batches, waterBatches);
+      waterBatches = batches;
+    },
+    ocean(solid, surface) {
+      floor.replace(solid, floorBatches);
+      oceanWater.replace(surface, surfaceBatches);
+      floorBatches = solid;
+      surfaceBatches = surface;
+      gl.uniform1i(nearSea, 1);
+    },
+    arches(batches) {
+      const length = batches.reduce((total, vertices) => total + vertices.length, 0);
+      const vertices = new Float32Array(length);
+      let offset = 0;
+      for (const part of batches) {
+        vertices.set(part, offset);
+        offset += part.length;
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, archBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+      archCount = length / archVertexWords;
+    },
+    // This sea has no waves to drive.
+    sea() {},
+    exposure() {},
     textures(bytes, palette) {
       bindAtlas();
       gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, atlasSide, atlasSide, atlasLayers,
@@ -331,14 +454,29 @@ export function webglRenderer(canvas, width, depth, atlasLayers) {
     gl.uniform3fv(eye, view.slice(0, 3));
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.disable(gl.CULL_FACE);
-    gl.uniform1i(sea, 1);
-    gl.bindVertexArray(empty);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
-    gl.uniform1i(sea, 0);
     gl.enable(gl.CULL_FACE);
+    gl.uniform1i(draw, draws.solid);
     terrain.draw(terrainRanges, view);
     moving.draw();
+    floor.draw();
+    if (archCount) {
+      gl.uniform1i(draw, draws.model);
+      gl.bindVertexArray(arches);
+      gl.drawArrays(gl.TRIANGLES, 0, archCount);
+    }
+    gl.disable(gl.CULL_FACE);
+    gl.uniform1i(draw, draws.farSea);
+    gl.bindVertexArray(empty);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // Water blends over the solid world and leaves its depth.
+    gl.uniform1i(draw, draws.water);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+    gl.depthMask(false);
+    oceanWater.draw();
+    lotWater.draw();
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
   }
 
   return Object.assign(render, { desktop, backend: 'webgl2' });

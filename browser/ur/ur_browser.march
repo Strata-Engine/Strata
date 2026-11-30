@@ -95,6 +95,57 @@ mod UrBrowser do
     fn details_read_activity() : List(Ur.Activity.NeighborhoodEvent) = "ur_details_activity"
     fn details_store_activity(events : List(Ur.Activity.NeighborhoodEvent)) : Unit = "ur_details_store_activity"
     fn game_is_paused() : Int = "ur_details_game_paused"
+    fn has_ocean() : Int = "ur_has_ocean"
+    fn load_ocean() : Ur.Ocean.Field = "ur_load_ocean"
+    fn ocean_city() : Ur.Sim.City = "ur_ocean_city"
+    fn store_ocean(field : Ur.Ocean.Field, city : Ur.Sim.City) : Unit = "ur_store_ocean"
+    fn ocean_parcel_changed(cell : Int) : Unit = "ur_ocean_parcel_changed"
+    fn ocean_block() : Int = "ur_ocean_block_size"
+    fn ocean_has_room() : Int = "ur_ocean_has_room"
+    fn ocean_reached(cell : Int) : Unit = "ur_ocean_reached"
+    fn has_ocean_work() : Int = "ur_has_ocean_work"
+    fn load_ocean_work() : Ur.Ocean.FieldWork = "ur_load_ocean_work"
+    fn save_ocean_work(work : Ur.Ocean.FieldWork) : Unit = "ur_save_ocean_work"
+    fn wind_sector() : Int = "ur_wind_sector"
+    fn publish_exposure(exposure : NativeF32Arr, count : Int) : Unit = "ur_publish_exposure"
+    fn publish_sea(wind_x : Float, wind_z : Float, height : Float, whitecaps : Float) : Unit = "ur_publish_sea"
+  end
+
+  pfn mark_ocean(before : Option(Ur.Ocean.Field), field : Ur.Ocean.Field, cell : Int) : Unit do
+    if cell < Ur.Ocean.ring_cells() do
+      let changed = match before do
+        Some(old) -> old.reef_type != field.reef_type || Ur.Ocean.parcel_changed(old, field, cell)
+        None -> true
+      end
+      if changed do ocean_parcel_changed(cell) else () end
+      mark_ocean(before, field, cell + 1)
+    else () end
+  end
+
+  -- Keep the drawn coast field in step with the city, reporting the parcels to
+  -- mesh again. A changed coast is measured over several commands. An unchanged
+  -- one moves the comparison on, so later checks cover only newer edits.
+  pfn sync_ocean(c : Ur.Sim.City) : Unit do
+    if has_ocean_work() == 0 do
+      if has_ocean() == 0 || Scene.coast_changed(ocean_city(), c) do
+        save_ocean_work(Ur.Ocean.begin_field(c))
+      else store_ocean(load_ocean(), c) end
+    else match Ur.Ocean.step_field(load_ocean_work()) do
+      ContinueField(next) -> save_ocean_work(next)
+      CompletedField(measured) ->
+        -- Ur.Ocean.field adds the corals the renderer draws.
+        let field = { measured with corals: Ur.Ocean.coral_set(measured.reef_type) }
+        mark_ocean(if has_ocean() == 0 do None else Some(load_ocean()) end, field, 0)
+        store_ocean(field, c)
+    end end
+  end
+
+  -- Mesh parcels while the quad buffer has room for one more.
+  pfn draw_ocean(field : Ur.Ocean.Field, cell : Int, last : Int) : Unit do
+    if cell < last && cell < Ur.Ocean.ring_cells() && ocean_has_room() != 0 do
+      Scene.ocean_parcel(field, cell)
+      draw_ocean(field, cell + 1, last)
+    else ocean_reached(cell) end
   end
 
   pfn landing_lots(c : Ur.Sim.City, lot : Int, mask : NativeU8Arr) : NativeU8Arr do
@@ -217,6 +268,8 @@ mod UrBrowser do
     let time = motion_time()
     let dt = motion_dt()
     Scene.daylight(clock, m.weather)
+    let sea = Ur.Sea.state_at(c, clock)
+    publish_sea(sea.wind_x, sea.wind_z, sea.height, sea.whitecaps)
     if c.harbour < 0 do () else
       let m = step_streets(c, m, clock, time, dt)
       let cutaway = scene_cut_side() > 0
@@ -494,6 +547,9 @@ mod UrBrowser do
       road_snap_result(Scene.road_snap(load(), view, parcel(), end_parcel(), road_snap_value(6), road_snap_value(7), road_snap_straight() != 0))
     else if tool == 23 do details_panel(load(), load_motion())
     else if tool == 24 do publish_city_name(Ur.CityName.generate(city_name_entropy()))
+    else if tool == 25 do sync_ocean(load())
+    else if tool == 26 do draw_ocean(load_ocean(), parcel(), parcel() - parcel() % ocean_block() + ocean_block())
+    else if tool == 27 do publish_exposure(Ur.Sea.exposure(load_ocean(), wind_sector()), Ur.Ocean.ring_cells())
     else if tool == 13 do
       let m = load_motion()
       let trips = if Citizens.has_evacuation(m.citizens) do Citizens.evacuation_trips(Citizens.snapshot(m.citizens)) else Nil end
@@ -550,6 +606,6 @@ mod UrBrowser do
       else CitySim.act(city, parcel(), tool) end
       let clock = if city.harbour < 0 do Ur.Session.clock_seconds(next) else street_clock() end
       publish_edit(next, previous, clock)
-    end end end end end end end end end end end end end end end end end end end end end end
+    end end end end end end end end end end end end end end end end end end end end end end end end end
   end
 end
