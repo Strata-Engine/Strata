@@ -40,7 +40,9 @@ export async function openSaveStore(databaseName, storeName, timeoutMs = 3000) {
   }
 
   return {
+    has: async key => (await transaction('readonly', store => store.getKey(key))) !== undefined,
     read: key => transaction('readonly', store => store.get(key)),
+    add: (key, value) => transaction('readwrite', store => store.add(value, key)),
     write: (key, value) => transaction('readwrite', store => store.put(value, key)),
     close: () => database.close(),
   };

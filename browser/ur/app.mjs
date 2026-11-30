@@ -2,8 +2,8 @@ import { makeRenderer } from './render.mjs?v=16';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
-import { makeGameMenu } from './game-menu.mjs?v=3';
-import { readSavedCity, writeSavedCity } from './city-save.mjs';
+import { makeGameMenu } from './game-menu.mjs?v=4';
+import { listSavedCities, readSavedCity, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
 
@@ -102,14 +102,6 @@ try {
   if (!commands.start(preset)) throw new Error('Ur could not start.');
   if (demo === 'traffic' && !comparison) core.ur_set_game_speed(1);
   let calendar = readCalendar(core);
-  let saveNotice = '', savedCity = false;
-  if (!demo && !fresh) {
-    try {
-      savedCity = Boolean(await readSavedCity());
-    } catch (error) {
-      saveNotice = `Could not check for a saved city. ${error.message}`;
-    }
-  }
   let foundingLots = readLandings();
   const landing = lot => foundingLots[lot] !== 0;
   const materialCount = core.ur_scene_material_count();
@@ -542,15 +534,16 @@ try {
     return !demo && !failed && !settling && !saving && !loading;
   }
 
-  async function saveCity() {
+  async function saveCity(slot, overwrite) {
     if (!canSave()) return false;
     saving = true;
     updateActions(snapshot().stats[0]);
     try {
-      await writeSavedCity(saves.save(camera));
+      await writeSavedCity(slot, saves.save(camera), overwrite);
       status.textContent = 'City saved in this browser.';
       return true;
     } catch (error) {
+      if (error.name === 'ConstraintError') return 'occupied';
       status.textContent = `Could not save the city. ${error.message}`;
       return false;
     } finally {
@@ -601,9 +594,12 @@ try {
     }
   }
 
-  async function loadBrowserCity() {
+  async function loadBrowserCity(slot) {
+    if (!canSave()) return false;
+    loading = true;
+    updateActions(snapshot().stats[0]);
     try {
-      const bytes = await readSavedCity();
+      const bytes = await readSavedCity(slot);
       if (!bytes) return false;
       const loaded = saves.load(bytes);
       resetCity(loaded.camera, 'Saved city resumed.');
@@ -612,6 +608,9 @@ try {
       if (error instanceof WebAssembly.RuntimeError) stopSimulation(error);
       else status.textContent = `Could not load the city. ${error.message}`;
       return false;
+    } finally {
+      loading = false;
+      updateActions(snapshot().stats[0]);
     }
   }
 
@@ -1429,7 +1428,7 @@ try {
   }
 
   const gameMenu = makeGameMenu(document.querySelector('#game-menu'), {
-    saved: savedCity, canSave, create: newRegion, startScenario, save: saveCity, load: loadBrowserCity,
+    listSaves: listSavedCities, canSave, create: newRegion, startScenario, save: saveCity, load: loadBrowserCity,
     seaLevel: () => core.ur_sea_storms(),
     setSea: level => core.ur_set_sea_storms(level),
     regionSeed: () => core.ur_region_seed(),
@@ -1670,7 +1669,7 @@ try {
   refreshToolbar();
   animate(performance.now());
   draw();
-  if (!demo && !fresh) gameMenu.open(true, saveNotice || (savedCity ? '' : 'No saved city yet.'));
+  if (!demo && !fresh) gameMenu.open(true);
   document.documentElement.dataset.ready = 'true';
   rebuildScene();
 } catch (error) {

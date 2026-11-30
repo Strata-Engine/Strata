@@ -65,6 +65,9 @@ function slider(id, name, min, value, names, enabled = true) {
 export function makeGameMenu(dialog, actions) {
   const find = selector => dialog.querySelector(selector);
   const main = find('#menu-main');
+  const slots = find('#menu-slots');
+  const slotButtons = [...slots.querySelectorAll('[data-save-slot]')];
+  const slotNotice = find('#slot-notice');
   const challenges = find('#menu-challenges');
   const challengeNotice = find('#challenge-notice');
   const title = find('#menu-title');
@@ -78,7 +81,7 @@ export function makeGameMenu(dialog, actions) {
   const sea = find('#menu-sea');
   const seed = find('#region-seed');
   let boot = false, page = 'main', confirm = null, busy = false;
-  let saved = actions.saved;
+  let slotMode, occupied = [], confirmSlot = null;
   const sliders = setup.map(([name, min, value, names], i) => slider(`setup-${i}`, name, min, value, names));
   find('#setup-rows').replaceChildren(...sliders.map(row => row.row));
   const values = savedLighting();
@@ -97,11 +100,8 @@ export function makeGameMenu(dialog, actions) {
   function refresh() {
     resume.hidden = save.hidden = sea.hidden = boot;
     save.disabled = !actions.canSave();
-    load.disabled = !saved;
     newGame.textContent = confirm === 'new' ? 'Start over without saving' : 'New game';
-    load.textContent = confirm === 'load' ? 'Load and replace current city' : 'Load city';
     newGame.toggleAttribute('data-confirm', confirm === 'new');
-    load.toggleAttribute('data-confirm', confirm === 'load');
     newGame.toggleAttribute('data-primary', boot);
     if (boot) load.before(newGame);
     else sea.after(newGame);
@@ -118,12 +118,14 @@ export function makeGameMenu(dialog, actions) {
     notice.textContent = '';
     dialog.dataset.page = next;
     main.hidden = next !== 'main';
+    slots.hidden = next !== 'slots';
     challenges.hidden = next !== 'challenges';
     challengeNotice.textContent = '';
     find('#menu-setup').hidden = next !== 'setup';
     find('#menu-lighting').hidden = next !== 'lighting';
     title.textContent = next === 'setup' ? 'New island region' : next === 'challenges' ? 'New game' :
-      next === 'lighting' ? 'Lighting' : boot ? 'UR' : 'Game menu';
+      next === 'lighting' ? 'Lighting' : next === 'slots' ? (slotMode === 'save' ? 'Save city' : 'Load city') :
+      boot ? 'UR' : 'Game menu';
     subtitle.hidden = !boot || next !== 'main';
     refresh();
     if (next === 'setup' && matchMedia('(pointer: fine)').matches) seed.focus({ preventScroll: true });
@@ -159,6 +161,40 @@ export function makeGameMenu(dialog, actions) {
 
   function newSeed() {
     seed.value = (Date.now() % maxSeed + 1).toString(36).toUpperCase();
+  }
+
+  function refreshSlots() {
+    const saving = slotMode === 'save';
+    for (const [index, button] of slotButtons.entries()) {
+      const slot = index + 1;
+      const saved = occupied[index];
+      const confirming = confirmSlot === slot;
+      button.disabled = busy || saved === undefined || (saving ? !actions.canSave() : !saved);
+      button.toggleAttribute('data-confirm', confirming);
+      const label = `Slot ${slot}`;
+      button.querySelector('span').textContent = confirming ? `${saving ? 'Overwrite' : 'Load'} ${label}` : label;
+      button.querySelector('small').textContent = saved === undefined ? '' : saved ? 'Saved city' : 'Empty';
+    }
+  }
+
+  async function openSlots(mode) {
+    if (busy) return;
+    slotMode = mode;
+    occupied = [];
+    confirmSlot = null;
+    busy = true;
+    show('slots');
+    refreshSlots();
+    slotNotice.textContent = 'Checking save slots…';
+    try {
+      occupied = await actions.listSaves();
+      slotNotice.textContent = mode === 'load' && !occupied.some(Boolean) ? 'No saved city yet.' : '';
+    } catch {
+      slotNotice.textContent = 'Could not check for saved cities.';
+    } finally {
+      busy = false;
+      refreshSlots();
+    }
   }
 
   newGame.addEventListener('click', () => {
@@ -225,41 +261,47 @@ export function makeGameMenu(dialog, actions) {
     }
   });
   resume.addEventListener('click', back);
-  save.addEventListener('click', async () => {
-    if (busy) return;
-    busy = true;
-    confirm = null;
-    try {
-      if (await actions.save()) {
-        saved = true;
-        notice.textContent = 'City saved.';
-      } else notice.textContent = 'Could not save the city.';
-    } finally {
-      busy = false;
-      refresh();
-    }
-  });
-  load.addEventListener('click', async () => {
-    if (busy) return;
-    if (!saved) return;
-    if (!boot && confirm !== 'load') {
-      confirm = 'load';
-      refresh();
-      notice.textContent = 'Click Load again to replace the current city.';
-      return;
-    }
-    busy = true;
-    try {
-      if (await actions.load()) close();
-      else {
-        confirm = null;
-        refresh();
-        notice.textContent = 'Could not load the saved city.';
+  save.addEventListener('click', () => openSlots('save'));
+  load.addEventListener('click', () => openSlots('load'));
+  for (const [index, button] of slotButtons.entries()) {
+    button.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    });
+    button.addEventListener('click', async () => {
+      if (busy || button.disabled) return;
+      const slot = index + 1;
+      const saving = slotMode === 'save';
+      const saved = occupied[index];
+      if (saved && (saving || !boot) && confirmSlot !== slot) {
+        confirmSlot = slot;
+        slotNotice.textContent = saving ? `Select Slot ${slot} again to replace its save.` :
+          `Select Slot ${slot} again to replace the current city.`;
+        refreshSlots();
+        return;
       }
-    } finally {
-      busy = false;
-    }
-  });
+      busy = true;
+      confirmSlot = null;
+      refreshSlots();
+      try {
+        slotNotice.textContent = '';
+        if (saving) {
+          const result = await actions.save(slot, saved);
+          if (result === 'occupied') {
+            occupied[index] = true;
+            slotNotice.textContent = `Slot ${slot} already has a save.`;
+          } else if (result) {
+            occupied[index] = true;
+            slotNotice.textContent = `Saved to Slot ${slot}.`;
+          } else slotNotice.textContent = 'Could not save the city.';
+        } else if (await actions.load(slot)) close();
+        else slotNotice.textContent = 'Could not load the saved city.';
+      } finally {
+        busy = false;
+        refreshSlots();
+        if (dialog.open) button.focus({ preventScroll: true });
+      }
+    });
+  }
   sea.addEventListener('click', () => {
     if (busy) return;
     const level = (actions.seaLevel() + 1) % seaNames.length;
@@ -276,6 +318,9 @@ export function makeGameMenu(dialog, actions) {
     else notice.textContent = 'Close this browser tab to quit.';
   });
   for (const button of dialog.querySelectorAll('[data-menu-back]')) button.addEventListener('click', back);
+  dialog.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && event.repeat) event.preventDefault();
+  });
   dialog.addEventListener('cancel', event => { event.preventDefault(); back(); });
   return { open, close, refresh, isOpen: () => dialog.open };
 }
