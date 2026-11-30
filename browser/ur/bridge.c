@@ -23,6 +23,9 @@ int64_t march_poly_compare(void *left, void *right) {
 /* Roots retained between commands. */
 static void *city, *motion, *day_work, *prior_day_city, *coast, *coast_work;
 static void *restore_trips, *restore_route, *emergency_coast, *details_activity;
+/* The coast field the ocean is drawn from, the city it was measured for, and
+ * the next field while it is measured a stage at a time. */
+static void *ocean_field, *ocean_city, *ocean_work;
 static int restoring_save;
 static int emergency_flags, emergency_streets, emergency_ms;
 static uint8_t eruption_lots[2640];
@@ -90,10 +93,10 @@ static uint8_t landings[2640];
 static uint32_t snapshot_revision;
 static void reset_details(void);
 static void collect_city(void) {
-    enum { CITY_ROOTS = 10 };
+    enum { CITY_ROOTS = 13 };
     void *roots[CITY_ROOTS + UNDO_LIMIT] = {
         city, motion, day_work, prior_day_city, coast, coast_work, restore_trips, restore_route, emergency_coast,
-        details_activity
+        details_activity, ocean_field, ocean_city, ocean_work
     };
     for (unsigned i = 0; i < undo_count; i++) roots[CITY_ROOTS + i] = undo_cities[i];
     march_wasm_heap_collect(roots, CITY_ROOTS + undo_count);
@@ -141,6 +144,18 @@ void ur_save_coast_work(void *work) {
     wave_samples = 0;
     coast_work = work;
 }
+
+int64_t ur_has_ocean(void) { return ocean_field != NULL; }
+void *ur_load_ocean(void) { return ocean_field; }
+void *ur_ocean_city(void) { return ocean_city; }
+void ur_store_ocean(void *field, void *measured) {
+    ocean_field = field;
+    ocean_city = measured;
+    ocean_work = NULL;
+}
+int64_t ur_has_ocean_work(void) { return ocean_work != NULL; }
+void *ur_load_ocean_work(void) { return ocean_work; }
+void ur_save_ocean_work(void *work) { ocean_work = work; }
 
 int64_t ur_day_pending(void) { return day_work != NULL; }
 void *ur_day_work(void) { return day_work; }
@@ -818,6 +833,21 @@ EXPORT(ur_step_emergencies) int ur_step_emergencies(unsigned milliseconds, int s
 enum { BATCH_SIZE = 4, SCENE_LIMIT = BATCH_SIZE * 6 * 4096 };
 static uint8_t cut_mask[BATCH_SIZE];
 
+/* Canal arches are smooth Strata models: 21 floats a quad, then its voxel origin. */
+enum { ARCH_LIMIT = 1024, ARCH_WORDS = 24 };
+static float arch_quads[ARCH_LIMIT][ARCH_WORDS];
+static uint32_t arch_count;
+
+void ur_scene_arch(int64_t x, int64_t y, int64_t z, const void *floats, int64_t count) {
+    if (count < 0 || count > ARCH_LIMIT - arch_count) __builtin_trap();
+    const float *values = (const float *)((const char *)floats + 32);
+    for (int64_t i = 0; i < count; i++) {
+        float *quad = arch_quads[arch_count++];
+        memcpy(quad, values + i * 21, 21 * sizeof(float));
+        quad[21] = (float)x; quad[22] = (float)y; quad[23] = (float)z;
+    }
+}
+
 void ur_scene_cut_lot(int64_t lot) {
     if (lot < selected || lot >= selected + BATCH_SIZE) __builtin_trap();
     cut_mask[lot - selected] = 1;
@@ -889,6 +919,10 @@ void ur_scene_deck(int64_t slot, const void *shape, int64_t x, int64_t y, int64_
 static uint8_t changed[(2640 + BATCH_SIZE - 1) / BATCH_SIZE];
 static uint32_t scene_words[SCENE_LIMIT][8];
 static uint32_t scene_count;
+/* Translucent water, kept apart from the solid geometry that lights trace and picks hit. */
+enum { WATER_LIMIT = 4096 };
+static uint32_t water_words[WATER_LIMIT][8];
+static uint32_t water_count;
 enum { POSE_LIMIT = 17000, DYNAMIC_FIRST = 10600, LAMP_LIMIT = 128, MATERIAL_LIMIT = 256 };
 enum { CHUNK_VOXELS = 32 * 32 * 32, CHUNK_LAMP_LIMIT = 64 };
 static float poses[POSE_LIMIT + 1][8];
@@ -918,11 +952,22 @@ void ur_layer_cell(int64_t lot, int64_t material) {
     layer_colors[lot][3] = 210;
 }
 
-static inline void append_scene_quad(uint32_t x, uint32_t y, uint32_t z, uint32_t word0, uint32_t word1) {
-    uint32_t *quad = scene_words[scene_count++];
+static inline void write_quad(uint32_t *quad, uint32_t x, uint32_t y, uint32_t z, uint32_t word0, uint32_t word1) {
     quad[0] = word0; quad[1] = word1;
     quad[2] = quad[3] = quad[7] = 0;
     quad[4] = x; quad[5] = y; quad[6] = z;
+}
+
+static inline void append_scene_quad(uint32_t x, uint32_t y, uint32_t z, uint32_t word0, uint32_t word1) {
+    write_quad(scene_words[scene_count++], x, y, z, word0, word1);
+}
+
+void ur_scene_water(int64_t x, int64_t y, int64_t z, const void *mesh, int64_t count) {
+    if (count < 0 || count > WATER_LIMIT - water_count) __builtin_trap();
+    const uint32_t *words = (const uint32_t *)((const char *)mesh + 32);
+    for (int64_t i = 0; i < count; ++i) {
+        write_quad(water_words[water_count++], (uint32_t)x, (uint32_t)y, (uint32_t)z, words[2*i], words[2*i+1]);
+    }
 }
 
 void ur_scene_quad(int64_t x, int64_t y, int64_t z, int64_t word0, int64_t word1) {
@@ -1079,7 +1124,7 @@ EXPORT(ur_scene_batch) uint32_t ur_scene_batch(int first, double phase, int tick
     cut_side = side;
     clock_phase = __builtin_isfinite(phase) ? phase : initial_clock / 1000.0;
     selected = first;
-    scene_count = static_lamp_count = 0;
+    scene_count = static_lamp_count = water_count = arch_count = 0;
     volume_layer = 0;
     memset(scene_volume, 0, sizeof(scene_volume));
     memset(scene_decks, 0, sizeof(scene_decks));
@@ -1094,6 +1139,85 @@ EXPORT(ur_scene_volume_words) uint32_t ur_scene_volume_words(void) { return VOLU
 EXPORT(ur_scene_decks_ptr) uintptr_t ur_scene_decks_ptr(void) { return (uintptr_t)scene_decks; }
 EXPORT(ur_scene_deck_words) uint32_t ur_scene_deck_words(void) { return DECK_WORDS; }
 EXPORT(ur_scene_ptr) uintptr_t ur_scene_ptr(void) { return (uintptr_t)scene_words; }
+EXPORT(ur_scene_water_ptr) uintptr_t ur_scene_water_ptr(void) { return (uintptr_t)water_words; }
+EXPORT(ur_scene_water_count) uint32_t ur_scene_water_count(void) { return water_count; }
+EXPORT(ur_scene_arch_ptr) uintptr_t ur_scene_arch_ptr(void) { return (uintptr_t)arch_quads; }
+EXPORT(ur_scene_arch_count) uint32_t ur_scene_arch_count(void) { return arch_count; }
+
+/* The sea covers the 60 x 44 map and a 13-parcel ring, meshed a block of parcels at a time. */
+enum { SEABED_SLOT = 20000 };
+enum { OCEAN_CELLS = 86 * 70, OCEAN_BLOCK = 32, OCEAN_SYNC_COMMAND = 25, OCEAN_BLOCK_COMMAND = 26,
+       OCEAN_EXPOSURE_COMMAND = 27 };
+static uint32_t ocean_changes[OCEAN_CELLS];
+static uint32_t ocean_change_count;
+static float exposure[OCEAN_CELLS];
+static float sea_state[4];
+static int wind_sector;
+
+void ur_ocean_parcel_changed(int64_t cell) {
+    if (cell < 0 || cell >= OCEAN_CELLS || ocean_change_count >= OCEAN_CELLS) __builtin_trap();
+    ocean_changes[ocean_change_count++] = (uint32_t)cell;
+}
+int64_t ur_wind_sector(void) { return wind_sector; }
+void ur_publish_exposure(const void *array, int64_t count) {
+    if (count != OCEAN_CELLS) __builtin_trap();
+    memcpy(exposure, (const char *)array + 32, sizeof(exposure));
+}
+void ur_publish_sea(double wind_x, double wind_z, double height, double whitecaps) {
+    sea_state[0] = (float)wind_x; sea_state[1] = (float)wind_z;
+    sea_state[2] = (float)height; sea_state[3] = (float)whitecaps;
+}
+EXPORT(ur_ocean_cells) uint32_t ur_ocean_cells(void) { return OCEAN_CELLS; }
+int64_t ur_ocean_block_size(void) { return OCEAN_BLOCK; }
+EXPORT(ur_ocean_block) uint32_t ur_ocean_block(void) { return OCEAN_BLOCK; }
+EXPORT(ur_ocean_sync) uint32_t ur_ocean_sync(void) {
+    if (!has_idle_city()) return 0;
+    ocean_change_count = 0;
+    /* A published city is never edited in place. */
+    if (ocean_field && city == ocean_city) return 0;
+    /* Collect between the stages of measuring a coast. */
+    do { run_command(OCEAN_SYNC_COMMAND); } while (ocean_work);
+    return ocean_change_count;
+}
+EXPORT(ur_ocean_changed_ptr) uintptr_t ur_ocean_changed_ptr(void) { return (uintptr_t)ocean_changes; }
+/* A parcel's corals stop at 12000 faces (Ur.ReefRender), over its seabed. */
+enum { OCEAN_PARCEL_QUADS = 16384 };
+static int32_t ocean_origin[3];
+void ur_ocean_origin(int64_t x, int64_t y, int64_t z) {
+    ocean_origin[0] = (int32_t)x; ocean_origin[1] = (int32_t)y; ocean_origin[2] = (int32_t)z;
+}
+void ur_ocean_quad(int64_t word0, int64_t word1) {
+    if (scene_count >= SCENE_LIMIT) __builtin_trap();
+    append_scene_quad((uint32_t)ocean_origin[0], (uint32_t)ocean_origin[1], (uint32_t)ocean_origin[2],
+                      (uint32_t)word0, (uint32_t)word1);
+}
+void ur_ocean_surface_quad(int64_t word0, int64_t word1) {
+    if (water_count >= WATER_LIMIT) __builtin_trap();
+    write_quad(water_words[water_count++], (uint32_t)ocean_origin[0], (uint32_t)ocean_origin[1],
+               (uint32_t)ocean_origin[2], (uint32_t)word0, (uint32_t)word1);
+}
+int64_t ur_ocean_has_room(void) { return scene_count <= SCENE_LIMIT - OCEAN_PARCEL_QUADS; }
+static int ocean_next;
+void ur_ocean_reached(int64_t cell) { ocean_next = (int)cell; }
+EXPORT(ur_ocean_next) int ur_ocean_resume(void) { return ocean_next; }
+
+EXPORT(ur_scene_ocean) uint32_t ur_scene_ocean(int first) {
+    if (!has_idle_city() || !ocean_field || first < 0 || first >= OCEAN_CELLS) return 0;
+    selected = first;
+    scene_count = water_count = 0;
+    run_command(OCEAN_BLOCK_COMMAND);
+    /* The renderers know the seabed by its slot: it takes no planning tint,
+     * and the tunnel cutaway opens it. */
+    for (uint32_t i = 0; i < scene_count; i++) scene_words[i][7] = SEABED_SLOT;
+    return scene_count;
+}
+EXPORT(ur_ocean_exposure) uintptr_t ur_ocean_exposure(int sector) {
+    if (!has_idle_city() || !ocean_field || sector < 0 || sector > 15) return 0;
+    wind_sector = sector;
+    run_command(OCEAN_EXPOSURE_COMMAND);
+    return (uintptr_t)exposure;
+}
+EXPORT(ur_sea_state) uintptr_t ur_sea_state(void) { return (uintptr_t)sea_state; }
 EXPORT(ur_scene_textures) uintptr_t ur_scene_textures(void) { return (uintptr_t)scene_textures; }
 EXPORT(ur_scene_material_count) uint32_t ur_scene_material_count(void) { return material_count; }
 EXPORT(ur_scene_batch_size) uint32_t ur_scene_batch_size(void) { return BATCH_SIZE; }

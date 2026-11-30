@@ -1,4 +1,4 @@
-import { makeRenderer } from './render.mjs?v=16';
+import { makeRenderer } from './render.mjs?v=17';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=3';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
@@ -8,6 +8,7 @@ import { autosaveSlot, captureSaveThumbnail, describeSavedCity, listSavedCities,
   maxCityFileBytes, maxSaveBytes, readSavedCity, savePayload, withSavePreview, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
+import { archVertices, archRecordWords, joinWords, windSector } from './water.mjs';
 
 const canvas = document.querySelector('#world');
 const status = document.querySelector('#status');
@@ -157,7 +158,37 @@ try {
     demo === 'starter' ? 9 * clockRate : core.ur_initial_clock() / 1000;
   let motionTime = 0;
   let meshPhase = -1, meshTick = 0, meshCutSide = 0, requestedCutSide = 0;
-  let meshBatches, lampBatches;
+  let meshBatches, lampBatches, waterBatches, archBatches;
+  // The sea is meshed a block of parcels at a time, again only where the coast changes.
+  const oceanCells = core.ur_ocean_cells(), oceanBlock = core.ur_ocean_block();
+  const oceanBlocks = Math.ceil(oceanCells / oceanBlock);
+  const oceanFloor = new Array(oceanBlocks).fill(new Uint32Array());
+  const oceanSurface = oceanFloor.slice();
+  const oceanDirty = new Set();
+  let oceanPending = false, oceanDrawn = false, exposureSector = -1, waterSeconds = 0;
+  function syncOcean() {
+    const count = core.ur_ocean_sync();
+    if (!count) return;
+    for (const cell of new Uint32Array(core.memory.buffer, core.ur_ocean_changed_ptr(), count)) {
+      oceanDirty.add(Math.floor(cell / oceanBlock));
+    }
+    oceanPending = true;
+    exposureSector = -1;
+  }
+  function meshOcean(block) {
+    const floor = [], surface = [];
+    const end = Math.min((block + 1) * oceanBlock, oceanCells);
+    // A block of dense reef takes more than one pass.
+    for (let cell = block * oceanBlock; cell < end; cell = core.ur_ocean_next()) {
+      const count = core.ur_scene_ocean(cell);
+      const memory = core.memory.buffer;
+      floor.push(new Uint32Array(memory, core.ur_scene_ptr(), count * 8).slice());
+      surface.push(new Uint32Array(memory, core.ur_scene_water_ptr(), core.ur_scene_water_count() * 8).slice());
+    }
+    oceanFloor[block] = joinWords(floor);
+    oceanSurface[block] = joinWords(surface);
+    oceanDirty.delete(block);
+  }
   let tunnelCutaway = false;
   const cutSide = () => tunnelCutaway ? 1 + Number(Math.sin(camera.yaw) >= 0) + 2 * Number(Math.cos(camera.yaw) >= 0) : 0;
   const hour = time => Math.floor((time % day) * 24 / day);
@@ -181,6 +212,9 @@ try {
     const batchCount = Math.ceil(width * depth / batchSize);
     const pending = relight ? meshBatches.slice() : new Array(batchCount);
     const lights = relight ? lampBatches.slice() : new Array(batchCount);
+    const waters = relight ? waterBatches.slice() : new Array(batchCount);
+    const arches = relight ? archBatches.slice() : new Array(batchCount);
+    let coastChecked = relight;
     const volumes = [];
     const decks = [];
     const cutMask = !relight && side ? new Uint8Array(width * depth) : null;
@@ -211,13 +245,16 @@ try {
       }
       try {
         const start = performance.now();
-        do {
+        while (next < jobs.length && performance.now() - start < 6) {
           const batch = jobs[next++];
           const first = batch * batchSize;
           const count = core.ur_scene_batch(first, phase, tick, side);
           const memory = core.memory.buffer;
           pending[batch] = new Uint32Array(memory, core.ur_scene_ptr(), count * 8).slice();
           if (cutMask) cutMask.set(new Uint8Array(memory, core.ur_scene_cut_mask(), batchSize), first);
+          waters[batch] = new Uint32Array(memory, core.ur_scene_water_ptr(), core.ur_scene_water_count() * 8).slice();
+          arches[batch] = archVertices(new Float32Array(memory, core.ur_scene_arch_ptr(),
+            core.ur_scene_arch_count() * archRecordWords));
           const lamps = core.ur_scene_static_count();
           if (render.desktop.usesSunVolumes) {
             volumes.push([first, new Uint32Array(memory, core.ur_scene_volume_ptr(), batchSize * 4 * volumeWords).slice()]);
@@ -229,16 +266,32 @@ try {
             }
           }
           lights[batch] = new Float32Array(memory, core.ur_scene_static_ptr(), lamps * 4).slice();
-        } while (next < jobs.length && performance.now() - start < 6);
-        if (next < jobs.length) requestAnimationFrame(loadFrame);
+        }
+        if (next >= jobs.length && !coastChecked) {
+          syncOcean();
+          coastChecked = true;
+        }
+        while (next >= jobs.length && oceanDirty.size && performance.now() - start < 6) {
+          meshOcean(oceanDirty.values().next().value);
+        }
+        if (next < jobs.length || !coastChecked || oceanDirty.size) requestAnimationFrame(loadFrame);
         else {
           uploadPoses(0, dynamicFirst);
           if (render.desktop.usesSunVolumes) render.desktop.sunVolumes(volumes, relight ? null : decks);
           render.desktop.staticLights(lights);
           render.desktop.replace(pending, landingLots);
+          render.desktop.water(waters);
+          render.desktop.arches(arches);
+          if (oceanPending) {
+            render.desktop.ocean(oceanFloor.slice(), oceanSurface.slice());
+            oceanPending = false;
+            oceanDrawn = true;
+          }
           if (!relight) render.desktop.cutaway(cutMask);
           meshBatches = pending;
           lampBatches = lights;
+          waterBatches = waters;
+          archBatches = arches;
           meshPhase = phase;
           meshTick = tick;
           meshCutSide = side;
@@ -452,6 +505,17 @@ try {
     const memory = core.memory.buffer;
     const light = new Float32Array(memory, core.ur_scene_light(), 12);
     uploadPoses(dynamicFirst, poseCount);
+    const sea = new Float32Array(memory, core.ur_sea_state(), 4).slice();
+    render.desktop.sea(sea, waterSeconds);
+    // Wave exposure follows the wind round the compass.
+    const sector = windSector(sea[0], sea[1]);
+    if (oceanDrawn && !sceneUpdating && sector !== exposureSector) {
+      const pointer = core.ur_ocean_exposure(sector);
+      if (pointer) {
+        render.desktop.exposure(new Float32Array(core.memory.buffer, pointer, oceanCells));
+        exposureSector = sector;
+      }
+    }
     render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,
       new Float32Array(memory, core.ur_scene_lamps(), light[10] * 8));
   }
@@ -466,6 +530,8 @@ try {
     try {
       const speed = activeSpeed();
       const step = founded ? dt * speed : 0;
+      // Waves run in real time at any game speed and stand still while paused.
+      if (speed > 0 || !founded) waterSeconds += dt;
       motionTime += step;
       const elapsed = clock + step * clockRate;
       const midnight = elapsed >= day && demo !== 'traffic';

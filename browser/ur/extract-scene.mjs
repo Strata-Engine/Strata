@@ -1,11 +1,13 @@
 // Keep the browser's meshes and poses tied to the desktop Scene implementation.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const [input, output] = process.argv.slice(2);
 const scene = readFileSync(input, 'utf8');
-function definition(name, kind = 'p?fn') {
-  const source = scene.match(new RegExp(`^  ${kind} ${name}\\b[\\s\\S]*?(?=^  (?:p?fn |type |doc |--)|^end$)`, 'm'));
+const reef = readFileSync(new URL('reef_render.march', pathToFileURL(input)), 'utf8');
+function definition(name, kind = 'p?fn', from = scene) {
+  const source = from.match(new RegExp(`^  ${kind} ${name}\\b[\\s\\S]*?(?=^  (?:p?fn |type |doc |--)|^end$)`, 'm'));
   if (!source) throw new Error(`Ur.Scene is missing ${name}`);
   return source[0].trimEnd();
 }
@@ -27,7 +29,32 @@ function include(name) {
 for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 'occupied', 'high_ground',
   'bridge_deck', 'deck_mesh', 'deck_rotation', 'deck_shadow', 'lighting_on', 'sign_parts', 'new_weather',
   'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh',
-  'section_heights', 'section_tunnel', 'road_snap']) include(name);
+  'section_heights', 'section_tunnel', 'road_snap', 'empty_flood', 'flood_probe', 'parcel_water',
+  'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand']) include(name);
+// The sea's meshers append straight to the browser's buffers. A March mesh is
+// copied for every face in this build, and a reef has thousands in a parcel.
+const seaFaces = new Set(['seabed_rows', 'top_runs', 'z_runs', 'x_walls', 'sea_wall', 'dry_sand']);
+function appendSeaFaces(name, source) {
+  if (name === 'ocean_surface_quad') {
+    const body = /    let n = m\.quads \* 2\n[\s\S]*?\{ words: [^\n]*quads: m\.quads \+ 1 \}/;
+    assert.match(source, body, 'Ur.Scene.ocean_surface_quad no longer appends one quad');
+    return source.replace(body, `    browser_ocean_surface(Q.with_ocean_shelter(Q.pack0(x, 31, z, size, size, 0), shelter), water)
+    m`);
+  }
+  if (!seaFaces.has(name)) return source;
+  return source.replace(/(?<![.\w])face\(/g, 'sea_face(').replace(/(?<![.\w])wall\(/g, 'sea_riser(');
+}
+// Ur.Scene.wall, appending the same way for the seabed's risers.
+const seaRiser = definition('wall').replace('pfn wall(', 'pfn sea_riser(').replace(/(?<![.\w])face\(/g, 'sea_face(');
+assert.ok(seaRiser.includes('sea_face('), 'Ur.Scene.wall no longer emits a face');
+// Ur.ReefRender's coral mesher, appending the same way.
+const corals = ['coral_chance', 'colony', 'coral_put', 'coral_spots', 'coral_at', 'coral_faces']
+  .map(name => definition(name, 'p?fn', reef).replace(/(?<![.\w])face\(/g, 'sea_face('));
+assert.ok(corals.at(-1).includes('sea_face('), 'Ur.ReefRender.coral_faces no longer emits faces');
+// Ur.Ocean's shoreline test for one parcel, so an edit checks only where it built.
+const ocean = readFileSync(new URL('ocean.march', pathToFileURL(input)), 'utf8');
+const shore = ['land', 'low_or_shore', 'cells_wet_differ', 'same_ints']
+  .map(name => definition(name, 'p?fn', ocean).replace(/(?<![.\w])ring\(\)/g, 'Ur.Ocean.ring()'));
 // Distinct names keep the transpiled FFI calls from resolving to other modules' helpers.
 const adapters = {
   set_fog: 'browser_fog', set_sun: 'browser_sun', headlight: 'browser_headlight',
@@ -76,6 +103,10 @@ const adapted = names.filter(name => functions.has(name)).map(name => {
   if (name === 'section_tunnel' || name === 'section_band') {
     source = source.replace(/Ur\.AppError\.stop\("Tunnel cutaway [^"]*"\)/g, 'browser_failed()');
   }
+  source = appendSeaFaces(name, source);
+  if (seaFaces.has(name)) {
+    assert.doesNotMatch(source, /(?<![.\w])(face|box|terrain_wall)\(/, `Ur.Scene.${name} still builds a March mesh`);
+  }
   return source.replace(/Vk\.(\w+)/g, (_, call) => {
     assert.ok(adapters[call], `Ur.Scene.${name} uses unsupported Vk.${call}`);
     return adapters[call];
@@ -88,9 +119,14 @@ writeFileSync(output, `mod Ur.BrowserScene do
   alias Ur.Landscape as L
   alias Ur.Architecture as A
   import Ur.SceneMesh.{empty, face, box, vehicle_body}
-${['Lighting', 'CarPose', 'RaisedDeck', 'Projection'].map(name => definition(name, 'type')).join('\n')}
+${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe'].map(name => definition(name, 'type')).join('\n')}
   extern "browser_scene" : Cap(IO.Foreign) do
     fn browser_mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
+    fn browser_water(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_water"
+    fn browser_arch(x : Int, y : Int, z : Int, floats : NativeF32Arr, count : Int) : Unit = "ur_scene_arch"
+    fn browser_ocean_origin(x : Int, y : Int, z : Int) : Unit = "ur_ocean_origin"
+    fn browser_ocean_quad(word0 : Int, word1 : Int) : Unit = "ur_ocean_quad"
+    fn browser_ocean_surface(word0 : Int, word1 : Int) : Unit = "ur_ocean_surface_quad"
     fn browser_quad(x : Int, y : Int, z : Int, word0 : Int, word1 : Int) : Unit = "ur_scene_quad"
     fn browser_emission(id : Int, r : Int, g : Int, b : Int, strength : Int) : Unit = "ur_scene_emission"
     fn browser_texture(id : Int, bytes : NativeU8Arr) : Unit = "ur_scene_texture"
@@ -147,7 +183,9 @@ ${emissive.map(([, id, r, g, b, strength]) => `    browser_emission(${id}, ${r},
   fn textures(id : Int) : Unit do
     if id >= material_count() do () else
       let (r, g, b) = colour(id)
-      browser_texture(id, pixels(NativeArray.make_u8(1024, 255), id, 0, r, g, b))
+      -- Canal water is the one translucent material drawn here (Ur.Scene.palette).
+      let alpha = if id == canal_material() do 214 else 255 end
+      browser_texture(id, pixels(NativeArray.make_u8(1024, alpha), id, 0, r, g, b))
       textures(id + 1)
     end
   end
@@ -165,18 +203,25 @@ ${emissive.map(([, id, r, g, b, strength]) => `    browser_emission(${id}, ${r},
 
 ${browserPieces()}
 
-  fn layers(c : Ur.Sim.City, x : Int, z : Int, hs : NativeIntArr, peak : Int, parts : List(Ur.Architecture.Piece), layer : Int, every : Bool) : Unit do
+  fn layers(c : Ur.Sim.City, i : Int, x : Int, z : Int, hs : NativeIntArr, peak : Int, parts : List(Ur.Architecture.Piece), probe : FloodProbe, layer : Int, every : Bool) : Unit do
     if layer >= 6 do () else
       let y = layer * 32
-      if peak > y || occupied(parts, y) do
+      let flood = probe.high >= y && probe.low < y + 32
+      let level = S.canal_level(c, i)
+      let channel = S.canal_water(c, i) && level > 0 && level >= y && level < y + 32
+      if peak > y || occupied(parts, y) || flood || channel do
         if layer < 4 do browser_volume_begin(x, y, z, hs) else () end
         let volcanic = S.volcanic_highland(c, x / 32, z / 32)
         let terrain = surface(c, empty(), hs, x, z, volcanic, y, 0)
         browser_mesh(x, y, z, terrain.words, terrain.quads)
         pieces(parts, x, y, z, false, false, every)
         if every do browser_flush_lamps(x, y, z) else () end
+        if flood || channel do
+          let water = parcel_water(c, i, hs, probe, S.canal_water(c, i), y, 0, { words: NativeArray.make_i32(128, 0), quads: 0 })
+          browser_water(x, y, z, water.words, water.quads)
+        else () end
       else () end
-      layers(c, x, z, hs, peak, parts, layer + 1, every)
+      layers(c, i, x, z, hs, peak, parts, probe, layer + 1, every)
     end
   end
 
@@ -208,6 +253,85 @@ ${browserPieces()}
     end
   end
 
+  -- The parcel fields Ur.Landscape.ground_height reads.
+  pfn ground_edited(a : Ur.Sim.City, b : Ur.Sim.City, i : Int) : Bool do
+    S.get(a.heights, i) != S.get(b.heights, i) || S.get(a.grades, i) != S.get(b.grades, i) ||
+      S.get(a.roads, i) != S.get(b.roads, i) || S.get(a.road_shapes, i) != S.get(b.road_shapes, i) ||
+      S.get(a.buildings, i) != S.get(b.buildings, i) || S.get(a.construction, i) != S.get(b.construction, i) ||
+      S.get(a.plants, i) != S.get(b.plants, i) || S.get(a.parks, i) != S.get(b.parks, i) ||
+      S.get(a.quays, i) != S.get(b.quays, i) || S.get(a.canals, i) != S.get(b.canals, i) ||
+      S.get(a.transit, i) != S.get(b.transit, i) || S.get(a.stops, i) != S.get(b.stops, i) ||
+      S.campus_root(a, i) != S.campus_root(b, i) || S.building_offline(a, i) != S.building_offline(b, i)
+  end
+  pfn shore_moved_at(a : Ur.Sim.City, b : Ur.Sim.City, i : Int) : Bool do
+    S.canal_water(a, i) != S.canal_water(b, i) || S.canal_approach_mask(a, i) != S.canal_approach_mask(b, i) ||
+      ((low_or_shore(a, i, 0) || low_or_shore(b, i, 0)) && cells_wet_differ(a, b, i, 0))
+  end
+  -- An edit reaches the ground of the parcels around it too.
+  pfn shore_moved_near(a : Ur.Sim.City, b : Ur.Sim.City, i : Int, k : Int) : Bool do
+    if k >= 9 do false else
+      let x = i % S.width() + k % 3 - 1
+      let z = i / S.width() + k / 3 - 1
+      (x >= 0 && z >= 0 && x < S.width() && z < S.depth() && shore_moved_at(a, b, S.index(x, z))) ||
+        shore_moved_near(a, b, i, k + 1)
+    end
+  end
+  pfn shore_moved(a : Ur.Sim.City, b : Ur.Sim.City, i : Int) : Bool do
+    if i >= S.count() do false
+    else if ground_edited(a, b, i) && shore_moved_near(a, b, i, 0) do true
+    else shore_moved(a, b, i + 1) end end
+  end
+  -- Ur.Ocean.floor_differs, comparing the shore only where the ground was edited.
+  fn coast_changed(a : Ur.Sim.City, b : Ur.Sim.City) : Bool do
+    a.sea_features != b.sea_features || a.world_seed != b.world_seed || a.founding_map != b.founding_map ||
+      !same_ints(a.sand_changes, b.sand_changes, 0) || Ur.Ocean.seabed_touched(a, b) ||
+      ((a.harbour != b.harbour || a.harbour_basin != b.harbour_basin || S.public_work_visuals_changed(a, b)) &&
+        Ur.Ocean.coast_touched(a, b)) ||
+      shore_moved(a, b, 0)
+  end
+
+  -- Ur.SceneMesh.face, appended to the browser. Only the quad count advances,
+  -- which is what caps a parcel's corals.
+  pfn sea_face(m : Ur.SceneMesh.Mesh, x : Int, y : Int, z : Int, w : Int, h : Int, direction : Int, tex : Int) : Ur.SceneMesh.Mesh do
+    browser_ocean_quad(Q.pack0(x, y, z, w, h, direction), Q.pack1(tex, 255, tex + 1))
+    { m with quads: m.quads + 1 }
+  end
+
+${seaRiser}
+
+${corals.join('\n')}
+
+${shore.join('\n')}
+
+  -- Ur.ReefRender.add's corals for a parcel already given its seabed.
+  pfn add_corals(f : Ur.Ocean.Field, x : Int, z : Int) : Unit do
+    if List.is_empty(f.corals) do () else
+      let (grid, placed) = coral_spots(f, NativeArray.make_i32(32768, 0), x, z, int_div_euclid(x, 8) - 1, int_div_euclid(z, 8) - 1, 0)
+      if placed == 0 do () else
+        let _ = coral_faces({ words: NativeArray.make_i32(2, 0), quads: 0 }, grid, 0)
+        ()
+      end
+    end
+  end
+
+  -- Ur.Scene.seabed_parcel, publishing to the browser's solid and water buffers.
+  fn ocean_parcel(f : Ur.Ocean.Field, cell : Int) : Unit do
+    let x = (cell % Ur.Ocean.padded_width() - Ur.Ocean.ring()) * 32
+    let z = (cell / Ur.Ocean.padded_width() - Ur.Ocean.ring()) * 32
+    let hs = seabed_heights(f, x, z, NativeArray.make_int(100, 0), 0)
+    if any_water(hs, 0) do
+      let ks = seabed_kinds(f, x, z, NativeArray.make_int(100, 0), 0)
+      let none = { words: NativeArray.make_i32(2, 0), quads: 0 }
+      browser_ocean_origin(x, -32, z)
+      let _ = seabed(none, f, hs, ks, -32)
+      add_corals(f, x, z)
+      let _ = sea_surface(f, x, z, Ur.Ocean.canal_parcel(f, cell))
+      browser_ocean_origin(x, 0, z)
+      let _ = dry_sand(none, hs, 0)
+      ()
+    else () end
+  end
+
   fn batch(c : Ur.Sim.City, power : Ur.Sim.UtilityDelivery, controls : NativeIntArr, hour : Int, tick : Int, i : Int, remaining : Int, side : Int, window_lamps : Bool) : Unit do
     if remaining <= 0 || !S.valid(i) do () else
       let x = i % S.width() * 32
@@ -224,10 +348,17 @@ ${browserPieces()}
         let hs = if side > 0 do section_heights(c, x, z, hs, 0, side) else hs end
         let lighting = lighting_on(c, i, { hour: hour, electric: power })
         let parts = sign_parts(c, i, S.get(controls, i), tick, 0, L.structures(c, i, lighting))
-        layers(c, x, z, hs, high_ground(hs, 0, 0), parts, 0, window_lamps && lighting % 4 != 0)
+        let probe = if S.get(c.heights, i) > 0 && (c.flood_active || S.rain_here(c, i) == 4) do
+          flood_probe(c, i, fn lot -> S.surface_flood(c, lot), 0, empty_flood())
+        else empty_flood() end
+        layers(c, i, x, z, hs, high_ground(hs, 0, 0), parts, probe, 0, window_lamps && lighting % 4 != 0)
       end
-      let source = S.grade_source(c, i)
-      if S.grade_kind(c, source) == 1 && S.grade_link(c, source, S.grade_peer(c, source)) do overpass(c, i) else () end
+      match Ur.BridgeMesh.arch(c, i) do
+        Some(deck) -> browser_arch(x, deck.floor, z, Strata.Model.floats(deck.geometry), Strata.Model.count(deck.geometry))
+        None ->
+          let source = S.grade_source(c, i)
+          if S.grade_kind(c, source) == 1 && S.grade_link(c, source, S.grade_peer(c, source)) do overpass(c, i) else () end
+      end
       batch(c, power, controls, hour, tick, i + 1, remaining - 1, side, window_lamps)
     end
   end

@@ -110,3 +110,21 @@ void *march_alloc_float(double value) {
 double march_unbox_float(const void *box) {
     return ((const FloatBox *)box)->value;
 }
+
+/* A March list cell: its tag at byte 8 (1 for Cons), then the boxed head and
+ * the tail in eight-byte slots. */
+static const void *list_field(const void *cell, size_t offset) {
+    return *(const void *const *)((const char *)cell + offset);
+}
+static int is_cons(const void *cell) { return *(const int32_t *)((const char *)cell + 8) == 1; }
+
+Array *native_f32_arr_from_list(const void *list) {
+    int64_t length = 0;
+    for (const void *cell = list; is_cons(cell); cell = list_field(cell, 24)) length++;
+    Array *a = allocate(length, 2, sizeof(float));
+    float *data = (float *)(a + 1);
+    for (int64_t i = 0; i < length; i++, list = list_field(list, 24)) {
+        data[i] = (float)march_unbox_float(list_field(list, 16));
+    }
+    return a;
+}
