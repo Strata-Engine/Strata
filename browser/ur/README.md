@@ -85,8 +85,12 @@ The browser meshes the desktop's water: the sea and its seabed and reefs,
 canals, floods, and the arched decks over canals. `Ur.Scene` supplies the
 meshes. The sea is meshed a block of parcels at a time, and again only where an
 edit or a storm moves the coast. Seabed and coral faces go straight to the
-browser's buffers, because this build copies a March mesh for every face added
-to it, which exhausts memory on a reef.
+browser's buffers, so a reef's thousands of faces need no March mesh.
+
+This build copies a March array that is set while it is read out of a record,
+so `extract-scene.mjs` gives `Ur.SceneMesh.face` a browser version that writes
+into the mesh in place. Cars and walkers are meshed every frame, and
+`test-scene.mjs` bounds the bytes a frame copies.
 
 WebGPU ports the desktop water shader: depth colour, wind waves, foam,
 breakers and exposure to the wind. It does not refract the swell round the

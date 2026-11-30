@@ -963,6 +963,15 @@ static inline void append_scene_quad(uint32_t x, uint32_t y, uint32_t z, uint32_
     write_quad(scene_words[scene_count++], x, y, z, word0, word1);
 }
 
+/* Ur.SceneMesh.face for the browser, writing into the March array itself. */
+void ur_mesh_face(void *mesh, int64_t quad, int64_t word0, int64_t word1) {
+    const int64_t length = ((const int64_t *)mesh)[2];
+    if (quad < 0 || quad >= length / 2) __builtin_trap();
+    uint32_t *words = (uint32_t *)((char *)mesh + 32);
+    words[2 * quad] = (uint32_t)word0;
+    words[2 * quad + 1] = (uint32_t)word1;
+}
+
 void ur_scene_water(int64_t x, int64_t y, int64_t z, const void *mesh, int64_t count) {
     if (count < 0 || count > WATER_LIMIT - water_count) __builtin_trap();
     const uint32_t *words = (const uint32_t *)((const char *)mesh + 32);
@@ -1355,6 +1364,10 @@ EXPORT(ur_set_street_clock) void ur_set_street_clock(double phase) {
     if (has_idle_city() && __builtin_isfinite(phase)) street_clock = phase;
 }
 
+extern uint64_t native_arr_copied_bytes;
+static uint32_t frame_copied_bytes;
+EXPORT(ur_frame_copied_bytes) uint32_t ur_frame_copied_bytes(void) { return frame_copied_bytes; }
+
 EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double phase, int side, double real) {
     if (!has_idle_city() || side < 0 || side > 4) return 0;
     weather_dt = __builtin_isfinite(real) && real > 0 ? (real < 0.25 ? real : 0.25) : 0;
@@ -1372,7 +1385,9 @@ EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double ph
     traffic_dt = dt;
     street_clock = phase;
     clock_phase = phase - __builtin_floor(phase / 1.8) * 1.8;
+    const uint64_t copied = native_arr_copied_bytes;
     march_entry();
+    frame_copied_bytes = (uint32_t)(native_arr_copied_bytes - copied);
     light[10] = (float)lamp_count;
     collect_city();
     return scene_count;

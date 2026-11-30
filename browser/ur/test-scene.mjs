@@ -220,13 +220,14 @@ assert.equal(core.ur_overpass(0, 1), 0, 'accepted an invalid crossing');
 
 const drivers = new Map(), walkers = new Map();
 const times = [];
-let headlights = 0, warmBytes;
+let headlights = 0, warmBytes, copied = 0;
 for (let f = 0; f < 1440; f++) {
   const time = f * 0.05;
   const hour = (9 + time) % 24;
   const start = performance.now();
   const count = core.ur_scene_frame(time, 0.05, (9 + time) * 0.075);
   times.push(performance.now() - start);
+  copied += core.ur_frame_copied_bytes();
   const light = new Float32Array(core.memory.buffer, core.ur_scene_light(), 12);
   if (hour >= 18 || hour < 6) headlights = Math.max(headlights, light[10]);
   else assert.equal(light[10], 0);
@@ -247,7 +248,12 @@ for (let f = 0; f < 1440; f++) {
 assert.ok([...drivers.values()].some(positions => positions.size > 20), 'no cars travelled');
 assert.ok([...walkers.values()].some(positions => positions.size > 20), 'no pedestrians walked');
 assert.ok(headlights > 0, 'night traffic had no headlights');
+// Cars and walkers are meshed again every frame. Their faces are written in
+// place: a March mesh copied for each face costs megabytes a frame. The traffic
+// step still copies its lane arrays on some frames.
+const copiedKiB = Math.round(copied / times.length / 1024);
+assert.ok(copiedKiB < 1024, `a street frame copied ${copiedKiB} KiB of arrays on average`);
 assert.equal(core.memory.buffer.byteLength, warmBytes, 'WASM memory grew during the final day');
 times.sort((a, b) => a - b);
-console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights,
+console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,
   p95Ms: times[Math.floor(times.length * 0.95)].toFixed(2), wasmMiB: (warmBytes / (1024 * 1024)).toFixed(2) });
