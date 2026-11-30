@@ -1,6 +1,6 @@
 import { desktopRenderer } from './desktop-render.mjs?v=18';
 import { webglRenderer } from './webgl-render.mjs?v=8';
-import { cameraProjection, fitCanvas } from './camera.mjs?v=4';
+import { cameraProjection, fitCanvas, resolutionGovernor } from './camera.mjs?v=5';
 import { configureWebGPUCanvas, requestWebGPUDevice, withDeadline } from '../host.mjs';
 
 export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers) {
@@ -35,9 +35,13 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
   const desktop = await desktopRenderer(device, format, waterFormat, viewBuffer, width, depth, rasterSun, canvas, atlasLayers);
   let frame = 0;
   let priorCamera;
+  // The GPU's time for one frame in flight at a time sets the resolution step.
+  const governor = resolutionGovernor();
+  let timing = false;
 
   function render(_parcels, _harbour, hover, _landing, camera, { preview, layerColors, eruption, inspectedLot } = {}) {
-    if (fitCanvas(canvas)) {
+    if (fitCanvas(canvas, governor.scale)) {
+      canvas.dataset.resolution = String(governor.scale);
       depthTexture.destroy();
       depthTexture = depthFor();
       desktop.resize();
@@ -72,6 +76,14 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
     desktop.drawWater(water, projection);
     water.end();
     device.queue.submit([encoder.finish()]);
+    if (!timing && !document.hidden) {
+      timing = true;
+      const start = performance.now();
+      device.queue.onSubmittedWorkDone().then(() => {
+        timing = false;
+        if (!document.hidden) governor.record(performance.now() - start);
+      });
+    }
   }
 
   return target => {

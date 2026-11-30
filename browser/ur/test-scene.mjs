@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
-import { cameraProjection, drawingSize, parcelRay, trafficCamera } from './camera.mjs';
+import { cameraProjection, drawingSize, parcelRay, resolutionGovernor, trafficCamera } from './camera.mjs';
 import { drawVisibleSceneRanges, halfSize, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
@@ -60,6 +60,20 @@ const [wide, tall] = drawingSize(2560, 1440, 2);
 assert.ok(wide * tall <= 3840 * 2160 && wide * tall > 3830 * 2155, 'a larger display stays within a 4K budget');
 assert.ok(Math.abs(wide / tall - 16 / 9) < 0.01, 'the budget keeps the shape of the view');
 assert.equal(drawingSize(0, 0, 2), null, 'a hidden view keeps its buffer');
+// A slow GPU steps the resolution down, a fast one back up, without flicker.
+assert.deepEqual(drawingSize(1000, 500, 2, undefined, 0.5), [1000, 500]);
+const governor = resolutionGovernor();
+const feed = (ms, frames) => { let changes = 0; for (let i = 0; i < frames; i++) changes += governor.record(ms); return changes; };
+assert.equal(feed(10, 300), 0, 'a frame within budget keeps full resolution');
+assert.equal(feed(25, 29), 0, 'a step waits until half the recent frames are slow');
+assert.equal(feed(25, 1), 1);
+assert.equal(governor.scale, 0.85);
+assert.equal(feed(25, 89), 0, 'the next step waits for frames at the new size');
+feed(25, 1000);
+assert.equal(governor.scale, 0.5, 'the lowest step holds');
+assert.equal(feed(10, 300), 0, 'a frame between the thresholds holds the step');
+feed(5, 1000);
+assert.equal(governor.scale, 1, 'a fast GPU returns to full resolution');
 // Sky light is traced at every other pixel, the last row and column included.
 assert.deepEqual(halfSize(1801, 1240), [901, 620]);
 
