@@ -1,5 +1,5 @@
 import { desktopRenderer } from './desktop-render.mjs?v=16';
-import { webglRenderer } from './webgl-render.mjs?v=6';
+import { webglRenderer } from './webgl-render.mjs?v=7';
 import { cameraProjection, fitCanvas } from './camera.mjs?v=3';
 import { configureWebGPUCanvas, requestWebGPUDevice, withDeadline } from '../host.mjs';
 

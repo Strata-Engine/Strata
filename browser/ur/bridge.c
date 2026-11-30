@@ -1221,7 +1221,7 @@ EXPORT(ur_ocean_exposure) uintptr_t ur_ocean_exposure(int sector) {
 EXPORT(ur_sea_state) uintptr_t ur_sea_state(void) { return (uintptr_t)sea_state; }
 
 /* The weather as the shaders' uniform: sky (overcast, wet, flash, rain), fall
- * (direction, clock), cloud (shadow count, darkness), rain (cell count, rain
+ * (direction, clock), cloud (shadow count, darkness, veil on the sun), rain (cell count, rain
  * everywhere, local), 8 cells of two vectors and 64 shadow blobs. */
 enum { RAIN_CELL_LIMIT = 8, BLOB_LIMIT = 64, CLOUD_BODIES = 32, CLOUD_LIMIT = 20000, CLOUD_COMMAND = 28 };
 enum { WEATHER_FALL = 4, WEATHER_CLOUD = 8, WEATHER_RAIN = 12, WEATHER_CELLS = 16,
@@ -1255,6 +1255,8 @@ void ur_rain_cells(const void *array, int64_t count, double baseline) {
     weather[WEATHER_RAIN + 2] = (float)local;
     memcpy(weather + WEATHER_CELLS, cells, (size_t)count * 8 * sizeof(float));
 }
+/* As sv_set_cloud_veil: how much the cloud softens the sun's shadows. */
+void ur_cloud_veil(double veil) { weather[WEATHER_CLOUD + 2] = unit(veil); }
 void ur_cloud_shadows(const void *array, int64_t count, double darkness) {
     if (count < 0 || count > BLOB_LIMIT) __builtin_trap();
     weather[WEATHER_CLOUD] = (float)count;

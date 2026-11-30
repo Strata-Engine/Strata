@@ -149,6 +149,7 @@ ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puf
     fn browser_cloud_shadows(blobs : NativeF32Arr, count : Int, darkness : Float) : Unit = "ur_cloud_shadows"
     fn browser_rain_cells(cells : NativeF32Arr, count : Int, baseline : Float) : Unit = "ur_rain_cells"
     fn browser_weather(overcast : Float, wet : Float, flash : Float, rain : Float, wind_x : Float, wind_z : Float, clock : Float) : Unit = "ur_publish_weather"
+    fn browser_cloud_veil(veil : Float) : Unit = "ur_cloud_veil"
     fn browser_quad(x : Int, y : Int, z : Int, word0 : Int, word1 : Int) : Unit = "ur_scene_quad"
     fn browser_emission(id : Int, r : Int, g : Int, b : Int, strength : Int) : Unit = "ur_scene_emission"
     fn browser_texture(id : Int, bytes : NativeU8Arr) : Unit = "ur_scene_texture"
@@ -348,6 +349,7 @@ ${browserPieces()}
     let (cells, active_count, baseline) = rain_cells_for(c, hour, active, local)
     browser_rain_cells(cells, active_count, baseline)
     browser_weather(sky.overcast, Strata.Weather.wet(w), Strata.Weather.flash(w), sky.rain, sky.wind_x, sky.wind_z, w.clock)
+    browser_cloud_veil(Strata.Weather.veil(w))
   end
 
   -- Ur.SceneMesh.face, appended to the browser. Only the quad count advances,

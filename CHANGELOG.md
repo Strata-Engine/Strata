@@ -3,6 +3,13 @@
 Strata's versions. The API is not yet stable: a minor version may change any
 call, and the entry says which parts moved.
 
+## Unreleased
+
+**Weather.** `Strata.Weather.holding_shadows` keeps the sun and its shadows
+until the cloud cover passes a given share; `veil` is how closed the sky is to
+the sun, handed to the renderer by `apply` (`sv_set_cloud_veil`). Games that
+do not call it light as before. `Weather` gains a `hold` field.
+
 ## 0.2.0 — 2026-11-29
 
 The first tagged release. Everything built since the scaffold (0.1.0, which

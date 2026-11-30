@@ -67,6 +67,12 @@ for (const [x, y, z, voxel, qx, qy, qz, qw] of shown(wild.core)) {
   assert.ok(Math.abs(Math.hypot(qx, qy, qz, qw) - 1) < 1e-5);
 }
 
+// A merely cloudy sky keeps most of its sun for crisp shadows; a storm closes it.
+const grey = await onDay(weather => weather === 'Cloudy');
+const dull = run(grey.core, 20);
+assert.ok(dull.overcast > 0.5 && dull.veil < 0.3, `a cloudy day veils the sun ${dull.veil} of ${dull.overcast}`);
+assert.ok(storm.veil > 0.9, 'a storm closes the sky to the sun');
+
 // Clouds drift with the wind while the clock runs and hold while it is paused.
 const before = shown(wild.core).map(pose => [pose[0], pose[2]]);
 run(wild.core, 5, 0);

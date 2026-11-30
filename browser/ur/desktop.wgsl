@@ -13,7 +13,7 @@ struct Light { sun: vec4f, color: vec4f, fog: vec4f }
 struct Weather {
   sky: vec4f,   // overcast, wetness, lightning flash, rain
   fall: vec4f,  // the way rain falls, and its clock in seconds
-  cloud: vec4f, // shadow blobs, and how much of the sun one takes
+  cloud: vec4f, // shadow blobs, how much of the sun one takes, the veil softening it
   rain: vec4f,  // rain cells, the rain everywhere, 1 when rain is local
   cells: array<vec4f, 16>,
   blobs: array<vec4f, 64>,
@@ -594,7 +594,7 @@ fn tintPlan(base: vec3f, world: vec3f, marks: u32) -> vec3f {
 // faces turned from it still get some.
 struct SunLight { direct: vec3f, hard: f32 }
 fn sunLight(world: vec3f, n: vec3f, visibility: f32) -> SunLight {
-  let soft = 0.65 * weather.sky.x;
+  let soft = 0.65 * weather.cloud.z;
   let clouded = cloudShadow(world);
   let term = max(dot(n, light.sun.xyz), 0) * visibility * (1 - soft) +
     soft * (0.45 + 0.55 * max(n.y, 0)) * mix(0.55, 1.0, visibility);
