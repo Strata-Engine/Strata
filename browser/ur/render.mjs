@@ -1,6 +1,6 @@
-import { desktopRenderer } from './desktop-render.mjs?v=14';
-import { webglRenderer } from './webgl-render.mjs?v=4';
-import { cameraProjection } from './camera.mjs?v=2';
+import { desktopRenderer } from './desktop-render.mjs?v=16';
+import { webglRenderer } from './webgl-render.mjs?v=6';
+import { cameraProjection, fitCanvas } from './camera.mjs?v=3';
 import { configureWebGPUCanvas, requestWebGPUDevice, withDeadline } from '../host.mjs';
 
 export async function makeRenderer(canvas, width, depth, rasterSun, atlasLayers) {
@@ -25,15 +25,22 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
   const view = new Float32Array(36);
   const projection = view.subarray(4, 20);
   const viewBuffer = device.createBuffer({ size: view.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  const depthTexture = device.createTexture({
+  const depthFor = () => device.createTexture({
     size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
+  fitCanvas(canvas);
+  let depthTexture = depthFor();
   const waterFormat = `${format}-srgb`;
   const desktop = await desktopRenderer(device, format, waterFormat, viewBuffer, width, depth, rasterSun, canvas, atlasLayers);
   let frame = 0;
   let priorCamera;
 
   function render(_parcels, _harbour, hover, _landing, camera, { preview, layerColors, eruption, inspectedLot } = {}) {
+    if (fitCanvas(canvas)) {
+      depthTexture.destroy();
+      depthTexture = depthFor();
+      desktop.resize();
+    }
     desktop.preview(preview, inspectedLot, eruption, hover, layerColors);
     view.set([width, depth, 0, frame++]);
     view.copyWithin(20, 8, 20);
@@ -60,7 +67,7 @@ async function prepareWebGPU(device, canvas, width, depth, rasterSun, atlasLayer
       colorAttachments: [{ view: target.createView({ format: waterFormat }), loadOp: 'load', storeOp: 'store' }],
       depthStencilAttachment: { view: depthTexture.createView(), depthLoadOp: 'load', depthStoreOp: 'discard' },
     });
-    desktop.drawWater(water);
+    desktop.drawWater(water, projection);
     water.end();
     device.queue.submit([encoder.finish()]);
   }

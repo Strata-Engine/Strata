@@ -153,12 +153,15 @@ const busRoute = build(34, roadEnd, { start: roadStart });
 assert.equal(busRoute.applied.tiles.length, 6);
 assert.match(build(41, roadStart).applied.message, /bus stop/i);
 
-const overpassStart = lot(44, 7), overpassEnd = lot(46, 7);
+const overpassStart = lot(44, 7), overpassEnd = lot(47, 7);
 const incomplete = plan(50, overpassEnd, { pins: [overpassStart], commit: 1 });
 assert.equal(incomplete.committed, 0);
 assert.match(incomplete.message, /pins/);
+const short = plan(50, lot(46, 7), { pins: [overpassStart, lot(46, 7)], commit: 1 });
+assert.equal(short.committed, 0, 'an overpass of three parcels was built');
+assert.match(short.message, /at least four parcels/);
 const overpass = build(50, overpassEnd, { pins: [overpassStart, overpassEnd] });
-assert.equal(overpass.applied.cost, 480);
+assert.equal(overpass.applied.cost, 640);
 assert.match(overpass.applied.message, /overpass opened/i);
 
 const canalStart = lot(43, 18), canalEnd = lot(47, 18), crossing = lot(45, 18);

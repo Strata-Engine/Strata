@@ -4,8 +4,10 @@ mod UrBrowser do
 
   alias Ur.BrowserScene as Scene
   alias Ur.Citizens as Citizens
+  -- The sky drawn, kept through edits: easing weather, drifted clouds and the mountains they part round.
+  type DrawnSky = { weather : Strata.Weather.Weather, offset : (Float, Float), peaks : List(Ur.BrowserScene.Peak) }
   type Motion = { stats : Ur.Sim.Stats, citizens : Ur.Citizens.Roster, walk : Ur.Citizens.WalkMap, fleet : List(Ur.Fleet.Run),
-    routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), weather : Strata.Weather.Weather,
+    routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), sky : DrawnSky,
     eruption : Ur.Session.Eruption, shade_hour : Int }
   type CoastWork = SurveyCoast(Ur.Ocean.FieldWork) | MeasureCoast(Ur.Ocean.Field)
 
@@ -109,6 +111,7 @@ mod UrBrowser do
     fn wind_sector() : Int = "ur_wind_sector"
     fn publish_exposure(exposure : NativeF32Arr, count : Int) : Unit = "ur_publish_exposure"
     fn publish_sea(wind_x : Float, wind_z : Float, height : Float, whitecaps : Float) : Unit = "ur_publish_sea"
+    fn weather_dt() : Float = "ur_weather_dt"
   end
 
   pfn mark_ocean(before : Option(Ur.Ocean.Field), field : Ur.Ocean.Field, cell : Int) : Unit do
@@ -183,8 +186,12 @@ mod UrBrowser do
     save_motion(m)
   end
 
+  pfn new_sky(c : Ur.Sim.City) : DrawnSky do
+    { weather: Scene.new_weather(c, CitySim.current_weather(c)), offset: (0.0, 0.0), peaks: Scene.mountains(c) }
+  end
+
   fn init_motion(c : Ur.Sim.City, previous : List(Ur.Citizens.Citizen), saved : Option(List(Ur.Citizens.EvacuationTrip)),
-    eruption : Ur.Session.Eruption, clock : Float) : Unit do
+    eruption : Ur.Session.Eruption, clock : Float, sky : Option(DrawnSky)) : Unit do
     let st = CitySim.stats(c)
     let (title, instruction, detail) = if st.startup_step > 0 do
       Ur.Session.starter_guide(st.startup_step, "Let time run so homes and workplaces can finish.")
@@ -202,12 +209,15 @@ mod UrBrowser do
     publish_motion(c, { stats: st, citizens: Citizens.index(c, citizens, calendar_clock(c, clock)),
       walk: Citizens.walk_map(c), fleet: Nil,
       routes: Ur.Fleet.routes_with(c, st.running_transit, st.buses),
-      food: Ur.Food.producer_traffic(c, st), weather: Scene.new_weather(c, CitySim.current_weather(c)),
+      food: Ur.Food.producer_traffic(c, st), sky: match sky do
+        Some(kept) -> kept
+        None -> new_sky(c)
+      end,
       eruption: eruption, shade_hour: CitySim.street_hour(street_phase(clock)) })
   end
 
   pfn refresh_motion(c : Ur.Sim.City, previous : Motion, eruption : Ur.Session.Eruption, clock : Float) : Unit do
-    init_motion(c, Citizens.rebuild_input(previous.citizens), None, eruption, clock)
+    init_motion(c, Citizens.rebuild_input(previous.citizens), None, eruption, clock, Some(previous.sky))
   end
 
   fn publish_city(c : Ur.Sim.City) : Unit do
@@ -224,7 +234,7 @@ mod UrBrowser do
     let eruption = Ur.Session.resume_eruption(c, None)
     let c = if Ur.Session.has_vent(c) do Ur.Session.eruption_shade(c, eruption, clock) else c end
     if c.harbour < 0 do publish_landings(landing_lots(c, 0, NativeArray.make_u8(CitySim.count(), 0))) else () end
-    init_motion(c, Nil, None, eruption, clock)
+    init_motion(c, Nil, None, eruption, clock, None)
     publish_city(c)
   end
 
@@ -267,10 +277,18 @@ mod UrBrowser do
     let hour = CitySim.street_hour(clock)
     let time = motion_time()
     let dt = motion_dt()
-    Scene.daylight(clock, m.weather)
+    -- The sky eases on the street clock; rain and lightning run in real time.
+    let heading = CitySim.wind_heading_on_day(CitySim.today(c))
+    let (offset_x, offset_z) = m.sky.offset
+    let drift = dt *. int_to_float(CitySim.wind_speed_on_day(CitySim.today(c))) /. 3.6
+    let offset = (offset_x +. Math.cos(heading) *. drift, offset_z +. Math.sin(heading) *. drift)
+    let weather = Strata.Weather.step_eased(Strata.Weather.want(m.sky.weather, Scene.sky_for(c, CitySim.current_weather(c))), weather_dt(), dt)
+    let m = { m with sky: { m.sky with weather: weather, offset: offset } }
+    Scene.daylight(clock, weather)
+    Scene.weather_frame(weather, clock, offset, m.sky.peaks, c)
     let sea = Ur.Sea.state_at(c, clock)
     publish_sea(sea.wind_x, sea.wind_z, sea.height, sea.whitecaps)
-    if c.harbour < 0 do () else
+    if c.harbour < 0 do save_motion(m) else
       let m = step_streets(c, m, clock, time, dt)
       let cutaway = scene_cut_side() > 0
       Scene.food_vehicles(c, m.food, Nil, time, 0, cutaway)
@@ -550,6 +568,7 @@ mod UrBrowser do
     else if tool == 25 do sync_ocean(load())
     else if tool == 26 do draw_ocean(load_ocean(), parcel(), parcel() - parcel() % ocean_block() + ocean_block())
     else if tool == 27 do publish_exposure(Ur.Sea.exposure(load_ocean(), wind_sector()), Ur.Ocean.ring_cells())
+    else if tool == 28 do Scene.cloud_body(parcel())
     else if tool == 13 do
       let m = load_motion()
       let trips = if Citizens.has_evacuation(m.citizens) do Citizens.evacuation_trips(Citizens.snapshot(m.citizens)) else Nil end
@@ -571,7 +590,7 @@ mod UrBrowser do
       if restoring_save() != 0 do
         let eruption = Ur.Session.resume_eruption(c, restore_route())
         let restored = if Ur.Session.has_vent(c) do Ur.Session.eruption_shade(c, eruption, clock) else c end
-        init_motion(restored, Nil, Some(restore_trips()), eruption, clock)
+        init_motion(restored, Nil, Some(restore_trips()), eruption, clock, None)
         publish_city(restored)
       else
         -- Undo changes construction, while the emergency continues.
@@ -606,6 +625,6 @@ mod UrBrowser do
       else CitySim.act(city, parcel(), tool) end
       let clock = if city.harbour < 0 do Ur.Session.clock_seconds(next) else street_clock() end
       publish_edit(next, previous, clock)
-    end end end end end end end end end end end end end end end end end end end end end end end end end
+    end end end end end end end end end end end end end end end end end end end end end end end end end end
   end
 end

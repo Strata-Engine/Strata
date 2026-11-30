@@ -833,8 +833,9 @@ EXPORT(ur_step_emergencies) int ur_step_emergencies(unsigned milliseconds, int s
 enum { BATCH_SIZE = 4, SCENE_LIMIT = BATCH_SIZE * 6 * 4096 };
 static uint8_t cut_mask[BATCH_SIZE];
 
-/* Canal arches are smooth Strata models: 21 floats a quad, then its voxel origin. */
-enum { ARCH_LIMIT = 1024, ARCH_WORDS = 24 };
+/* Overpasses and canal arches are smooth Strata models: 21 floats a quad, then
+ * its voxel origin. A parcel of overpass is about 300 quads. */
+enum { ARCH_LIMIT = 4096, ARCH_WORDS = 24 };
 static float arch_quads[ARCH_LIMIT][ARCH_WORDS];
 static uint32_t arch_count;
 
@@ -1218,6 +1219,89 @@ EXPORT(ur_ocean_exposure) uintptr_t ur_ocean_exposure(int sector) {
     return (uintptr_t)exposure;
 }
 EXPORT(ur_sea_state) uintptr_t ur_sea_state(void) { return (uintptr_t)sea_state; }
+
+/* The weather as the shaders' uniform: sky (overcast, wet, flash, rain), fall
+ * (direction, clock), cloud (shadow count, darkness), rain (cell count, rain
+ * everywhere, local), 8 cells of two vectors and 64 shadow blobs. */
+enum { RAIN_CELL_LIMIT = 8, BLOB_LIMIT = 64, CLOUD_BODIES = 32, CLOUD_LIMIT = 20000, CLOUD_COMMAND = 28 };
+enum { WEATHER_FALL = 4, WEATHER_CLOUD = 8, WEATHER_RAIN = 12, WEATHER_CELLS = 16,
+       WEATHER_BLOBS = WEATHER_CELLS + 16 * 4, WEATHER_FLOATS = WEATHER_BLOBS + BLOB_LIMIT * 4 };
+static float weather[WEATHER_FLOATS];
+static float cloud_poses[CLOUD_BODIES][8], cloud_published[CLOUD_BODIES][8];
+static uint8_t cloud_shown[CLOUD_BODIES];
+static uint32_t cloud_words[CLOUD_LIMIT][8];
+static uint32_t cloud_quad_count;
+static double weather_dt;
+static float unit(double value) { return (float)(value < 0 ? 0 : value > 1 ? 1 : value); }
+double ur_weather_dt(void) { return weather_dt; }
+void ur_publish_weather(double overcast, double wet, double flash, double rain,
+                        double wind_x, double wind_z, double clock) {
+    weather[0] = unit(overcast); weather[1] = unit(wet); weather[2] = unit(flash); weather[3] = unit(rain);
+    /* Rain falls at 9 m/s, slanted by the wind (Strata.Weather.apply). */
+    double length = __builtin_sqrt(wind_x * wind_x + 81 + wind_z * wind_z);
+    weather[WEATHER_FALL] = (float)(wind_x / length);
+    weather[WEATHER_FALL + 1] = (float)(-9 / length);
+    weather[WEATHER_FALL + 2] = (float)(wind_z / length);
+    weather[WEATHER_FALL + 3] = (float)clock;
+}
+void ur_rain_cells(const void *array, int64_t count, double baseline) {
+    const float *cells = (const float *)((const char *)array + 32);
+    if (count < 0) count = 0;
+    if (count > RAIN_CELL_LIMIT) count = RAIN_CELL_LIMIT;
+    /* As sv_set_rain_cells: no cells and a negative baseline is one rain everywhere. */
+    int local = count > 0 || baseline >= 0;
+    weather[WEATHER_RAIN] = local ? (float)count : 0;
+    weather[WEATHER_RAIN + 1] = local ? unit(baseline) : 0;
+    weather[WEATHER_RAIN + 2] = (float)local;
+    memcpy(weather + WEATHER_CELLS, cells, (size_t)count * 8 * sizeof(float));
+}
+void ur_cloud_shadows(const void *array, int64_t count, double darkness) {
+    if (count < 0 || count > BLOB_LIMIT) __builtin_trap();
+    weather[WEATHER_CLOUD] = (float)count;
+    weather[WEATHER_CLOUD + 1] = unit(darkness);
+    memcpy(weather + WEATHER_BLOBS, (const char *)array + 32, (size_t)count * 4 * sizeof(float));
+}
+static void check_body(int64_t body) {
+    if (body < 0 || body >= CLOUD_BODIES) __builtin_trap();
+}
+void ur_cloud_show(int64_t body, int64_t shown) {
+    check_body(body);
+    cloud_shown[body] = shown != 0;
+}
+void ur_cloud_voxel(int64_t body, double scale) {
+    check_body(body);
+    cloud_poses[body][3] = (float)scale;
+}
+void ur_cloud_pose(int64_t body, double x, double y, double z, double qx, double qy, double qz, double qw) {
+    check_body(body);
+    float *pose = cloud_poses[body];
+    pose[0] = (float)x; pose[1] = (float)y; pose[2] = (float)z;
+    pose[4] = (float)qx; pose[5] = (float)qy; pose[6] = (float)qz; pose[7] = (float)qw;
+}
+void ur_cloud_quad(int64_t word0, int64_t word1) {
+    if (cloud_quad_count >= CLOUD_LIMIT) __builtin_trap();
+    uint32_t *quad = cloud_words[cloud_quad_count++];
+    write_quad(quad, 0, 0, 0, (uint32_t)word0, (uint32_t)word1);
+    quad[3] = (uint32_t)selected + 1;
+}
+EXPORT(ur_weather) uintptr_t ur_weather(void) { return (uintptr_t)weather; }
+EXPORT(ur_cloud_count) uint32_t ur_cloud_count(void) { return CLOUD_BODIES; }
+/* A hidden body is published with no size. */
+EXPORT(ur_cloud_poses) uintptr_t ur_cloud_poses(void) {
+    memcpy(cloud_published, cloud_poses, sizeof(cloud_published));
+    for (int i = 0; i < CLOUD_BODIES; i++) {
+        if (!cloud_shown[i]) cloud_published[i][3] = 0;
+    }
+    return (uintptr_t)cloud_published;
+}
+EXPORT(ur_cloud_quads) uintptr_t ur_cloud_quads(void) { return (uintptr_t)cloud_words; }
+EXPORT(ur_cloud_body) uint32_t ur_cloud_body_mesh(int body) {
+    if (!has_idle_city() || body < 0 || body >= CLOUD_BODIES) return 0;
+    selected = body;
+    cloud_quad_count = 0;
+    run_command(CLOUD_COMMAND);
+    return cloud_quad_count;
+}
 EXPORT(ur_scene_textures) uintptr_t ur_scene_textures(void) { return (uintptr_t)scene_textures; }
 EXPORT(ur_scene_material_count) uint32_t ur_scene_material_count(void) { return material_count; }
 EXPORT(ur_scene_batch_size) uint32_t ur_scene_batch_size(void) { return BATCH_SIZE; }
@@ -1269,8 +1353,9 @@ EXPORT(ur_set_street_clock) void ur_set_street_clock(double phase) {
     if (has_idle_city() && __builtin_isfinite(phase)) street_clock = phase;
 }
 
-EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double phase, int side) {
+EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double phase, int side, double real) {
     if (!has_idle_city() || side < 0 || side > 4) return 0;
+    weather_dt = __builtin_isfinite(real) && real > 0 ? (real < 0.25 ? real : 0.25) : 0;
     if (emergency_flags && desktop_paused) {
         time = traffic_time;
         dt = 0;

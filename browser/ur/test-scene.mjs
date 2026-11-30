@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
-import { cameraProjection, parcelRay, trafficCamera } from './camera.mjs';
+import { cameraProjection, drawingSize, parcelRay, trafficCamera } from './camera.mjs';
 import { drawVisibleSceneRanges, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
@@ -52,6 +52,14 @@ assert.deepEqual(draws, [[1, 3], [5, 2]], 'keep edge, posed and partly visible b
 assert.ok(parcels.has(12), 'the picking index retains offscreen geometry');
 assert.equal(pickBounds.minY, -5.5, 'culling preserves the cutaway picking bounds');
 
+// The drawing buffer has a pixel for every screen pixel, up to a budget.
+assert.deepEqual(drawingSize(900, 620, 2), [1800, 1240]);
+assert.deepEqual(drawingSize(1200, 700, 1), [1200, 700]);
+const [wide, tall] = drawingSize(2560, 1440, 2);
+assert.ok(wide * tall <= 3_700_000 && wide * tall > 3_600_000, 'a large display stays within the budget');
+assert.ok(Math.abs(wide / tall - 16 / 9) < 0.01, 'the budget keeps the shape of the view');
+assert.equal(drawingSize(0, 0, 2), null, 'a hidden view keeps its buffer');
+
 const path = process.argv[2] ?? 'browser/.build/ur/core.wasm';
 const core = await instantiateUr(readFileSync(path));
 assert.equal(core.ur_step(-3, 0), 1);
@@ -63,7 +71,7 @@ function pose(index) {
   return new Float32Array(core.memory.buffer, core.ur_scene_poses() + index * 32, 8);
 }
 function meshes(phase) {
-  const decks = new Map();
+  const decks = new Map(), surface = [];
   let lamps = 0, layers = 0;
   for (let lot = 0; lot < 2640; lot += core.ur_scene_batch_size()) {
     const words = readScene(core.ur_scene_batch(lot, phase));
@@ -81,22 +89,35 @@ function meshes(phase) {
       if (!shapes[offset]) continue;
       const length = shapes[offset + 1];
       const width = shapes[offset + 3];
+      // An overpass shades from one layer under its bed, as wide as the street.
       const solid = 0xffffffff >>> (32 - length);
+      assert.ok(width >= 24);
       assert.equal(shapes[offset + 4], solid);
-      assert.equal(shapes[offset + 6], solid, 'outside rail missing from the shadow shape');
-      assert.equal(shapes[offset + 10], 0, 'the open deck interior must not cast shadows above the road');
-      assert.equal(shapes[offset + 4 + (width - 1) * 4 + 2], solid, 'far rail missing');
+      assert.equal(shapes[offset + 4 + (width - 1) * 4], solid, 'far edge missing from the shadow');
+      assert.equal(shapes[offset + 6], 0, 'a shadow above the bed would darken the road');
+      decks.set(shapes[offset], pose(shapes[offset]).slice());
     }
-    for (let i = 0; i < words.length; i += 8) {
-      const index = words[i + 3];
-      if (index) decks.set(index, pose(index).slice());
+    const arches = new Float32Array(core.memory.buffer, core.ur_scene_arch_ptr(), core.ur_scene_arch_count() * 24);
+    for (let quad = 0; quad < arches.length; quad += 24) {
+      for (let v = 0; v < 4; v++) {
+        surface.push([0, 1, 2].map(axis => arches[quad + v * 5 + axis] + arches[quad + 21 + axis]));
+      }
     }
   }
-  return { decks, lamps, layers };
+  return { decks, lamps, layers, surface };
 }
 
 const day = meshes(0.9), night = meshes(1.5);
-assert.equal(day.decks.size, 3);
+assert.equal(day.decks.size, 5);
+// The deck leaves each street on the street's own cross-section: pavements two
+// voxels in from the parcel edges, and the asphalt level with the road.
+for (const [z, height] of [[16 * 32 + 16, 12], [20 * 32 + 16, 9]]) {
+  const end = day.surface.filter(vertex => vertex[2] === z);
+  const across = end.map(vertex => vertex[0] - 9 * 32);
+  assert.deepEqual([Math.min(...across), Math.max(...across)], [2, 30], 'the deck end is not as wide as the street');
+  assert.equal(Math.max(...end.map(vertex => vertex[1])), height + 2, 'the deck end stands proud of the pavement');
+  assert.ok(end.some(vertex => vertex[0] === 9 * 32 + 6 && vertex[1] === height + 1), 'the carriageway does not line up');
+}
 assert.ok(day.layers > 100, 'terrain shadow volumes missing');
 assert.deepEqual(day.decks, night.decks, 'lighting changed the overpass geometry');
 assert.equal(day.lamps, 0);
@@ -106,8 +127,9 @@ const changes = affected.reduce((total, changed) => total + changed, 0);
 assert.ok(changes > 0 && changes < affected.length, 'night lighting did not target specific batches');
 assert.ok(night.lamps > 0, 'the powered street has no lamps at night');
 for (const [x, y, z, scale, qx, qy, qz, qw] of day.decks.values()) {
-  assert.ok(x >= 9 * 8 && x < 10 * 8 && y > 0 && z >= 18 * 8 && z < 21 * 8);
-  assert.ok(scale >= 0.25 && scale <= 0.26);
+  assert.ok(x >= 9 * 8 && x < 10 * 8 && y > 0 && z >= 16 * 8 && z < 21 * 8);
+  // A ramp section stretches its voxels along its slope.
+  assert.ok(scale >= 0.24 && scale <= 0.29);
   assert.ok(Math.abs(Math.hypot(qx, qy, qz, qw) - 1) < 1e-6);
   assert.ok(Math.abs(qx) + Math.abs(qz) > 0.01, 'the deck has no slope');
 }

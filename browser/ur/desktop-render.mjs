@@ -1,6 +1,7 @@
 import { parcelRay } from './camera.mjs';
 import { buildDeckGrid } from './sun-volumes.mjs';
-import { archVertexWords, seaWaves } from './water.mjs';
+import { archVertexWords, joinWords, seaWaves } from './water.mjs';
+import { farToNear, rains, weatherFloats } from './weather.mjs';
 
 // Desktop Ur emits two Strata quad words and a chunk origin in quarter metres.
 export const wordsPerQuad = 8;
@@ -286,10 +287,13 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 },
   }) : null;
   const historyFormats = ['r32uint', 'rgba16float'];
-  const history = rasterSun ? [] : Array.from({ length: 2 }, () => historyFormats.map(historyFormat => device.createTexture({
+  // The last frame's lighting, kept at the drawing buffer's size.
+  const historyFor = () => rasterSun ? [] : Array.from({ length: 2 }, () => historyFormats.map(historyFormat => device.createTexture({
     size: [canvas.width, canvas.height], format: historyFormat,
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-  }).createView()));
+  })));
+  let historyTextures = historyFor();
+  let history = historyTextures.map(pair => pair.map(texture => texture.createView()));
   const targets = rasterSun ? [{ format }] : [{ format }, ...historyFormats.map(format => ({ format }))];
   const backgroundTargets = targets.map((target, index) => index ? { ...target, writeMask: 0 } : target);
   const pipeline = await device.createRenderPipelineAsync({
@@ -316,6 +320,28 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     layout: 'auto', vertex: { module: shader, entryPoint: 'farSeaVertex' },
     fragment: { module: shader, entryPoint: 'farSeaFragment', targets: [{ format: waterFormat }] },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+  });
+  // Clouds blend far to near, each laying down its depth first so only its
+  // nearest faces show. Rain falls over the whole view.
+  const cloudDepthPipeline = await device.createRenderPipelineAsync({
+    layout: 'auto', primitive: { topology: 'triangle-list', cullMode: 'back' },
+    vertex: { module: shader, entryPoint: 'cloudVertex' },
+    fragment: { module: shader, entryPoint: 'cloudDepthFragment', targets: [{ format: waterFormat, writeMask: 0 }] },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+  });
+  const cloudPipeline = await device.createRenderPipelineAsync({
+    layout: 'auto', primitive: { topology: 'triangle-list', cullMode: 'back' },
+    vertex: { module: shader, entryPoint: 'cloudVertex' },
+    fragment: { module: shader, entryPoint: 'cloudFragment', targets: [waterTarget] },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+  });
+  const rainPipeline = await device.createRenderPipelineAsync({
+    layout: 'auto', vertex: { module: shader, entryPoint: 'farSeaVertex' },
+    fragment: { module: shader, entryPoint: 'rainFragment', targets: [{ format: waterFormat, blend: {
+      color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+    } }] },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
   });
   const waterPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module: shader, entryPoint: 'waterVertex' },
@@ -360,16 +386,18 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   const exposure = device.createTexture({
     size: [seaWidth, seaDepth], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
+  const weatherBuffer = makeBuffer(weatherFloats * 4, GPUBufferUsage.UNIFORM);
   const parcelBindings = [{ binding: 16, resource: planning.createView() }, { binding: 20, resource: layer.createView() }];
   const bufferAt = (binding, buffer) => ({ binding, resource: { buffer } });
   const bind = (pipeline, entries) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });
   const tiles = [{ binding: 2, resource: atlasView }, { binding: 3, resource: nearest },
     { binding: 12, resource: filtered }];
-  const sky = bind(skyPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light)]);
+  const air = bufferAt(23, weatherBuffer);
+  const sky = bind(skyPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), air]);
   function colorEntries(previous) {
     const color = [bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light),
       ...tiles, bufferAt(8, lamps), bufferAt(9, emission), bufferAt(10, lampCells), bufferAt(11, lampList),
-      ...parcelBindings, bufferAt(13, volumeBuffer), bufferAt(14, deckBuffer), bufferAt(17, lightingBuffer)];
+      ...parcelBindings, bufferAt(13, volumeBuffer), bufferAt(14, deckBuffer), bufferAt(17, lightingBuffer), air];
     if (rasterSun) color.push({ binding: 6, resource: shadow }, { binding: 7, resource: shadowSampler });
     else color.push({ binding: 15, resource: previous[0] }, bufferAt(18, materialBuffer),
       { binding: 19, resource: previous[1] });
@@ -386,17 +414,21 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   const seaEntries = [bufferAt(21, seaBuffer), { binding: 22, resource: exposure.createView() }];
   function waterBindings(quads) {
     const entries = [bufferAt(0, quads), bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light),
-      ...tiles, ...parcelBindings, bufferAt(17, lightingBuffer), ...seaEntries];
+      ...tiles, ...parcelBindings, bufferAt(17, lightingBuffer), ...seaEntries, air];
     if (!rasterSun) entries.push(bufferAt(9, emission), bufferAt(13, volumeBuffer),
       bufferAt(14, deckBuffer), bufferAt(18, materialBuffer));
     return bind(waterPipeline, entries);
   }
   const farSea = bind(farSeaPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), ...parcelBindings,
-    bufferAt(17, lightingBuffer), ...seaEntries]);
+    bufferAt(17, lightingBuffer), ...seaEntries, air]);
   // Quad lists that grow with the city, uploaded a changed batch at a time.
   const growing = () => ({ buffer: makeBuffer(wordsPerQuad * 4, GPUBufferUsage.STORAGE), batches: [], count: 0 });
   const bed = growing(), lotWater = growing(), oceanWater = growing();
   let archBuffer = null, archCount = 0;
+  const rain = bind(rainPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), air]);
+  // Cloud bodies share one quad list; each draws its own range in its own pose.
+  let cloudBodies = [], cloudGroups = null, cloudOrder = [], cloudPoses = new Float32Array(0);
+  const cloudPoseBuffer = makeBuffer(33 * 8 * 4, GPUBufferUsage.STORAGE);
   let bound;
   function rebind() {
     bound = {
@@ -419,6 +451,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     list.batches = batches;
     list.count = words / wordsPerQuad;
   }
+  let raining = false;
   let nearSeaReady = false, seaState = [1, 0, 0, 0], seaSeconds = 0;
   function writeSea() {
     device.queue.writeBuffer(seaBuffer, 0, seaUniform(seaState, seaSeconds, width, depth, nearSeaReady));
@@ -540,6 +573,15 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
         building, metres * 4, 0, 0]));
       if (resetHistory) historyValid = false;
     },
+    // The canvas has a new size, so the saved lighting no longer lines up with it.
+    resize() {
+      if (rasterSun) return;
+      for (const pair of historyTextures) for (const texture of pair) texture.destroy();
+      historyTextures = historyFor();
+      history = historyTextures.map(pair => pair.map(texture => texture.createView()));
+      historyValid = false;
+      rebind();
+    },
     preview: overlay.preview,
     cutaway(mask) {
       pickState.cutMask = mask;
@@ -559,6 +601,31 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       }
     },
     water(batches) { replaceQuads(lotWater, batches); },
+    cloudMeshes(meshes) {
+      const words = joinWords(meshes);
+      const quads = makeBuffer(words.byteLength, GPUBufferUsage.STORAGE);
+      device.queue.writeBuffer(quads, 0, words);
+      let first = 0;
+      cloudBodies = meshes.map(mesh => {
+        const body = { first, count: mesh.length / wordsPerQuad };
+        first += body.count;
+        return body;
+      });
+      const posed = [bufferAt(0, quads), bufferAt(1, viewBuffer), bufferAt(4, cloudPoseBuffer)];
+      cloudGroups = {
+        depth: bind(cloudDepthPipeline, posed),
+        color: bind(cloudPipeline, [...posed, bufferAt(5, light), air]),
+      };
+    },
+    // Pose 0 marks an unposed quad, so body i takes pose i + 1.
+    clouds(poses) {
+      cloudPoses = poses.slice();
+      device.queue.writeBuffer(cloudPoseBuffer, 8 * 4, cloudPoses);
+    },
+    weather(values) {
+      device.queue.writeBuffer(weatherBuffer, 0, values);
+      raining = rains(values);
+    },
     ocean(floor, surface) {
       replaceQuads(bed, floor);
       replaceQuads(oceanWater, surface);
@@ -683,7 +750,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
         historyValid = true;
       }
     },
-    drawWater(pass) {
+    drawWater(pass, projection) {
       pass.setPipeline(farSeaPipeline);
       pass.setBindGroup(0, farSea);
       pass.draw(3);
@@ -692,6 +759,23 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
         if (!list.count) continue;
         pass.setBindGroup(0, group);
         pass.draw(6, list.count);
+      }
+      if (cloudGroups) {
+        cloudOrder = farToNear(cloudPoses, projection);
+        for (const i of cloudOrder) {
+          const { first, count } = cloudBodies[i];
+          pass.setPipeline(cloudDepthPipeline);
+          pass.setBindGroup(0, cloudGroups.depth);
+          pass.draw(6, count, 0, first);
+          pass.setPipeline(cloudPipeline);
+          pass.setBindGroup(0, cloudGroups.color);
+          pass.draw(6, count, 0, first);
+        }
+      }
+      if (raining) {
+        pass.setPipeline(rainPipeline);
+        pass.setBindGroup(0, rain);
+        pass.draw(3);
       }
     },
     pick(u, v, camera, aspect) { return pickScene(parcels, width, depth, u, v, camera, staticPoses, aspect, pickState); },
