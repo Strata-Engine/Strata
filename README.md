@@ -17,11 +17,21 @@ API changes as games are built on it.
 
 ![A lake at a low sun](docs/light-lake.png)
 
+## Built with Strata: Ur
+
+[Ur](https://github.com/Ch4s3/ur) is a city builder on Strata: found a
+harbour on a generated archipelago, lay roads and zones, and run a city
+through its weather, traffic and emergencies. It runs natively, and in the
+browser through Strata's WebAssembly build:
+[play it there](https://ch4s3.github.io/ur/).
+
+![A town in Ur](docs/ur-city.png)
+
 ## Contents
 
 - [Getting started](#getting-started): toolchain, system libraries, the gate
 - [What is in the repository](#what-is-in-the-repository)
-- [Running things](#running-things): the viewer, the match, Steel Rain, the examples
+- [Running things](#running-things): the viewer, the match, the examples
 - [Using Strata from a game](#using-strata-from-a-game)
 - [Features](#features): one paragraph each, with a link to its guide
 - [Modules](#modules)
@@ -80,8 +90,7 @@ parts that open a window.
 | `plugins/strata_tactics` | a tactical grid: turns on a clock, reach and paths, cover and sight, a camera |
 | `plugins/strata_kit` | modular voxel machines (mechs) assembled from parts, and their damage |
 | `plugins/strata_maps` | bounded procedural battle maps: terrain, water, buildings, ruins, hazards |
-| `games/steel_rain` | the first game prototype: a turn-based mech fight on the three plugins |
-| `browser/` | the WebAssembly build: native/WASM parity tests, a WebGPU terrain sandbox, a game packager, and the browser build of Ur (a city builder kept in its own repository) |
+| `browser/` | the WebAssembly build: native/WASM parity tests, a WebGPU terrain sandbox, a game packager, and the browser build of [Ur](https://github.com/Ch4s3/ur) |
 | `animcheck/`, `entcheck/`, `savecheck/`, `soundcheck/` | headless check apps the gate runs |
 | `bench/` | micro-benchmarks of single stages |
 | `tools/strata-mcp/` | the MCP server an agent uses to drive a running viewer or game |
@@ -95,7 +104,6 @@ parts that open a window.
 ```bash
 viewer/run.sh                                           # walk a generated island
 (cd demo && forge build --release && ./.march/build/release/strata_demo)
-games/steel_rain/run.sh                                 # a Steel Rain fight
 plugins/strata_tactics/example/run.sh                   # each plugin's own example
 plugins/strata_kit/example/run.sh
 STRATA_ARCH=1 plugins/strata_maps/example/run.sh        # a River Town map
@@ -122,14 +130,6 @@ place. See [the match](docs/guide/match.md).
 MARCH_PIN_MAIN=1 STRATA_SHORE=1 STRATA_COMBAT=1 STRATA_LIGHT=4 ./viewer/.march/build/release/strata_viewer
 ```
 
-**Steel Rain.** A mech roguelike in progress ("FFT meets XCOM meets
-MechWarrior"). The prototype plays one Destroy fight on a generated map: four
-mechs against gun emplacements, turn order on the FFT clock, volleys whose
-spread shows before you fire, ground carved and falling. Its switches are at
-the top of `games/steel_rain/lib/steel_rain.march`.
-
-![A Steel Rain fight](docs/steel-rain-fight.png)
-
 **Golden images.** `scripts/golden.sh` renders the viewer's fixed scenes and
 compares them with `test/golden/`; `--update` stores them again (look at each
 before committing).
@@ -146,8 +146,8 @@ strata_tactics = { path = "../strata/plugins/strata_tactics" }   # optional
 
 forge does not build a dependency's C sources (GAPS S11), so a game that
 draws lists Strata's native files itself and links their libraries. This is
-what `games/steel_rain/forge.toml` uses, with the paths made relative to the
-game:
+what the viewer and the plugin examples use, with the paths made relative to
+the game:
 
 ```toml
 [ffi]
@@ -275,8 +275,7 @@ born; they can bounce, rest or die on the solid voxels.
 **City and map tools.** Roads fitted to the ground and bridged over gaps,
 lots cut between them, a building grammar from a lot and a style to voxels,
 ground levelling (`Strata.Roads`, `Strata.Lots`, `Strata.Building`,
-`Strata.Heights`). `strata_maps` builds Steel Rain's bounded battle maps on
-them.
+`Strata.Heights`). `strata_maps` builds bounded battle maps on them.
 
 **[Plugins](docs/plugins.md).** A shape for packaging a game element (a
 tactical grid, a mech builder, a map generator) as a forge package other games

@@ -43,10 +43,9 @@ automatically, and level groups.
 `Strata.Gui` toolkit, and named input actions over keyboard, mouse and
 gamepad.
 
-**Plugins and games.** The plugin shape (`Strata.Plugin`) and three plugins:
+**Plugins.** The plugin shape (`Strata.Plugin`) and three plugins:
 `strata_tactics` (a tactical grid), `strata_kit` (modular mechs) and
-`strata_maps` (bounded battle maps). The Steel Rain prototype fights on all
-three.
+`strata_maps` (bounded battle maps).
 
 **Tools.** The devtools MCP server, through which an agent drives a running
 viewer or game and measures it; the gate (`scripts/verify.sh`) with golden
