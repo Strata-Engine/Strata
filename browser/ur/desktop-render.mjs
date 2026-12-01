@@ -448,6 +448,8 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   const growing = () => ({ buffer: makeBuffer(wordsPerQuad * 4, GPUBufferUsage.STORAGE), batches: [], count: 0 });
   const bed = growing(), lotWater = growing(), oceanWater = growing();
   let archBuffer = null, archCount = 0;
+  // Smooth models posed this frame (wildlife), drawn like the arches.
+  let posedModelBuffer = null, posedModelCount = 0;
   const rain = bind(rainPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), air]);
   // Cloud bodies share one quad list; each draws its own range in its own pose.
   let cloudBodies = [], cloudGroups = null, cloudOrder = [], cloudPoses = new Float32Array(0);
@@ -691,6 +693,15 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
         offset += vertices.byteLength;
       }
     },
+    movingModels(vertices) {
+      posedModelCount = vertices.length / archVertexWords;
+      if (!posedModelCount) return;
+      if (!posedModelBuffer || vertices.byteLength > posedModelBuffer.size) {
+        posedModelBuffer?.destroy();
+        posedModelBuffer = makeBuffer(Math.max(vertices.byteLength, 65536), GPUBufferUsage.VERTEX);
+      }
+      device.queue.writeBuffer(posedModelBuffer, 0, vertices);
+    },
     sea(state, seconds) {
       seaState = Array.from(state);
       seaSeconds = seconds;
@@ -784,6 +795,12 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
         pass.setBindGroup(0, bound.arches[historyIndex]);
         pass.setVertexBuffer(0, archBuffer);
         pass.draw(archCount);
+      }
+      if (posedModelCount) {
+        pass.setPipeline(modelPipeline);
+        pass.setBindGroup(0, bound.arches[historyIndex]);
+        pass.setVertexBuffer(0, posedModelBuffer);
+        pass.draw(posedModelCount);
       }
       pass.setPipeline(skyPipeline);
       pass.setBindGroup(0, sky);

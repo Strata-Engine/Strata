@@ -1042,9 +1042,26 @@ void ur_scene_beacon(double x, double y, double z, int64_t material) {
     lamp[0] = (float)(x * 0.25); lamp[1] = (float)(y * 0.25); lamp[2] = (float)(z * 0.25);
     lamp[3] = 1; lamp[4] = lamp[5] = lamp[6] = 0; lamp[7] = (float)material;
 }
-/* Real seconds the streets have been drawn, for flashing beacons (Vk.time). */
-static double scene_seconds;
+/* Real seconds the streets have been drawn, for flashing beacons (Vk.time),
+ * and the last frame's share of them. */
+static double scene_seconds, scene_step;
 double ur_scene_time(void) { return scene_seconds; }
+double ur_scene_real_step(void) { return scene_step; }
+/* The same clock under a second name: two March modules cannot bind one C symbol. */
+double ur_wildlife_time(void) { return scene_seconds; }
+/* The camera the next frame is drawn from, for the wildlife it shows. */
+static double view_values[5] = { 0, 0, 1000, 1.6, 0 };
+EXPORT(ur_set_view) void ur_set_view(double x, double z, double zoom, double aspect, double yaw) {
+    view_values[0] = x; view_values[1] = z; view_values[2] = zoom; view_values[3] = aspect; view_values[4] = yaw;
+}
+double ur_view_x(void) { return view_values[0]; }
+double ur_view_z(void) { return view_values[1]; }
+double ur_view_zoom(void) { return view_values[2]; }
+double ur_view_aspect(void) { return view_values[3]; }
+double ur_view_yaw(void) { return view_values[4]; }
+/* Whether the wildlife meshes are kept (sv_body_begin) yet: once a module. */
+static int wildlife_kept;
+int64_t ur_wildlife_ready(void) { int64_t ready = wildlife_kept; wildlife_kept = 1; return ready; }
 
 static void write_static_lamp(unsigned slot, int64_t x, int64_t y, int64_t z, unsigned voxel, int64_t material) {
     if (slot >= SCENE_LIMIT) __builtin_trap();
@@ -1376,6 +1393,194 @@ EXPORT(ur_set_street_clock) void ur_set_street_clock(double phase) {
     if (has_idle_city() && __builtin_isfinite(phase)) street_clock = phase;
 }
 
+
+/* ── Strata.Ffi.Vk for Ur's own modules ────────────────────────────────────
+ * Wildlife and the volcano call Strata.Ffi.Vk themselves rather than through
+ * Ur.Scene, upload a body once and then only pose and show it. The browser
+ * keeps those bodies here between frames and draws the shown ones every frame:
+ * voxel quads into the scene, smooth model quads moved to their pose into a
+ * list of moving models drawn like the canal arches. */
+enum { KEPT_BODIES = 192, KEPT_QUADS = 49152, KEPT_MODEL_QUADS = 16384, KEPT_POSE_FIRST = 14200,
+       MOVING_MODEL_LIMIT = 8192, MODEL_SLOTS = 8 };
+typedef struct {
+    int64_t slot;
+    uint32_t quad, quads, model, models;
+    int32_t origin[3];
+    uint8_t used, posed, shown;
+} KeptBody;
+static KeptBody kept[KEPT_BODIES];
+static uint32_t kept_quads[KEPT_QUADS][2], kept_quad_end;
+static float kept_models[KEPT_MODEL_QUADS][21];
+static uint32_t kept_model_end;
+static KeptBody *capturing_body;
+static const float *model_floats[MODEL_SLOTS];
+static uint32_t model_quads[MODEL_SLOTS];
+static float moving_models[MOVING_MODEL_LIMIT][24];
+static uint32_t moving_model_count;
+
+static KeptBody *kept_body(int64_t slot, int create) {
+    KeptBody *free_body = NULL;
+    for (unsigned i = 0; i < KEPT_BODIES; i++) {
+        if (kept[i].used && kept[i].slot == slot) return &kept[i];
+        if (!kept[i].used && !free_body) free_body = &kept[i];
+    }
+    if (!create || !free_body) return NULL;
+    *free_body = (KeptBody){ .slot = slot, .used = 1 };
+    return free_body;
+}
+static uint32_t kept_pose(const KeptBody *body) { return KEPT_POSE_FIRST + (uint32_t)(body - kept) + 1; }
+
+/* Copy [n] words to an equal or lower address. */
+static void move_down(uint32_t *to, const uint32_t *from, size_t n) {
+    for (size_t i = 0; i < n; i++) to[i] = from[i];
+}
+/* Move every other body's quads and models down over what [skip] held. */
+static void compact_kept(const KeptBody *skip) {
+    uint32_t quad_end = 0, model_end = 0;
+    for (unsigned i = 0; i < KEPT_BODIES; i++) {
+        KeptBody *body = &kept[i];
+        if (!body->used || body == skip) continue;
+        move_down(kept_quads[quad_end], kept_quads[body->quad], body->quads * 2u);
+        body->quad = quad_end; quad_end += body->quads;
+        move_down((uint32_t *)kept_models[model_end], (const uint32_t *)kept_models[body->model], body->models * 21u);
+        body->model = model_end; model_end += body->models;
+    }
+    kept_quad_end = quad_end;
+    kept_model_end = model_end;
+}
+
+static int64_t begin_kept(int64_t slot, int posed, int32_t x, int32_t y, int32_t z) {
+    KeptBody *body = kept_body(slot, 1);
+    if (!body) __builtin_trap();
+    body->quads = body->models = 0;
+    compact_kept(body);
+    body->quad = kept_quad_end;
+    body->model = kept_model_end;
+    body->posed = (uint8_t)posed;
+    body->shown = 1;
+    body->origin[0] = x; body->origin[1] = y; body->origin[2] = z;
+    if (posed) {
+        float *pose = poses[kept_pose(body)];
+        for (int i = 0; i < 8; i++) pose[i] = 0;
+        pose[3] = 0.25f;
+        pose[7] = 1.0f;
+    }
+    capturing_body = body;
+    return 1;
+}
+int64_t sv_body_begin(int64_t slot) { return begin_kept(slot, 1, 0, 0, 0); }
+int64_t sv_chunk_begin(int64_t slot, double x, double y, double z, int64_t level) {
+    (void)level;
+    return begin_kept(slot, 0, (int32_t)x, (int32_t)y, (int32_t)z);
+}
+int64_t sv_model_set(int64_t index, const void *floats, int64_t quads) {
+    if (index < 0 || index >= MODEL_SLOTS || quads < 0) return 0;
+    model_floats[index] = (const float *)((const char *)floats + 32);
+    model_quads[index] = (uint32_t)quads;
+    return 1;
+}
+int64_t sv_chunk_part(int64_t part, const void *array, int64_t count) {
+    KeptBody *body = capturing_body;
+    if (!body || count < 0) return 0;
+    const uint32_t *words = (const uint32_t *)((const char *)array + 32);
+    if (part == 3) {
+        /* Model instances: Strata.Quad.pack_instance0 keeps the model id + 1 from bit 15. */
+        for (int64_t i = 0; i < count; i++) {
+            int64_t model = (int64_t)(words[2 * i] >> 15) - 1;
+            if (model < 0 || model >= MODEL_SLOTS || !model_floats[model]) continue;
+            uint32_t n = model_quads[model];
+            if (kept_model_end + n > KEPT_MODEL_QUADS) __builtin_trap();
+            memcpy(kept_models[kept_model_end], model_floats[model], n * sizeof kept_models[0]);
+            kept_model_end += n;
+            body->models += n;
+        }
+        return 1;
+    }
+    if (kept_quad_end + (uint64_t)count > KEPT_QUADS) __builtin_trap();
+    memcpy(kept_quads[kept_quad_end], words, (size_t)count * sizeof kept_quads[0]);
+    kept_quad_end += (uint32_t)count;
+    body->quads += (uint32_t)count;
+    return 1;
+}
+int64_t sv_chunk_commit(void) { capturing_body = NULL; return 1; }
+void sv_chunk_show(int64_t slot, int64_t shown) {
+    KeptBody *body = kept_body(slot, 0);
+    if (body) body->shown = shown != 0;
+}
+void sv_chunk_free(int64_t slot) {
+    KeptBody *body = kept_body(slot, 0);
+    if (body) body->used = 0;
+}
+void sv_slot_voxel(int64_t slot, double metres) {
+    KeptBody *body = kept_body(slot, 0);
+    if (body && body->posed) poses[kept_pose(body)][3] = (float)metres;
+}
+void sv_slot_pose(int64_t slot, double x, double y, double z, double qx, double qy, double qz, double qw) {
+    KeptBody *body = kept_body(slot, 0);
+    if (!body || !body->posed) return;
+    float *p = poses[kept_pose(body)];
+    p[0] = (float)x; p[1] = (float)y; p[2] = (float)z;
+    p[4] = (float)qx; p[5] = (float)qy; p[6] = (float)qz; p[7] = (float)qw;
+}
+void sv_beacon(double x, double y, double z, int64_t material) { ur_scene_beacon(x, y, z, material); }
+double sv_time(void) { return ur_scene_time(); }
+int64_t sv_spray(double x, double y, double z, double vx, double vy, double vz,
+                 int64_t count, double spread, double life, int64_t tex) {
+    (void)x; (void)y; (void)z; (void)vx; (void)vy; (void)vz; (void)count; (void)spread; (void)life; (void)tex;
+    return 0;
+}
+
+/* The parts of March's native runtime that Ur.AppError.stop reaches (print, check
+ * the authority, exit). The wasm runtime has none of them, and the bodies above
+ * never fail an upload, so wildlife never stops the app: reaching one is a bug. */
+int64_t march_cap_check_raw(void *kind, void *target) { (void)kind; (void)target; __builtin_trap(); }
+void *march_cap_layers(void) { __builtin_trap(); }
+void *march_cap_cwd(void) { __builtin_trap(); }
+void *march_value_to_string(void *value) { (void)value; __builtin_trap(); }
+int64_t march_process_exit(int64_t code) { (void)code; __builtin_trap(); }
+
+/* A point of a posed body's model, in quarter-metres of the world. */
+static void place_corner(const float *pose, const float *corner, float *out) {
+    float s = pose[3], x = corner[0] * s, y = corner[1] * s, z = corner[2] * s;
+    float qx = pose[4], qy = pose[5], qz = pose[6], qw = pose[7];
+    float tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
+    out[0] = (pose[0] + x + qw * tx + (qy * tz - qz * ty)) * 4;
+    out[1] = (pose[1] + y + qw * ty + (qz * tx - qx * tz)) * 4;
+    out[2] = (pose[2] + z + qw * tz + (qx * ty - qy * tx)) * 4;
+}
+
+/* Every shown kept body into this frame: voxel quads into the scene, model
+ * quads moved to the body's pose. */
+static void draw_kept(void) {
+    moving_model_count = 0;
+    for (unsigned i = 0; i < KEPT_BODIES; i++) {
+        const KeptBody *body = &kept[i];
+        if (!body->used || !body->shown) continue;
+        uint32_t pose = body->posed ? kept_pose(body) : 0;
+        for (uint32_t q = 0; q < body->quads && scene_count < SCENE_LIMIT; q++) {
+            uint32_t *quad = scene_words[scene_count++];
+            write_quad(quad, (uint32_t)body->origin[0], (uint32_t)body->origin[1], (uint32_t)body->origin[2],
+                       kept_quads[body->quad + q][0], kept_quads[body->quad + q][1]);
+            quad[3] = pose;
+            quad[7] = pose ? pose : KEPT_POSE_FIRST + i + 1;
+        }
+        if (!pose) continue;
+        for (uint32_t q = 0; q < body->models && moving_model_count < MOVING_MODEL_LIMIT; q++) {
+            const float *model = kept_models[body->model + q];
+            float *out = moving_models[moving_model_count++];
+            for (int c = 0; c < 4; c++) {
+                place_corner(poses[pose], model + c * 5, out + c * 5);
+                out[c * 5 + 3] = model[c * 5 + 3];
+                out[c * 5 + 4] = model[c * 5 + 4];
+            }
+            out[20] = model[20];
+            out[21] = out[22] = out[23] = 0;
+        }
+    }
+}
+EXPORT(ur_scene_models_ptr) uintptr_t ur_scene_models_ptr(void) { return (uintptr_t)moving_models; }
+EXPORT(ur_scene_model_count) uint32_t ur_scene_model_count(void) { return moving_model_count; }
+
 extern uint64_t native_arr_copied_bytes;
 static uint32_t frame_copied_bytes;
 EXPORT(ur_frame_copied_bytes) uint32_t ur_frame_copied_bytes(void) { return frame_copied_bytes; }
@@ -1389,6 +1594,7 @@ EXPORT(ur_frame_air_stale) uint32_t ur_frame_air_stale(void) { return frame_air_
 EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double phase, int side, double real) {
     if (!has_idle_city() || side < 0 || side > 4) return 0;
     weather_dt = __builtin_isfinite(real) && real > 0 ? (real < 0.25 ? real : 0.25) : 0;
+    scene_step = weather_dt;
     scene_seconds += weather_dt;
     if (emergency_flags && desktop_paused) {
         time = traffic_time;
@@ -1406,6 +1612,7 @@ EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double ph
     clock_phase = phase - __builtin_floor(phase / 1.8) * 1.8;
     const uint64_t copied = native_arr_copied_bytes;
     march_entry();
+    draw_kept();
     frame_copied_bytes = (uint32_t)(native_arr_copied_bytes - copied);
     light[10] = (float)lamp_count;
     collect_city();

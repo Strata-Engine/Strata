@@ -1,5 +1,10 @@
 mod UrBrowser do
   needs IO.Foreign
+  -- Wildlife (Ur.WildlifeRender) uploads through Strata.Ffi.Vk, which the
+  -- bridge provides, and stops the app if an upload fails.
+  needs IO.Console
+  needs IO.Process
+  needs Window
   alias Ur.Sim as CitySim
 
   alias Ur.BrowserScene as Scene
@@ -12,12 +17,20 @@ mod UrBrowser do
     air : Ur.Air.Air, storms : List(Ur.Rain.Cell) }
   type Motion = { stats : Ur.Sim.Stats, citizens : Ur.Citizens.Roster, walk : Ur.Citizens.WalkMap, fleet : List(Ur.Fleet.Run),
     routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), sky : DrawnSky,
-    eruption : Ur.Session.Eruption, shade_hour : Int, lifts : List(Ur.Lift.Vessel) }
+    eruption : Ur.Session.Eruption, shade_hour : Int, lifts : List(Ur.Lift.Vessel), wildlife : Ur.Wildlife.Sightings }
   type CoastWork = SurveyCoast(Ur.Ocean.FieldWork) | MeasureCoast(Ur.Ocean.Field)
 
   extern "ur_browser" : Cap(IO.Foreign) do
     fn command() : Int = "ur_command"
     fn report_stale_air(stale : Int) : Unit = "ur_report_stale_air"
+    fn view_x() : Float = "ur_view_x"
+    fn view_z() : Float = "ur_view_z"
+    fn view_zoom() : Float = "ur_view_zoom"
+    fn view_aspect() : Float = "ur_view_aspect"
+    fn view_yaw() : Float = "ur_view_yaw"
+    fn scene_seconds() : Float = "ur_wildlife_time"
+    fn scene_step() : Float = "ur_scene_real_step"
+    fn wildlife_ready() : Int = "ur_wildlife_ready"
     fn city_name_entropy() : Int = "ur_city_name_entropy"
     fn publish_city_name(name : String) : Unit = "ur_publish_city_name"
     fn crossing_built(success : Int) : Unit = "ur_crossing_built"
@@ -216,7 +229,7 @@ mod UrBrowser do
     publish_motion(c, { stats: st, citizens: Citizens.index(c, citizens, calendar_clock(c, clock)),
       walk: Citizens.walk_map(c), fleet: Nil,
       routes: Ur.Fleet.routes_with(c, st.running_transit, st.buses),
-      food: food, lifts: Ur.Lift.routes(c, food), sky: match sky do
+      food: food, lifts: Ur.Lift.routes(c, food), wildlife: Ur.Wildlife.empty(scene_seconds()), sky: match sky do
         Some(kept) -> kept
         None -> new_sky(c)
       end,
@@ -318,7 +331,27 @@ mod UrBrowser do
       Scene.sanitation_truck(c, moment, shift.driver, hour >= 18 || hour < 6, cutaway)
       Scene.citizen_vehicles(c, m.walk, Citizens.visible_actors(m.citizens), Nil, hour >= 18 || hour < 6, false, cutaway)
       Scene.scheduled_walkers(c, m.walk, m.citizens)
-      publish_motion(c, m)
+      publish_motion(c, { m with wildlife: wildlife(c, m.wildlife, sea, cutaway) })
+    end
+  end
+
+  -- Ur's wildlife near a close camera: its meshes are uploaded once (the bridge
+  -- keeps them), then the sightings are posed and shown each frame.
+  fn wildlife_base() : Int do 20000 end
+  pfn wildlife(c : Ur.Sim.City, old : Ur.Wildlife.Sightings, sea : Ur.Sea.State, cutaway : Bool) : Ur.Wildlife.Sightings do
+    if wildlife_ready() == 0 do Ur.WildlifeRender.setup(wildlife_base()) else () end
+    let now = scene_seconds()
+    if cutaway || has_ocean() == 0 do
+      Ur.WildlifeRender.hide(wildlife_base())
+      Ur.Wildlife.empty(now)
+    else
+      let ocean = load_ocean()
+      let view = { x: view_x(), z: view_z(), zoom: view_zoom(), aspect: view_aspect(), yaw: view_yaw() }
+      let seen = Ur.Wildlife.step(c, ocean, view, now, old, false)
+      let waves = Strata.Waves.sea_state(sea.wind_x, sea.wind_z, sea.height, sea.whitecaps)
+      Ur.WildlifeRender.draw(wildlife_base(), c, ocean, seen, waves, None,
+        NativeArray.make_f32(Ur.Ocean.ring_cells(), 1.0), now -. scene_step(), now)
+      seen
     end
   end
 
@@ -546,7 +579,7 @@ mod UrBrowser do
     else write_details(Ur.BrowserDetails.map_pick(c, view, details_argument(), details_layer())) end end end
   end
 
-  fn main() : Unit needs IO.Foreign do
+  fn main() : Unit needs IO.Foreign, IO.Console, IO.Process, Window do
     let tool = command()
     if tool == 0 do advance_day_step()
     else if tool == 8 || tool == 12 do
