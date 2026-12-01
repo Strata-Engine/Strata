@@ -981,15 +981,15 @@ void ur_mesh_face(void *mesh, int64_t quad, int64_t word0, int64_t word1) {
     words[2 * quad + 1] = (uint32_t)word1;
 }
 
-/* The utility network over a utility map layer (Ur.BrowserScene.utility_network). */
-enum { NETWORK_LIMIT = 131072 };
-static uint32_t network_words[NETWORK_LIMIT][8];
+/* The utility network over a utility map layer (Ur.BrowserScene.utility_network).
+ * It borrows the scene buffer, which the page copies out after each batch and
+ * frame: ur_read_layer fills it and the page copies it straight away. */
 void ur_network_quads(int64_t x, int64_t y, int64_t z, const void *array, int64_t count) {
     const uint32_t *words = (const uint32_t *)((const char *)array + 32);
-    for (int64_t i = 0; i < count && network_count < NETWORK_LIMIT; i++)
-        write_quad(network_words[network_count++], (uint32_t)x, (uint32_t)y, (uint32_t)z, words[2 * i], words[2 * i + 1]);
+    for (int64_t i = 0; i < count && network_count < SCENE_LIMIT; i++)
+        write_quad(scene_words[network_count++], (uint32_t)x, (uint32_t)y, (uint32_t)z, words[2 * i], words[2 * i + 1]);
 }
-EXPORT(ur_network_ptr) uintptr_t ur_network_ptr(void) { return (uintptr_t)network_words; }
+EXPORT(ur_network_ptr) uintptr_t ur_network_ptr(void) { return (uintptr_t)scene_words; }
 EXPORT(ur_network_count) unsigned ur_network_count(void) { return network_count; }
 
 void ur_scene_water(int64_t x, int64_t y, int64_t z, const void *mesh, int64_t count) {

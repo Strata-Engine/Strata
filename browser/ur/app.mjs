@@ -912,6 +912,7 @@ try {
     if (card.kind === 6) return card.tool === tunnelLayer ? 0 : card.tool;
     return founded ? core.ur_tool_layer_of(card.tool) : 0;
   }
+  // ur_read_layer leaves the network in the scene buffer: copy it before the next batch or frame.
   function showNetwork() {
     const count = core.ur_network_count();
     render.desktop.network?.(new Uint32Array(core.memory.buffer, core.ur_network_ptr(), count * 8).slice());
