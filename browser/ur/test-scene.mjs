@@ -268,9 +268,9 @@ assert.ok(headlights > 0, 'night traffic had no headlights');
 // step still copies its lane arrays on some frames.
 const copiedKiB = Math.round(copied / times.length / 1024);
 assert.ok(copiedKiB < 1024, `a street frame copied ${copiedKiB} KiB of arrays on average`);
-// The city keeps the day's air and rain cells, so the weather does not rebuild
-// them every frame.
-assert.equal(staleAir, 0, `${staleAir} frames rebuilt the day's air`);
+// The day's air and rain cells are kept with the sky, so the weather builds them
+// once, not every frame.
+assert.ok(staleAir <= 1, `${staleAir} frames rebuilt the day's air`);
 assert.equal(core.memory.buffer.byteLength, warmBytes, 'WASM memory grew during the final day');
 // A wind turbine's rotor is a posed body drawn every frame, turning.
 const windy = await instantiateUr(readFileSync(path));
