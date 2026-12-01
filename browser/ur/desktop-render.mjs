@@ -460,6 +460,8 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   // Quad lists that grow with the city, uploaded a changed batch at a time.
   const growing = () => ({ buffer: makeBuffer(wordsPerQuad * 4, GPUBufferUsage.STORAGE), batches: [], count: 0 });
   const bed = growing(), lotWater = growing(), oceanWater = growing();
+  // The utility network drawn over a utility map layer.
+  const network = growing();
   let archBuffer = null, archCount = 0;
   // Smooth models posed this frame (wildlife), drawn like the arches.
   let posedModelBuffer = null, posedModelCount = 0;
@@ -490,6 +492,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     skyGroups = null;
     bound = {
       stationary: bindings(buffer), moving: bindings(movingBuffer), bed: bindings(bed.buffer),
+      network: bindings(network.buffer),
       arches: (rasterSun ? [null] : history).map((_, index) => bind(modelPipeline, colorEntries(index))),
       lotWater: waterBindings(lotWater.buffer), oceanWater: waterBindings(oceanWater.buffer),
     };
@@ -661,6 +664,10 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       }
     },
     water(batches) { replaceQuads(lotWater, batches); },
+    network(words) {
+      replaceQuads(network, words.length ? [words] : []);
+      historyValid = false;
+    },
     cloudMeshes(meshes) {
       const words = joinWords(meshes);
       const quads = makeBuffer(words.byteLength, GPUBufferUsage.STORAGE);
@@ -813,6 +820,10 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       if (bed.count) {
         pass.setBindGroup(0, bound.bed.color[historyIndex]);
         pass.draw(6, bed.count);
+      }
+      if (network.count) {
+        pass.setBindGroup(0, bound.network.color[historyIndex]);
+        pass.draw(6, network.count);
       }
       if (archCount) {
         pass.setPipeline(modelPipeline);
