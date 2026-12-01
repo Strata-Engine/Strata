@@ -108,7 +108,7 @@ The sky eases toward each day's weather as it does on the desktop, and edits
 keep it. Ur holds its shadows until the cloud is heavy (`Strata.Weather.veil`). `Ur.Scene` supplies the 32 cloud bodies, their placement and shadows,
 and the rain cells. WebGPU ports the desktop storm sky, soft overcast light,
 wet streets with puddles, cloud shadows, clouds and rain streaks. WebGL 2
-darkens wet ground without puddles. Neither draws volcanic ash.
+darkens wet ground without puddles. Neither draws volcanic ash. An eruption's lava flows, caldera lake, steam and glow are drawn as on the desktop.
 
 Check the weather data from the Ur root.
 

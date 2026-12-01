@@ -1400,7 +1400,7 @@ EXPORT(ur_set_street_clock) void ur_set_street_clock(double phase) {
  * keeps those bodies here between frames and draws the shown ones every frame:
  * voxel quads into the scene, smooth model quads moved to their pose into a
  * list of moving models drawn like the canal arches. */
-enum { KEPT_BODIES = 192, KEPT_QUADS = 49152, KEPT_MODEL_QUADS = 16384, KEPT_POSE_FIRST = 14200,
+enum { KEPT_BODIES = 1024, KEPT_QUADS = 131072, KEPT_MODEL_QUADS = 16384, KEPT_POSE_FIRST = 14200,
        MOVING_MODEL_LIMIT = 8192, MODEL_SLOTS = 8 };
 typedef struct {
     int64_t slot;
