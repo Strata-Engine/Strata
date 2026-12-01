@@ -513,6 +513,7 @@ try {
   function updateFrameScene(step, seconds = 0) {
     const box = canvas.getBoundingClientRect();
     core.ur_set_view?.(camera.cx, camera.cz, camera.zoom, box.height ? box.width / box.height : 1.6, camera.yaw);
+    core.ur_set_water_time?.(waterSeconds);
     const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide, seconds);
     const memory = core.memory.buffer;
     const light = new Float32Array(memory, core.ur_scene_light(), 12);
