@@ -108,7 +108,7 @@ The sky eases toward each day's weather as it does on the desktop, and edits
 keep it. Ur holds its shadows until the cloud is heavy (`Strata.Weather.veil`). `Ur.Scene` supplies the 32 cloud bodies, their placement and shadows,
 and the rain cells. WebGPU ports the desktop storm sky, soft overcast light,
 wet streets with puddles, cloud shadows, clouds and rain streaks. WebGL 2
-darkens wet ground without puddles. Neither draws volcanic ash.
+darkens wet ground without puddles. Neither draws volcanic ash. An eruption's lava flows, caldera lake, steam and glow are drawn as on the desktop.
 
 Check the weather data from the Ur root.
 
@@ -142,7 +142,10 @@ deck meshes, vehicle poses, and pedestrian gait. Wind turbines turn, and ferries
 canal boats and water buses run their routes; they sit level on the water, and
 harbour cranes are not drawn. Police, fire and ambulance vehicles answer the
 month's calls with flashing beacons that light the street, and the trash truck
-runs its round. Overpasses and canal arches are
+runs its round. Close to the coast, birds, turtles, fish, sharks, rays, crabs
+and iguanas appear as on the desktop (without spray); the bridge keeps the
+bodies they upload through `Strata.Ffi.Vk` and draws the shown ones each frame.
+Overpasses and canal arches are
 smooth meshes; an overpass carries its street's own cross-section. The view draws
 a pixel for every screen pixel, up to a 4K budget, and steps down to as little
 as half that resolution while the GPU takes over 14 ms a frame (back up under

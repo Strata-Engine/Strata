@@ -1,4 +1,4 @@
-import { makeRenderer } from './render.mjs?v=23';
+import { makeRenderer } from './render.mjs?v=24';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=5';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
@@ -511,6 +511,8 @@ try {
   }));
   // [step] is street time; [seconds] is real time, for falling rain and lightning.
   function updateFrameScene(step, seconds = 0) {
+    const box = canvas.getBoundingClientRect();
+    core.ur_set_view?.(camera.cx, camera.cz, camera.zoom, box.height ? box.width / box.height : 1.6, camera.yaw);
     const count = core.ur_scene_frame(motionTime, step, clock, meshCutSide, seconds);
     const memory = core.memory.buffer;
     const light = new Float32Array(memory, core.ur_scene_light(), 12);
@@ -528,6 +530,8 @@ try {
     }
     render.desktop.weather(new Float32Array(core.memory.buffer, core.ur_weather(), weatherFloats));
     render.desktop.clouds(new Float32Array(core.memory.buffer, core.ur_cloud_poses(), core.ur_cloud_count() * 8));
+    render.desktop.movingModels?.(archVertices(new Float32Array(core.memory.buffer, core.ur_scene_models_ptr(),
+      core.ur_scene_model_count() * archRecordWords)));
     render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,
       new Float32Array(memory, core.ur_scene_lamps(), light[10] * 8));
   }

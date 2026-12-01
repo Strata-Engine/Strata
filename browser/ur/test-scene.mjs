@@ -293,6 +293,42 @@ for (let f = 0; f < 20; f++) {
 }
 assert.ok(rotorAngles.size > 10, 'the turbine rotor turns');
 
+// Close to the bay, wildlife kept in the bridge is shown: birds and turtles as
+// voxel bodies, fish, sharks and crabs as smooth models moved to their pose.
+const bay = await instantiateUr(readFileSync(path));
+assert.equal(bay.ur_step(-1, 0), 1);
+assert.equal(bay.ur_start_scenario(3), 1);
+assert.ok(bay.ur_ocean_sync() > 0, 'the bay is surveyed');
+bay.ur_set_view(72, 196, 30, 1.6, 0.55);
+let wildVoxels = 0, wildModels = 0;
+for (let f = 0; f < 600; f++) {
+  const count = bay.ur_scene_frame(f * 0.02, 0.02, 1.2, 0, 0.05);
+  const words = new Uint32Array(bay.memory.buffer, bay.ur_scene_ptr(), count * 8);
+  for (let i = 7; i < words.length; i += 8) if (words[i] > 14200 && words[i] <= 14392) { wildVoxels++; break; }
+  if (bay.ur_scene_model_count()) wildModels++;
+}
+assert.ok(wildVoxels > 100, `wildlife bodies were shown on ${wildVoxels} frames`);
+assert.ok(wildModels > 100, `wildlife models were shown on ${wildModels} frames`);
+
+// An erupting volcano's lava is kept in the bridge and drawn, and glows.
+const erupting = await instantiateUr(readFileSync(path));
+assert.equal(erupting.ur_step(-1, 0), 1);
+assert.equal(erupting.ur_start_scenario(2), 1);
+erupting.ur_pause_emergencies(0);
+let lavaQuads = 0, glow = 0;
+for (let f = 0; f < 120; f++) {
+  if (f % 2 === 0) erupting.ur_step_emergencies(100, 0);
+  const count = erupting.ur_scene_frame(f * 0.05, 0.05, 0.9, 0, 0.05);
+  const words = new Uint32Array(erupting.memory.buffer, erupting.ur_scene_ptr(), count * 8);
+  let kept = 0;
+  for (let i = 7; i < words.length; i += 8) if (words[i] > 14200 && words[i] <= 15224) kept++;
+  lavaQuads = Math.max(lavaQuads, kept);
+  const light = new Float32Array(erupting.memory.buffer, erupting.ur_scene_light(), 12);
+  glow = Math.max(glow, light[10]);
+}
+assert.ok(lavaQuads > 1000, `the eruption drew ${lavaQuads} quads of lava and steam`);
+assert.ok(glow > 0, 'the lava glows');
+
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,
   p95Ms: times[Math.floor(times.length * 0.95)].toFixed(2), wasmMiB: (warmBytes / (1024 * 1024)).toFixed(2) });
