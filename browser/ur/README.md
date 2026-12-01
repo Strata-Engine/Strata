@@ -140,8 +140,8 @@ compact city with an overpass and active commuters. This preset starts at
 
 The build uses Ur’s desktop terrain, architecture, packed quads, textures,
 deck meshes, vehicle poses, and pedestrian gait. Wind turbines turn, and ferries,
-canal boats and water buses run their routes; they sit level on the water, and
-harbour cranes are not drawn. Police, fire and ambulance vehicles answer the
+canal boats and water buses run their routes; ferries heave and pitch on the
+swell the water shader draws, and canal freight quays work their cranes. Police, fire and ambulance vehicles answer the
 month's calls with flashing beacons that light the street, and the trash truck
 runs its round. Close to the coast, birds, turtles, fish, sharks, rays, crabs
 and iguanas appear as on the desktop, whales with their spray; the bridge keeps the

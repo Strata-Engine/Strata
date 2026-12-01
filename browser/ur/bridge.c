@@ -1195,6 +1195,8 @@ enum { OCEAN_CELLS = 86 * 70, OCEAN_BLOCK = 32, OCEAN_SYNC_COMMAND = 25, OCEAN_B
 static uint32_t ocean_changes[OCEAN_CELLS];
 static uint32_t ocean_change_count;
 static float exposure[OCEAN_CELLS];
+/* Whether a sector's exposure has been published yet. */
+static int exposure_ready;
 static float sea_state[4];
 static int wind_sector;
 
@@ -1206,6 +1208,7 @@ int64_t ur_wind_sector(void) { return wind_sector; }
 void ur_publish_exposure(const void *array, int64_t count) {
     if (count != OCEAN_CELLS) __builtin_trap();
     memcpy(exposure, (const char *)array + 32, sizeof(exposure));
+    exposure_ready = 1;
 }
 void ur_publish_sea(double wind_x, double wind_z, double height, double whitecaps) {
     sea_state[0] = (float)wind_x; sea_state[1] = (float)wind_z;
@@ -1706,6 +1709,7 @@ static void kept_sprite(const float *pose, uint32_t word0, uint32_t word1) {
     s[22] = s[23] = 0;
 }
 
+static void draw_frame_models(void);
 static void draw_kept(void) {
     moving_model_count = 0;
     sprite_count = 0;
@@ -1740,9 +1744,59 @@ static void draw_kept(void) {
             out[21] = out[22] = out[23] = 0;
         }
     }
+    draw_frame_models();
     draw_spray();
     sort_sprites();
 }
+/* Smooth model instances in a body drawn this frame through Ur.BrowserScene (a
+ * canal crane's cable): the model's quads, moved at the end of the frame to the
+ * pose the body was given. */
+enum { FRAME_MODEL_LIMIT = 2048 };
+static float frame_models[FRAME_MODEL_LIMIT][21];
+static uint32_t frame_model_pose[FRAME_MODEL_LIMIT], frame_model_count;
+int64_t ur_scene_model_set(int64_t index, const void *floats, int64_t quads) { return sv_model_set(index, floats, quads); }
+void ur_scene_instance(const void *array, int64_t count) {
+    if (!capture_pose || count < 0) return;
+    const uint32_t *words = (const uint32_t *)((const char *)array + 32);
+    for (int64_t i = 0; i < count; i++) {
+        int64_t model = (int64_t)(words[2 * i] >> 15) - 1;
+        if (model < 0 || model >= MODEL_SLOTS || !model_floats[model]) continue;
+        for (uint32_t q = 0; q < model_quads[model] && frame_model_count < FRAME_MODEL_LIMIT; q++) {
+            memcpy(frame_models[frame_model_count], model_floats[model] + q * 21, sizeof frame_models[0]);
+            frame_model_pose[frame_model_count++] = capture_pose;
+        }
+    }
+}
+/* Vk.chunk_show for a body drawn this frame: a hidden one is drawn at no size. */
+void ur_scene_body_show(int64_t slot, int64_t shown) {
+    if (!shown && slot >= 0 && slot < POSE_LIMIT) poses[slot + 1][3] = 0;
+}
+static void draw_frame_models(void) {
+    for (uint32_t q = 0; q < frame_model_count && moving_model_count < MOVING_MODEL_LIMIT; q++) {
+        const float *pose = poses[frame_model_pose[q]], *model = frame_models[q];
+        if (pose[3] == 0) continue;
+        float *out = moving_models[moving_model_count++];
+        for (int c = 0; c < 4; c++) {
+            place_corner(pose, model + c * 5, out + c * 5);
+            out[c * 5 + 3] = model[c * 5 + 3];
+            out[c * 5 + 4] = model[c * 5 + 4];
+        }
+        out[20] = model[20];
+        out[21] = out[22] = out[23] = 0;
+    }
+}
+
+/* The water's clock (the page's, as the water shader has it) and the coast's
+ * exposure to the wind, for boats riding the swell (Ur.Scene.float_ferries). */
+static double water_seconds;
+EXPORT(ur_set_water_time) void ur_set_water_time(double seconds) { water_seconds = seconds; }
+double ur_water_time(void) { return water_seconds; }
+void ur_scene_exposure(void *array) {
+    float *out = (float *)((char *)array + 32);
+    int64_t length = ((const int64_t *)array)[2];
+    for (int64_t i = 0; i < length; i++) out[i] = exposure_ready && i < OCEAN_CELLS ? exposure[i] : 1.0f;
+}
+
 EXPORT(ur_scene_models_ptr) uintptr_t ur_scene_models_ptr(void) { return (uintptr_t)moving_models; }
 EXPORT(ur_scene_model_count) uint32_t ur_scene_model_count(void) { return moving_model_count; }
 
@@ -1771,6 +1825,7 @@ EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double ph
     tool = 5;
     cut_side = side;
     scene_count = lamp_count = 0;
+    frame_model_count = 0;
     footprint_frame ^= 1;
     footprint_count[footprint_frame] = 0;
     traffic_time = time;

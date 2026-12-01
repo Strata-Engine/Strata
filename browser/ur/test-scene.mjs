@@ -342,6 +342,54 @@ assert.ok(ashFrames > 300, `the ash plume showed on ${ashFrames} of 1200 frames`
 assert.ok(lavaQuads > 1000, `the eruption drew ${lavaQuads} quads of lava and steam`);
 assert.ok(glow > 0, 'the lava glows');
 
+// A canal freight route with a factory and a warehouse on its banks gets two
+// cranes, whose cables are smooth models; a ferry rides the swell.
+const port = await instantiateUr(readFileSync(path));
+const parcel = (x, z) => z * 60 + x;
+const portPlan = (tool, start, target) => {
+  port.ur_clear_pins();
+  assert.equal(port.ur_plan(tool, start, target, 0, 4, 4, 0, 0, 1), 1);
+};
+assert.equal(port.ur_step(-1, 0), 1);
+assert.equal(port.ur_step(1, parcel(42, 7)), 1);
+const portSaves = bindSaves(port);
+const portCity = () => JSON.parse(new TextDecoder().decode(portSaves.save({ cx: 0, cz: 0, zoom: 30, yaw: 0.55 })));
+let portSave = portCity();
+const flat = Math.max(4, portSave.game.city.heights[parcel(44, 18)]);
+for (let z = 16; z <= 20; z++) for (let x = 43; x <= 49; x++) {
+  const i = parcel(x, z);
+  portSave.game.city.heights[i] = flat;
+  portSave.game.city.roads[i] = portSave.game.city.zones[i] = portSave.game.city.buildings[i] = portSave.game.city.plants[i] = 0;
+}
+portSaves.load(new TextEncoder().encode(JSON.stringify(portSave)));
+portPlan(127, parcel(44, 18), parcel(48, 18));
+portPlan(1, parcel(44, 17), parcel(48, 17));
+portPlan(131, -1, parcel(44, 18));
+portPlan(131, parcel(44, 18), parcel(48, 18));
+portPlan(37, -1, parcel(42, 7));
+portPlan(37, parcel(42, 7), parcel(25, 8));
+portSave = portCity();
+assert.equal(portSave.game.city.canal_docks[parcel(44, 18)], 2, 'the quays carry freight');
+assert.equal(portSave.game.city.ferries[parcel(42, 7)] - 1, parcel(25, 8), 'the ferry crosses the bay');
+portSave.game.city.buildings[parcel(44, 19)] = 2;
+portSave.game.city.zones[parcel(44, 19)] = 4;
+portSave.game.city.plants[parcel(48, 19)] = 24;
+portSaves.load(new TextEncoder().encode(JSON.stringify(portSave)));
+port.ur_ocean_sync();
+let craneFrames = 0, cableFrames = 0;
+const ferryHeights = new Set(), ferrySlot = 4 * 2640 + 40 + parcel(42, 7);
+for (let f = 0; f < 200; f++) {
+  port.ur_set_water_time(f * 0.05);
+  const count = port.ur_scene_frame(f * 0.05, 0.05, 1.0, 0, 0.05);
+  const words = new Uint32Array(port.memory.buffer, port.ur_scene_ptr(), count * 8);
+  for (let i = 7; i < words.length; i += 8) if (words[i] - 1 >= 15300 && words[i] - 1 < 15860) { craneFrames++; break; }
+  if (port.ur_scene_model_count()) cableFrames++;
+  ferryHeights.add(new Float32Array(port.memory.buffer, port.ur_scene_poses() + (ferrySlot + 1) * 32, 2)[1]);
+}
+assert.equal(craneFrames, 200, 'the canal cranes are drawn');
+assert.equal(cableFrames, 200, 'the crane cables are drawn');
+assert.ok(ferryHeights.size > 100, `the ferry rode ${ferryHeights.size} heights of the swell`);
+
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,
   p95Ms: times[Math.floor(times.length * 0.95)].toFixed(2), wasmMiB: (warmBytes / (1024 * 1024)).toFixed(2) });

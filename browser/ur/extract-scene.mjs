@@ -23,9 +23,9 @@ const local = {
   // fall among the browser's citizen slots.
   incident_slot: '  pfn incident_slot(index : Int) : Int do 14000 + index * 2 end',
   sanitation_slot: '  pfn sanitation_slot() : Int do 14100 end',
-  // The browser has no harbour cranes yet.
-  refresh_crane: '  pfn refresh_crane(c : Ur.Sim.City, quay : Int) : Unit do () end',
-  crane_transfer: '  pfn crane_transfer(c : Ur.Sim.City, quay : Int, peer : Int, dwell : Float) : Unit do () end',
+  // A canal crane's four parts, by its quay: the desktop's slots lie past the
+  // browser's poses. Two crane quays 140 parcels apart would share them.
+  crane_slot: '  pfn crane_slot(quay : Int, part : Int) : Int do 15300 + int_mod_euclid(quay, 140) * 4 + part end',
 };
 const functions = new Set();
 function include(name) {
@@ -39,7 +39,7 @@ function include(name) {
 }
 for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 'occupied', 'high_ground',
   'bridge_deck', 'deck_mesh', 'deck_rotation', 'deck_shadow', 'underside_shadow', 'lighting_on', 'sign_parts', 'new_weather',
-  'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh', 'vehicles', 'water_buses', 'incidents', 'sanitation_moment', 'sanitation_shift_indexed', 'sanitation_traffic', 'sanitation_truck', 'empty_sanitation',
+  'daylight', 'fleet', 'food_vehicles', 'citizen_vehicles', 'walker_mesh', 'vehicles', 'water_buses', 'float_ferries', 'incidents', 'sanitation_moment', 'sanitation_shift_indexed', 'sanitation_traffic', 'sanitation_truck', 'empty_sanitation',
   'section_heights', 'section_tunnel', 'road_snap', 'empty_flood', 'flood_probe', 'parcel_water',
   'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand',
   'cloud_bodies', 'cloud_puffs', 'cloud_grid', 'cloud_mesh', 'type_thin', 'type_dark', 'place_clouds',
@@ -84,6 +84,7 @@ const adapters = {
   chunk_commit: 'browser_chunk_commit', slot_voxel: 'browser_voxel', slot_pose: 'browser_pose',
   chunk_free: 'browser_chunk_free', footprint: 'browser_footprint',
   beacon: 'browser_beacon', time: 'browser_time',
+  model_set: 'browser_model_set', chunk_show: 'browser_body_show',
 };
 const emissive = [...definition('palette').matchAll(
   /^(?: +)(\d+) -> Strata\.Blocks\.with_emission\(d, (\d+), (\d+), (\d+), (\d+)\)/gm)];
@@ -184,6 +185,9 @@ ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puf
     fn browser_pose(slot : Int, x : Float, y : Float, z : Float, qx : Float, qy : Float, qz : Float, qw : Float) : Unit = "ur_scene_pose"
     fn browser_fog(near : Float, far : Float) : Unit = "ur_scene_fog"
     fn browser_sun(x : Float, y : Float, z : Float, r : Float, g : Float, b : Float) : Unit = "ur_scene_sun"
+    fn browser_model_store(index : Int, floats : NativeF32Arr, quads : Int) : Int = "ur_scene_model_set"
+    fn browser_instance(words : NativeI32Arr, count : Int) : Unit = "ur_scene_instance"
+    fn browser_body_shown(slot : Int, shown : Int) : Unit = "ur_scene_body_show"
     fn browser_beacon(x : Float, y : Float, z : Float, material : Int) : Unit = "ur_scene_beacon"
     fn browser_time() : Float = "ur_scene_time"
     fn browser_lamp(x : Float, y : Float, z : Float, dx : Float, dz : Float, material : Int) : Unit = "ur_scene_lamp"
@@ -207,9 +211,12 @@ ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puf
     true
   end
   fn browser_chunk_part(partition : Int, words : NativeI32Arr, count : Int) : Bool do
-    browser_part(words, count)
+    -- Partition 3 holds smooth model instances (Strata.Quad.pack_instance0).
+    if partition == 3 do browser_instance(words, count) else browser_part(words, count) end
     true
   end
+  fn browser_model_set(index : Int, floats : NativeF32Arr, quads : Int) : Bool do browser_model_store(index, floats, quads) == 1 end
+  fn browser_body_show(slot : Int, shown : Bool) : Unit do browser_body_shown(slot, if shown do 1 else 0 end) end
   fn browser_chunk_commit() : Bool do true end
   fn browser_chunk_free(slot : Int) : Unit do () end
   fn browser_headlight(x : Float, y : Float, z : Float, dx : Float, dz : Float, material : Int) : Bool do
