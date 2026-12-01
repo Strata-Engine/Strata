@@ -43,7 +43,7 @@ for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 
   'section_heights', 'section_tunnel', 'road_snap', 'empty_flood', 'flood_probe', 'parcel_water',
   'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand',
   'cloud_bodies', 'cloud_puffs', 'cloud_grid', 'cloud_mesh', 'type_thin', 'type_dark', 'place_clouds',
-  'rain_cells_for', 'mountains']) include(name);
+  'rain_cells_for', 'mountains', 'layer_floor', 'utility_mesh']) include(name);
 // The sea's meshers append straight to the browser's buffers. A reef has
 // thousands of faces in a parcel, too many to size a March mesh for.
 const seaFaces = new Set(['seabed_rows', 'top_runs', 'z_runs', 'x_walls', 'sea_wall', 'dry_sand']);
@@ -201,6 +201,7 @@ ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puf
     fn browser_footprint(slot : Int, x : Float, y : Float, z : Float, dx : Float, dz : Float, length : Float, width : Float) : Unit = "ur_scene_footprint"
     fn browser_night() : Int = "ur_scene_night"
     fn browser_failed() : Unit = "ur_scene_failed"
+    fn browser_network(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_network_quads"
   end
   fn browser_chunk_begin(slot : Int, x : Int, y : Int, z : Int, level : Int) : Bool do
     browser_begin(slot, x, y, z, 0)
@@ -227,6 +228,24 @@ ${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puf
   end
 ${adapted.join('\n').replaceAll(/Ur\.AppError\.stop\("[^"]+"\)/g, 'browser_failed()')}
 ${browserMesher()}
+
+  -- The utility network over a utility map layer, as Ur.Scene.layer_tiles
+  -- draws it: each parcel on the network gets its hub and arms, at the layer floor.
+  fn utility_network(c : Ur.Sim.City, st : Ur.Sim.Stats, layer : Int, lot : Int, last : Int) : Unit do
+    if lot >= last || lot >= S.count() || !Ur.Layers.is_utility(layer) do () else
+      if S.get(if layer == 2 do c.grid else c.pipes end, lot) > 0 do
+        let tex = Ur.Layers.material(c, st, layer, lot)
+        if tex >= 0 do
+          let x = lot % S.width() * 32
+          let z = lot / S.width() * 32
+          let floor = layer_floor(c, x, z)
+          let mesh = utility_mesh(c, lot, floor, layer, tex)
+          browser_network(x, floor, z, mesh.words, mesh.quads)
+        else () end
+      else () end
+      utility_network(c, st, layer, lot + 1, last)
+    end
+  end
 
   fn scheduled_walkers(c : Ur.Sim.City, map : Ur.Citizens.WalkMap, roster : Ur.Citizens.Roster) : Unit do
     Ur.Citizens.each_walk(roster, fn (slot, person) ->

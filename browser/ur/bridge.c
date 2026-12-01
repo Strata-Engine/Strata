@@ -633,6 +633,14 @@ EXPORT(ur_plan_clearance) uintptr_t ur_plan_clearance(void) { return (uintptr_t)
 EXPORT(ur_plan_profile) uintptr_t ur_plan_profile(void) { return plan_profile_count ? (uintptr_t)plan_profile : 0; }
 
 static int layer, overlay_count;
+static uint32_t network_count;
+/* Each tool's utility layer (Ur.Layers.utility_tool), written with the catalog. */
+enum { TOOL_LAYERS = 512 };
+static uint8_t tool_layers[TOOL_LAYERS];
+void ur_tool_layer(int64_t tool, int64_t map_layer) {
+    if (tool >= 0 && tool < TOOL_LAYERS) tool_layers[tool] = (uint8_t)map_layer;
+}
+EXPORT(ur_tool_layer_of) int ur_tool_layer_of(int tool) { return tool >= 0 && tool < TOOL_LAYERS ? tool_layers[tool] : 0; }
 static uint8_t layer_colors[2640][4];
 static char layer_legend[512];
 int64_t ur_overlay_layer(void) { return layer; }
@@ -643,6 +651,7 @@ EXPORT(ur_read_layer) int ur_read_layer(int id) {
     layer = id;
     memset(layer_colors, 0, sizeof layer_colors);
     layer_legend[0] = '\0';
+    network_count = 0;
     if (id == 0) return 1;
     overlay_count = id == 38 ? 2640 : 60;
     for (selected = 0; selected < 2640; selected += overlay_count) run_command(LAYER_COMMAND);
@@ -971,6 +980,17 @@ void ur_mesh_face(void *mesh, int64_t quad, int64_t word0, int64_t word1) {
     words[2 * quad] = (uint32_t)word0;
     words[2 * quad + 1] = (uint32_t)word1;
 }
+
+/* The utility network over a utility map layer (Ur.BrowserScene.utility_network). */
+enum { NETWORK_LIMIT = 131072 };
+static uint32_t network_words[NETWORK_LIMIT][8];
+void ur_network_quads(int64_t x, int64_t y, int64_t z, const void *array, int64_t count) {
+    const uint32_t *words = (const uint32_t *)((const char *)array + 32);
+    for (int64_t i = 0; i < count && network_count < NETWORK_LIMIT; i++)
+        write_quad(network_words[network_count++], (uint32_t)x, (uint32_t)y, (uint32_t)z, words[2 * i], words[2 * i + 1]);
+}
+EXPORT(ur_network_ptr) uintptr_t ur_network_ptr(void) { return (uintptr_t)network_words; }
+EXPORT(ur_network_count) unsigned ur_network_count(void) { return network_count; }
 
 void ur_scene_water(int64_t x, int64_t y, int64_t z, const void *mesh, int64_t count) {
     if (count < 0 || count > WATER_LIMIT - water_count) __builtin_trap();

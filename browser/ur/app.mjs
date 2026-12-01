@@ -604,7 +604,7 @@ try {
       chooseTool(next);
     } else if (next) {
       selected = next;
-      if (selected.kind === 6 && selected.tool !== tunnelLayer) showLayer(selected);
+      if (cardLayer(selected)) showLayer(selected);
     }
     details.refresh();
   }
@@ -905,10 +905,25 @@ try {
     rebuildScene();
   }
 
+  // A map layer card shows its layer; a utility tool shows the network it
+  // builds (water, sewer or power), as the desktop does.
+  function cardLayer(card) {
+    if (!card) return 0;
+    if (card.kind === 6) return card.tool === tunnelLayer ? 0 : card.tool;
+    return founded ? core.ur_tool_layer_of(card.tool) : 0;
+  }
+  function showNetwork() {
+    const count = core.ur_network_count();
+    render.desktop.network?.(new Uint32Array(core.memory.buffer, core.ur_network_ptr(), count * 8).slice());
+  }
+  function hideNetwork() { render.desktop.network?.(new Uint32Array(0)); }
+
   function showLayer(card) {
-    if (card.tool !== 0 && core.ur_read_layer(card.tool)) {
+    const id = cardLayer(card);
+    if (id !== 0 && core.ur_read_layer(id)) {
+      showNetwork();
       layerColors = new Uint8Array(core.memory.buffer, core.ur_layer_colors(), width * depth * 4).slice();
-      if (card.tool === 7) {
+      if (id === 7) {
         for (let offset = 0; offset < layerColors.length; offset += 4) {
           if (layerColors[offset + 3]) layerColors.set([167, 121, 213], offset);
         }
@@ -919,12 +934,13 @@ try {
         29: 'Gray: light wind · Blue: moderate wind · Amber: strong wind',
         38: 'Pale blue: lighter rain · Deeper blue: heavier rain',
       };
-      layerLegend.textContent = parcelLegend[card.tool] ?? readString(core, core.ur_layer_legend());
+      layerLegend.textContent = parcelLegend[id] ?? readString(core, core.ur_layer_legend());
       layerLegend.hidden = !layerLegend.textContent;
     } else {
       layerColors = null;
+      hideNetwork();
       layerLegend.hidden = true;
-      if (card.tool !== 0) status.textContent = `${card.name} is unavailable in the browser.`;
+      if (card.kind === 6 && card.tool !== 0) status.textContent = `${card.name} is unavailable in the browser.`;
     }
   }
 
@@ -1154,7 +1170,8 @@ try {
     const cutawayCard = card?.group === 7 && card.tool === tunnelLayer;
     setCutaway(cutawayCard || (tunnelCutaway && (card?.kind === 2 || card?.tool === 54)));
     layerLegend.hidden = !tunnelCutaway;
-    if (card?.kind === 6 && !cutawayCard) showLayer(card);
+    if (cardLayer(card) && !cutawayCard) showLayer(card);
+    else hideNetwork();
     showPlanOptions();
     updatePlanActions();
     details.refresh();

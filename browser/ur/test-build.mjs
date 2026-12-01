@@ -178,6 +178,16 @@ const colors = bytes(core.ur_layer_colors(), count * 4);
 assert.ok(colors[roadStart * 4 + 3] > 0, 'traffic layer omitted the built road');
 assert.equal(colors[sea * 4 + 3], 0, 'traffic layer tinted the sea');
 assert.notEqual(string(core.ur_layer_legend()), '', 'traffic layer omitted its legend');
+assert.equal(core.ur_network_count(), 0, 'the traffic layer drew a utility network');
+
+// Water tools open the water layer, which draws the pipes as the desktop does.
+assert.deepEqual([18, 17, 4, 53].map(tool => core.ur_tool_layer_of(tool)), [1, 31, 2, 0]);
+assert.equal(core.ur_read_layer(1), 1);
+const pipeQuads = new Uint32Array(core.memory.buffer, core.ur_network_ptr(), core.ur_network_count() * 8);
+assert.ok(pipeQuads.length > 0, 'the water layer drew no pipes');
+const pipeLots = new Set();
+for (let i = 0; i < pipeQuads.length; i += 8) pipeLots.add(pipeQuads[i + 4] / 32 + 60 * pipeQuads[i + 6] / 32);
+for (const tile of water.applied.tiles) assert.ok(pipeLots.has(tile), `no pipe drawn on parcel ${tile}`);
 assert.equal(core.ur_read_layer(35), 0, 'cutaway is a 3D scene, not a parcel overlay');
 assert.equal(core.ur_read_layer(0), 1);
 assert.ok(bytes(core.ur_layer_colors(), count * 4).every(byte => byte === 0));
