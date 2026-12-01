@@ -40,19 +40,25 @@ static Array *allocate(int64_t length, int64_t kind, size_t width) {
  * a per-element copy in a hot loop. */
 uint64_t native_arr_copied_bytes;
 
-#define ARRAY_OPS(name, type, value_type, kind)                                            \
-    Array *native_##name##_arr_make(int64_t len, value_type value) {               \
+/* March's freestanding runtime supplies the Int and Float arrays, user panic,
+ * the 128-bit multiply and Float boxes itself since March #1372. These
+ * definitions are weak, so a runtime that has them wins and one that predates
+ * them links these instead. The I32, U8 and F32 arrays are Strata's alone. */
+#define SHARED __attribute__((weak))
+
+#define ARRAY_OPS(name, type, value_type, kind, linkage)                                   \
+    linkage Array *native_##name##_arr_make(int64_t len, value_type value) {       \
         Array *a = allocate(len, kind, sizeof(type));                          \
         type *data = (type *)(a + 1);                                          \
         for (int64_t i = 0; i < len; i++) data[i] = (type)value;                 \
         return a;                                                             \
     }                                                                         \
-    int64_t native_##name##_arr_length(const Array *a) { return a->length; }     \
-    value_type native_##name##_arr_get(const Array *a, int64_t i) {                \
+    linkage int64_t native_##name##_arr_length(const Array *a) { return a->length; } \
+    linkage value_type native_##name##_arr_get(const Array *a, int64_t i) {        \
         if (i < 0 || i >= a->length) __builtin_trap();                           \
         return ((const type *)(a + 1))[i];                                     \
     }                                                                         \
-    Array *native_##name##_arr_set(Array *a, int64_t i, value_type value) {          \
+    linkage Array *native_##name##_arr_set(Array *a, int64_t i, value_type value) {  \
         if (i < 0 || i >= a->length) __builtin_trap();                           \
         if (a->refs != 1) {                                                    \
             Array *copy = allocate(a->length, kind, sizeof(type));              \
@@ -65,11 +71,11 @@ uint64_t native_arr_copied_bytes;
         return a;                                                             \
     }
 
-ARRAY_OPS(int, int64_t, int64_t, 0)
-ARRAY_OPS(float, double, double, 1)
-ARRAY_OPS(i32, int32_t, int64_t, 3)
-ARRAY_OPS(u8, uint8_t, int64_t, 4)
-ARRAY_OPS(f32, float, double, 2)
+ARRAY_OPS(int, int64_t, int64_t, 0, SHARED)
+ARRAY_OPS(float, double, double, 1, SHARED)
+ARRAY_OPS(i32, int32_t, int64_t, 3, )
+ARRAY_OPS(u8, uint8_t, int64_t, 4, )
+ARRAY_OPS(f32, float, double, 2, )
 
 int64_t native_int_arr_sum(const Array *a) {
     const int64_t *data = (const int64_t *)(a + 1);
@@ -78,7 +84,7 @@ int64_t native_int_arr_sum(const Array *a) {
     return total;
 }
 
-_Noreturn void march_panic_user(void *message) {
+SHARED _Noreturn void march_panic_user(void *message) {
     (void)message;
     __builtin_trap();
 }
@@ -86,7 +92,7 @@ _Noreturn void march_panic_user(void *message) {
 /* Clang lowers March's checked i64 multiplication to a widened multiply.
  * Build the result from 32-bit limbs so this freestanding helper does not
  * itself depend on compiler-rt. */
-__uint128_t __multi3(__uint128_t a, __uint128_t b) {
+SHARED __uint128_t __multi3(__uint128_t a, __uint128_t b) {
     uint64_t x = (uint64_t)a, y = (uint64_t)b;
     uint64_t x0 = (uint32_t)x, x1 = x >> 32;
     uint64_t y0 = (uint32_t)y, y1 = y >> 32;
@@ -106,13 +112,13 @@ typedef struct {
     double value;
 } FloatBox;
 
-void *march_alloc_float(double value) {
+SHARED void *march_alloc_float(double value) {
     FloatBox *box = allocate_scalar(sizeof(*box));
     *box = (FloatBox){ .refs = 1, .tag = -3, .value = value };
     return box;
 }
 
-double march_unbox_float(const void *box) {
+SHARED double march_unbox_float(const void *box) {
     return ((const FloatBox *)box)->value;
 }
 
