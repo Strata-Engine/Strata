@@ -138,9 +138,15 @@ compact city with an overpass and active commuters. This preset starts at
 09:00 and cycles through 24 street hours in 24 real seconds.
 
 The build uses Ur’s desktop terrain, architecture, packed quads, textures,
-deck meshes, vehicle poses, and pedestrian gait. Overpasses and canal arches are
+deck meshes, vehicle poses, and pedestrian gait. Wind turbines turn, and ferries,
+canal boats and water buses run their routes; they sit level on the water, and
+harbour cranes are not drawn. Police, fire and ambulance vehicles answer the
+month's calls with flashing beacons that light the street, and the trash truck
+runs its round. Overpasses and canal arches are
 smooth meshes; an overpass carries its street's own cross-section. The view draws
-a pixel for every screen pixel, up to a 4K budget. WebGPU uses the desktop
+a pixel for every screen pixel, up to a 4K budget, and steps down to as little
+as half that resolution while the GPU takes over 14 ms a frame (back up under
+7.5 ms). WebGPU uses the desktop
 texture filtering, junction geometry and signal phases. Sunlight traces the
 terrain and posed deck voxel volumes on the GPU, then reuses and refines the visibility samples across frames. Powered streetlights,
 windows, and vehicle headlights use the desktop lighting formulas. The WebGPU

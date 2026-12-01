@@ -14,17 +14,48 @@ export const trafficCamera = Object.freeze({ cx: 94, cz: 147, zoom: 38, yaw: 0.5
 // The 3D view draws a pixel for every screen pixel, so voxel edges stay sharp,
 // up to a budget that holds the frame rate on large displays. Null when hidden.
 export const pixelBudget = 3840 * 2160;
-export function drawingSize(width, height, ratio, budget = pixelBudget) {
+// [step] shrinks the view below that when frames run late (resolutionGovernor).
+export function drawingSize(width, height, ratio, budget = pixelBudget, step = 1) {
   if (!width || !height) return null;
-  const scale = Math.min(ratio, Math.sqrt(budget / (width * height)));
+  const scale = Math.min(ratio, Math.sqrt(budget / (width * height))) * step;
   return [Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale))];
+}
+
+// The fractions of full resolution a slow GPU steps down through.
+export const resolutionSteps = [1, 0.85, 0.7, 0.6, 0.5];
+// Picks a resolution step from the GPU's time a frame: a step down when the
+// median frame takes over [slow] ms, a step up when it takes under [fast] ms,
+// which leaves room for the larger frame (each step up draws at most 1.45x the
+// pixels). It decides only once [settle] frames have passed since the last
+// change, over the latest [window] of them, so it does not flicker.
+export function resolutionGovernor({ slow = 14, fast = 7.5, window = 60, settle = 90 } = {}) {
+  const samples = [];
+  let step = 0, since = 0;
+  return {
+    get step() { return step; },
+    get scale() { return resolutionSteps[step]; },
+    // Records a frame's GPU time; true when the step changed.
+    record(ms) {
+      samples.push(ms);
+      if (samples.length > window) samples.shift();
+      if (++since < settle) return false;
+      const median = [...samples].sort((a, b) => a - b)[samples.length >> 1];
+      const next = median > slow ? Math.min(step + 1, resolutionSteps.length - 1)
+        : median < fast ? Math.max(step - 1, 0) : step;
+      if (next === step) return false;
+      step = next;
+      since = 0;
+      samples.length = 0;
+      return true;
+    },
+  };
 }
 
 // Match [canvas]'s drawing buffer to the screen, reporting whether it changed.
 // A canvas marked fixed, as the desktop comparison views are, keeps its own size.
-export function fitCanvas(canvas) {
+export function fitCanvas(canvas, step = 1) {
   if (canvas.dataset.fixed) return false;
-  const size = drawingSize(canvas.clientWidth, canvas.clientHeight, globalThis.devicePixelRatio || 1);
+  const size = drawingSize(canvas.clientWidth, canvas.clientHeight, globalThis.devicePixelRatio || 1, pixelBudget, step);
   if (!size || (canvas.width === size[0] && canvas.height === size[1])) return false;
   [canvas.width, canvas.height] = size;
   return true;

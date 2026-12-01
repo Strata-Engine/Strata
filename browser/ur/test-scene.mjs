@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
-import { cameraProjection, drawingSize, parcelRay, trafficCamera } from './camera.mjs';
+import { cameraProjection, drawingSize, parcelRay, resolutionGovernor, trafficCamera } from './camera.mjs';
 import { drawVisibleSceneRanges, halfSize, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
@@ -60,6 +60,20 @@ const [wide, tall] = drawingSize(2560, 1440, 2);
 assert.ok(wide * tall <= 3840 * 2160 && wide * tall > 3830 * 2155, 'a larger display stays within a 4K budget');
 assert.ok(Math.abs(wide / tall - 16 / 9) < 0.01, 'the budget keeps the shape of the view');
 assert.equal(drawingSize(0, 0, 2), null, 'a hidden view keeps its buffer');
+// A slow GPU steps the resolution down, a fast one back up, without flicker.
+assert.deepEqual(drawingSize(1000, 500, 2, undefined, 0.5), [1000, 500]);
+const governor = resolutionGovernor();
+const feed = (ms, frames) => { let changes = 0; for (let i = 0; i < frames; i++) changes += governor.record(ms); return changes; };
+assert.equal(feed(10, 300), 0, 'a frame within budget keeps full resolution');
+assert.equal(feed(25, 29), 0, 'a step waits until half the recent frames are slow');
+assert.equal(feed(25, 1), 1);
+assert.equal(governor.scale, 0.85);
+assert.equal(feed(25, 89), 0, 'the next step waits for frames at the new size');
+feed(25, 1000);
+assert.equal(governor.scale, 0.5, 'the lowest step holds');
+assert.equal(feed(10, 300), 0, 'a frame between the thresholds holds the step');
+feed(5, 1000);
+assert.equal(governor.scale, 1, 'a fast GPU returns to full resolution');
 // Sky light is traced at every other pixel, the last row and column included.
 assert.deepEqual(halfSize(1801, 1240), [901, 620]);
 
@@ -220,7 +234,7 @@ assert.equal(core.ur_overpass(0, 1), 0, 'accepted an invalid crossing');
 
 const drivers = new Map(), walkers = new Map();
 const times = [];
-let headlights = 0, warmBytes, copied = 0;
+let headlights = 0, warmBytes, copied = 0, staleAir = 0;
 for (let f = 0; f < 1440; f++) {
   const time = f * 0.05;
   const hour = (9 + time) % 24;
@@ -228,6 +242,7 @@ for (let f = 0; f < 1440; f++) {
   const count = core.ur_scene_frame(time, 0.05, (9 + time) * 0.075);
   times.push(performance.now() - start);
   copied += core.ur_frame_copied_bytes();
+  staleAir += core.ur_frame_air_stale();
   const light = new Float32Array(core.memory.buffer, core.ur_scene_light(), 12);
   if (hour >= 18 || hour < 6) headlights = Math.max(headlights, light[10]);
   else assert.equal(light[10], 0);
@@ -253,7 +268,31 @@ assert.ok(headlights > 0, 'night traffic had no headlights');
 // step still copies its lane arrays on some frames.
 const copiedKiB = Math.round(copied / times.length / 1024);
 assert.ok(copiedKiB < 1024, `a street frame copied ${copiedKiB} KiB of arrays on average`);
+// The day's air and rain cells are kept with the sky, so the weather builds them
+// once, not every frame.
+assert.ok(staleAir <= 1, `${staleAir} frames rebuilt the day's air`);
 assert.equal(core.memory.buffer.byteLength, warmBytes, 'WASM memory grew during the final day');
+// A wind turbine's rotor is a posed body drawn every frame, turning.
+const windy = await instantiateUr(readFileSync(path));
+assert.equal(windy.ur_step(-3, 0), 1);
+const windySaves = bindSaves(windy);
+const windyCity = JSON.parse(new TextDecoder().decode(windySaves.save({ cx: 94, cz: 147, zoom: 38, yaw: 0.5 })));
+const turbineLot = windyCity.game.city.heights.findIndex((h, lot) => h > 0 && !windyCity.game.city.roads[lot] &&
+  !windyCity.game.city.buildings[lot] && !windyCity.game.city.zones[lot]);
+assert.ok(turbineLot >= 0, 'the traffic city has an open lot for a turbine');
+windyCity.game.city.plants[turbineLot] = 12;
+windySaves.load(new TextEncoder().encode(JSON.stringify(windyCity)));
+const rotorSlot = 4 * 2640 + 40 + turbineLot, rotorAngles = new Set();
+for (let f = 0; f < 20; f++) {
+  const count = windy.ur_scene_frame(f * 0.05, 0.05, 0.9 + f * 0.004);
+  const words = new Uint32Array(windy.memory.buffer, windy.ur_scene_ptr(), count * 8);
+  let rotor = 0;
+  for (let i = 0; i < words.length; i += 8) if (words[i + 7] - 1 === rotorSlot) rotor++;
+  assert.ok(rotor > 0, 'the turbine rotor is drawn');
+  rotorAngles.add([...new Float32Array(windy.memory.buffer, windy.ur_scene_poses() + (rotorSlot + 1) * 32, 8)].join());
+}
+assert.ok(rotorAngles.size > 10, 'the turbine rotor turns');
+
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,
   p95Ms: times[Math.floor(times.length * 0.95)].toFixed(2), wasmMiB: (warmBytes / (1024 * 1024)).toFixed(2) });

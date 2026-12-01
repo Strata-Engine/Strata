@@ -250,6 +250,16 @@ for (const dock of [23 * 60 + 8, 23 * 60 + 9]) {
 assert.ok(polluted.fish.some(stock => stock > 0), 'healthy water provides fish that can recolonize the bay');
 assert.equal(scenarios.ur_step(0, 0), 1);
 assert.ok(save(scenarios).game.city.pollution[23 * 60 + 10] > 0, 'the connected outfall adds to bay pollution');
+// After a month the city has had calls: their vehicles drive to them through the day.
+let callFrames = 0;
+for (let f = 0; f < 720; f++) {
+  const count = scenarios.ur_scene_frame(f * 0.05, 0.05, f * 0.0025, 0, 0.016);
+  const words = new Uint32Array(scenarios.memory.buffer, scenarios.ur_scene_ptr(), count * 8);
+  for (let i = 7; i < words.length; i += 8) {
+    if (words[i] - 1 >= 14000 && words[i] - 1 < 14100) { callFrames++; break; }
+  }
+}
+assert.ok(callFrames > 0, 'emergency vehicles answer the month\'s calls');
 
 assert.equal(scenarios.ur_start_region(7, 2, 4, 2, 32, 2, 2, 2, 2), 1);
 assert.equal(snapshot(scenarios).info[0], -1, 'seeded sandbox creation still starts unclaimed');

@@ -5,14 +5,19 @@ mod UrBrowser do
   alias Ur.BrowserScene as Scene
   alias Ur.Citizens as Citizens
   -- The sky drawn, kept through edits: easing weather, drifted clouds and the mountains they part round.
-  type DrawnSky = { weather : Strata.Weather.Weather, offset : (Float, Float), peaks : List(Ur.BrowserScene.Peak) }
+  -- The day's air and rain cells (Ur.Sim.ensure_dawn) ride with it: the city
+  -- stored has them only once a day settles, and the weather drawn every frame
+  -- would rebuild them each frame.
+  type DrawnSky = { weather : Strata.Weather.Weather, offset : (Float, Float), peaks : List(Ur.BrowserScene.Peak),
+    air : Ur.Air.Air, storms : List(Ur.Rain.Cell) }
   type Motion = { stats : Ur.Sim.Stats, citizens : Ur.Citizens.Roster, walk : Ur.Citizens.WalkMap, fleet : List(Ur.Fleet.Run),
     routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), sky : DrawnSky,
-    eruption : Ur.Session.Eruption, shade_hour : Int }
+    eruption : Ur.Session.Eruption, shade_hour : Int, lifts : List(Ur.Lift.Vessel) }
   type CoastWork = SurveyCoast(Ur.Ocean.FieldWork) | MeasureCoast(Ur.Ocean.Field)
 
   extern "ur_browser" : Cap(IO.Foreign) do
     fn command() : Int = "ur_command"
+    fn report_stale_air(stale : Int) : Unit = "ur_report_stale_air"
     fn city_name_entropy() : Int = "ur_city_name_entropy"
     fn publish_city_name(name : String) : Unit = "ur_publish_city_name"
     fn crossing_built(success : Int) : Unit = "ur_crossing_built"
@@ -187,7 +192,8 @@ mod UrBrowser do
   end
 
   pfn new_sky(c : Ur.Sim.City) : DrawnSky do
-    { weather: Scene.new_weather(c, CitySim.current_weather(c)), offset: (0.0, 0.0), peaks: Scene.mountains(c) }
+    { weather: Scene.new_weather(c, CitySim.current_weather(c)), offset: (0.0, 0.0), peaks: Scene.mountains(c),
+      air: c.air, storms: c.storms }
   end
 
   fn init_motion(c : Ur.Sim.City, previous : List(Ur.Citizens.Citizen), saved : Option(List(Ur.Citizens.EvacuationTrip)),
@@ -206,10 +212,11 @@ mod UrBrowser do
       None -> Citizens.refresh_with(c, previous, st.routes, st.people, st.job_matches)
     end
     publish_eruption(c, eruption)
+    let food = Ur.Food.producer_traffic(c, st)
     publish_motion(c, { stats: st, citizens: Citizens.index(c, citizens, calendar_clock(c, clock)),
       walk: Citizens.walk_map(c), fleet: Nil,
       routes: Ur.Fleet.routes_with(c, st.running_transit, st.buses),
-      food: Ur.Food.producer_traffic(c, st), sky: match sky do
+      food: food, lifts: Ur.Lift.routes(c, food), sky: match sky do
         Some(kept) -> kept
         None -> new_sky(c)
       end,
@@ -283,9 +290,14 @@ mod UrBrowser do
     let drift = dt *. int_to_float(CitySim.wind_speed_on_day(CitySim.today(c))) /. 3.6
     let offset = (offset_x +. Math.cos(heading) *. drift, offset_z +. Math.sin(heading) *. drift)
     let weather = Strata.Weather.step_eased(Strata.Weather.want(m.sky.weather, Scene.sky_for(c, CitySim.current_weather(c))), weather_dt(), dt)
-    let m = { m with sky: { m.sky with weather: weather, offset: offset } }
+    let today = CitySim.today(c)
+    let stale = c.air.day != today && m.sky.air.day != today
+    let dawn = if c.air.day == today do c else if !stale do { c with air: m.sky.air, storms: m.sky.storms }
+      else CitySim.ensure_dawn(c) end end
+    report_stale_air(if stale do 1 else 0 end)
+    let m = { m with sky: { m.sky with weather: weather, offset: offset, air: dawn.air, storms: dawn.storms } }
     Scene.daylight(clock, weather)
-    Scene.weather_frame(weather, clock, offset, m.sky.peaks, c)
+    Scene.weather_frame(weather, clock, offset, m.sky.peaks, dawn)
     let sea = Ur.Sea.state_at(c, clock)
     publish_sea(sea.wind_x, sea.wind_z, sea.height, sea.whitecaps)
     if c.harbour < 0 do save_motion(m) else
@@ -293,6 +305,17 @@ mod UrBrowser do
       let cutaway = scene_cut_side() > 0
       Scene.food_vehicles(c, m.food, Nil, time, 0, cutaway)
       Scene.fleet(c, m.fleet, Nil, cutaway)
+      -- Every dynamic body is drawn afresh each frame, so each is meshed again
+      -- (refresh). A turbine's angle runs from the street clock.
+      let _ = Scene.vehicles(c, c, NativeArray.make_f32(CitySim.count(), 0.0), time, clock, time, true, 0)
+      Scene.water_buses(c, m.lifts, Nil, true)
+      -- Police, fire and ambulance calls, and the trash truck on its round.
+      let roads = Scene.incidents(c, int_to_float(c.calendar_day) *. CitySim.day_seconds() +. clock,
+        CitySim.regional_wind(c), time, cutaway, Ur.Lift.empty_service_frame())
+      let moment = Scene.sanitation_moment(c, clock)
+      let shift = Scene.sanitation_shift_indexed(c, clock, Scene.empty_sanitation(), moment, m.citizens)
+      let (moment, _) = Scene.sanitation_traffic(c, moment, shift.driver, roads)
+      Scene.sanitation_truck(c, moment, shift.driver, hour >= 18 || hour < 6, cutaway)
       Scene.citizen_vehicles(c, m.walk, Citizens.visible_actors(m.citizens), Nil, hour >= 18 || hour < 6, false, cutaway)
       Scene.scheduled_walkers(c, m.walk, m.citizens)
       publish_motion(c, m)
