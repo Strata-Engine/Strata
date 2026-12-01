@@ -150,7 +150,10 @@ Overpasses and canal arches are
 smooth meshes; an overpass carries its street's own cross-section. The view draws
 a pixel for every screen pixel, up to a 4K budget, and steps down to as little
 as half that resolution while the GPU takes over 14 ms a frame (back up under
-7.5 ms). WebGPU uses the desktop
+7.5 ms). While the game is paused and nothing the solid pass draws has changed
+for 72 frames, WebGPU keeps that pass's colour and depth and copies them back
+each frame instead of drawing it (6.1 to 2.6 ms of GPU time a paused frame on
+an M3 Max at 3456x2000); water, clouds, sprites and rain still draw over it. WebGPU uses the desktop
 texture filtering, junction geometry and signal phases. Sunlight traces the
 terrain and posed deck voxel volumes on the GPU, then reuses and refines the visibility samples across frames. Powered streetlights,
 windows, and vehicle headlights use the desktop lighting formulas. The WebGPU

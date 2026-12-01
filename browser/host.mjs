@@ -17,8 +17,8 @@ export async function requestWebGPUDevice() {
   return adapter ? adapter.requestDevice() : null;
 }
 
-export function configureWebGPUCanvas(context, device, format, viewFormats = []) {
-  context.configure({ device, format, viewFormats });
+export function configureWebGPUCanvas(context, device, format, viewFormats = [], usage = undefined) {
+  context.configure(usage === undefined ? { device, format, viewFormats } : { device, format, viewFormats, usage });
   return context;
 }
 

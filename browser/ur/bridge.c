@@ -1047,8 +1047,11 @@ void ur_scene_beacon(double x, double y, double z, int64_t material) {
 static double scene_seconds, scene_step;
 double ur_scene_time(void) { return scene_seconds; }
 double ur_scene_real_step(void) { return scene_step; }
-/* The same clock under a second name: two March modules cannot bind one C symbol. */
-double ur_wildlife_time(void) { return scene_seconds; }
+/* Wildlife's clock: real seconds while the streets run, standing still while
+ * they are paused, as the desktop's water clock does. */
+static double wildlife_seconds, wildlife_step;
+double ur_wildlife_time(void) { return wildlife_seconds; }
+double ur_wildlife_step(void) { return wildlife_step; }
 /* The camera the next frame is drawn from, for the wildlife it shows. */
 static double view_values[5] = { 0, 0, 1000, 1.6, 0 };
 EXPORT(ur_set_view) void ur_set_view(double x, double z, double zoom, double aspect, double yaw) {
@@ -1758,6 +1761,8 @@ EXPORT(ur_scene_frame) uint32_t ur_scene_frame(double time, double dt, double ph
     weather_dt = __builtin_isfinite(real) && real > 0 ? (real < 0.25 ? real : 0.25) : 0;
     scene_step = weather_dt;
     scene_seconds += weather_dt;
+    wildlife_step = dt > 0 ? weather_dt : 0;
+    wildlife_seconds += wildlife_step;
     if (emergency_flags && desktop_paused) {
         time = traffic_time;
         dt = 0;

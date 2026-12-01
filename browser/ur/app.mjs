@@ -1,4 +1,4 @@
-import { makeRenderer } from './render.mjs?v=25';
+import { makeRenderer } from './render.mjs?v=26';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=5';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
@@ -581,7 +581,8 @@ try {
       const { stats, parcels } = snapshot();
       updateCaption(stats[1]);
       updateEruptionMap();
-      render(parcels, stats[0], hovered, landing, camera, { preview, layerColors, eruption, inspectedLot: detailsSelection() });
+      render(parcels, stats[0], hovered, landing, camera,
+        { preview, layerColors, eruption, inspectedLot: detailsSelection(), paused: step === 0 });
     } catch (error) {
       animationFailed = true;
       status.textContent = error.message;
