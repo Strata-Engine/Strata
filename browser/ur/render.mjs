@@ -1,4 +1,4 @@
-import { desktopRenderer } from './desktop-render.mjs?v=19';
+import { desktopRenderer } from './desktop-render.mjs?v=20';
 import { webglRenderer } from './webgl-render.mjs?v=8';
 import { cameraProjection, fitCanvas, resolutionGovernor } from './camera.mjs?v=5';
 import { configureWebGPUCanvas, requestWebGPUDevice, withDeadline } from '../host.mjs';

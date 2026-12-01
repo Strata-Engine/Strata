@@ -1,4 +1,4 @@
-import { makeRenderer } from './render.mjs?v=24';
+import { makeRenderer } from './render.mjs?v=25';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=5';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
@@ -8,7 +8,7 @@ import { autosaveSlot, captureSaveThumbnail, describeSavedCity, listSavedCities,
   maxCityFileBytes, maxSaveBytes, readSavedCity, savePayload, withSavePreview, writeSavedCity } from './city-save.mjs';
 import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, readCalendar, readOverview, withDeadline } from './core.mjs?v=9';
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
-import { archVertices, archRecordWords, joinWords, windSector } from './water.mjs';
+import { archVertices, archRecordWords, joinWords, spriteVertices, windSector } from './water.mjs';
 import { weatherFloats } from './weather.mjs';
 
 const canvas = document.querySelector('#world');
@@ -530,6 +530,8 @@ try {
     }
     render.desktop.weather(new Float32Array(core.memory.buffer, core.ur_weather(), weatherFloats));
     render.desktop.clouds(new Float32Array(core.memory.buffer, core.ur_cloud_poses(), core.ur_cloud_count() * 8));
+    render.desktop.sprites?.(spriteVertices(new Float32Array(core.memory.buffer, core.ur_scene_sprites_ptr(),
+      core.ur_scene_sprite_count() * archRecordWords)));
     render.desktop.movingModels?.(archVertices(new Float32Array(core.memory.buffer, core.ur_scene_models_ptr(),
       core.ur_scene_model_count() * archRecordWords)));
     render.desktop.frame(new Uint32Array(memory, core.ur_scene_ptr(), count * 8), light,

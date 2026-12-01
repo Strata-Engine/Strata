@@ -1062,6 +1062,8 @@ double ur_view_yaw(void) { return view_values[4]; }
 /* Whether the wildlife meshes are kept (sv_body_begin) yet: once a module. */
 static int wildlife_kept;
 int64_t ur_wildlife_ready(void) { int64_t ready = wildlife_kept; wildlife_kept = 1; return ready; }
+static int ash_kept;
+int64_t ur_ash_ready(void) { int64_t ready = ash_kept; ash_kept = 1; return ready; }
 
 static void write_static_lamp(unsigned slot, int64_t x, int64_t y, int64_t z, unsigned voxel, int64_t material) {
     if (slot >= SCENE_LIMIT) __builtin_trap();
@@ -1410,6 +1412,8 @@ typedef struct {
 } KeptBody;
 static KeptBody kept[KEPT_BODIES];
 static uint32_t kept_quads[KEPT_QUADS][2], kept_quad_end;
+/* Which quads are in the translucent partition (steam, ash), drawn as sprites. */
+static uint8_t kept_translucent[KEPT_QUADS];
 static float kept_models[KEPT_MODEL_QUADS][21];
 static uint32_t kept_model_end;
 static KeptBody *capturing_body;
@@ -1434,26 +1438,48 @@ static uint32_t kept_pose(const KeptBody *body) { return KEPT_POSE_FIRST + (uint
 static void move_down(uint32_t *to, const uint32_t *from, size_t n) {
     for (size_t i = 0; i < n; i++) to[i] = from[i];
 }
-/* Move every other body's quads and models down over what [skip] held. */
-static void compact_kept(const KeptBody *skip) {
-    uint32_t quad_end = 0, model_end = 0;
+/* Bodies in the order their quads (or models) lie in the store, so moving each
+ * down never overwrites one not yet moved. */
+static unsigned kept_order[KEPT_BODIES];
+static unsigned order_kept(int models) {
+    unsigned n = 0;
     for (unsigned i = 0; i < KEPT_BODIES; i++) {
-        KeptBody *body = &kept[i];
-        if (!body->used || body == skip) continue;
-        move_down(kept_quads[quad_end], kept_quads[body->quad], body->quads * 2u);
-        body->quad = quad_end; quad_end += body->quads;
-        move_down((uint32_t *)kept_models[model_end], (const uint32_t *)kept_models[body->model], body->models * 21u);
-        body->model = model_end; model_end += body->models;
+        if (!kept[i].used) continue;
+        uint32_t at = models ? kept[i].model : kept[i].quad;
+        unsigned j = n++;
+        for (; j > 0 && (models ? kept[kept_order[j - 1]].model : kept[kept_order[j - 1]].quad) > at; j--)
+            kept_order[j] = kept_order[j - 1];
+        kept_order[j] = i;
     }
-    kept_quad_end = quad_end;
-    kept_model_end = model_end;
+    return n;
+}
+/* Close the gaps re-uploaded and freed bodies left. */
+static void compact_kept(void) {
+    uint32_t end = 0;
+    for (unsigned k = 0, n = order_kept(0); k < n; k++) {
+        KeptBody *body = &kept[kept_order[k]];
+        move_down(kept_quads[end], kept_quads[body->quad], body->quads * 2u);
+        for (uint32_t q = 0; q < body->quads; q++) kept_translucent[end + q] = kept_translucent[body->quad + q];
+        body->quad = end; end += body->quads;
+    }
+    kept_quad_end = end;
+    end = 0;
+    for (unsigned k = 0, n = order_kept(1); k < n; k++) {
+        KeptBody *body = &kept[kept_order[k]];
+        move_down((uint32_t *)kept_models[end], (const uint32_t *)kept_models[body->model], body->models * 21u);
+        body->model = end; end += body->models;
+    }
+    kept_model_end = end;
 }
 
+/* A body is appended to the store; the store is compacted when it runs short. */
+enum { KEPT_QUAD_ROOM = 32768, KEPT_MODEL_ROOM = 4096 };
 static int64_t begin_kept(int64_t slot, int posed, int32_t x, int32_t y, int32_t z) {
     KeptBody *body = kept_body(slot, 1);
     if (!body) __builtin_trap();
     body->quads = body->models = 0;
-    compact_kept(body);
+    if (kept_quad_end > KEPT_QUADS - KEPT_QUAD_ROOM || kept_model_end > KEPT_MODEL_QUADS - KEPT_MODEL_ROOM)
+        compact_kept();
     body->quad = kept_quad_end;
     body->model = kept_model_end;
     body->posed = (uint8_t)posed;
@@ -1498,6 +1524,7 @@ int64_t sv_chunk_part(int64_t part, const void *array, int64_t count) {
     }
     if (kept_quad_end + (uint64_t)count > KEPT_QUADS) __builtin_trap();
     memcpy(kept_quads[kept_quad_end], words, (size_t)count * sizeof kept_quads[0]);
+    for (int64_t i = 0; i < count; i++) kept_translucent[kept_quad_end + i] = part == 2;
     kept_quad_end += (uint32_t)count;
     body->quads += (uint32_t)count;
     return 1;
@@ -1524,11 +1551,100 @@ void sv_slot_pose(int64_t slot, double x, double y, double z, double qx, double 
 }
 void sv_beacon(double x, double y, double z, int64_t material) { ur_scene_beacon(x, y, z, material); }
 double sv_time(void) { return ur_scene_time(); }
+/* Spray (Vk.spray): droplets thrown from a point, falling and fading, as the
+ * desktop's spray ring keeps them (strata_vk.c sv_spray), drawn as sprites. */
+enum { SPRAY_LIMIT = 2048, SPRITE_LIMIT = 6144 };
+typedef struct { float x, y, z, born, vx, vy, vz, life, size, tex; } Droplet;
+static Droplet droplets[SPRAY_LIMIT];
+static uint32_t droplet_head;
+static float spray_hash(uint32_t id, uint32_t salt) {
+    uint32_t h = id * 2654435761u ^ salt * 2246822519u;
+    h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
+    return (float)(h & 0xffffff) / 8388607.5f - 1.0f;
+}
 int64_t sv_spray(double x, double y, double z, double vx, double vy, double vz,
                  int64_t count, double spread, double life, int64_t tex) {
-    (void)x; (void)y; (void)z; (void)vx; (void)vy; (void)vz; (void)count; (void)spread; (void)life; (void)tex;
-    return 0;
+    if (life <= 0 || count <= 0) return 0;
+    int64_t n = count > 512 ? 512 : count;
+    for (int64_t i = 0; i < n; i++) {
+        uint32_t id = droplet_head;
+        Droplet *d = &droplets[droplet_head++ % SPRAY_LIMIT];
+        d->x = (float)x + 0.35f * spray_hash(id, 1);
+        d->y = (float)y + 0.15f * spray_hash(id, 2);
+        d->z = (float)z + 0.35f * spray_hash(id, 3);
+        d->born = (float)scene_seconds;
+        d->vx = (float)(vx + spread * spray_hash(id, 4));
+        d->vy = (float)(vy + spread * 0.5 * (spray_hash(id, 5) + 1.0f));
+        d->vz = (float)(vz + spread * spray_hash(id, 6));
+        d->life = (float)(life * (0.7 + 0.15 * (spray_hash(id, 7) + 1.0f)));
+        d->size = 0.16f + 0.07f * spray_hash(id, 8);
+        d->tex = (float)tex;
+    }
+    return n;
 }
+
+/* Camera-facing and translucent quads, far to near: four corners of (x, y, z
+ * in quarter-metres, u, v), the material and how opaque, then two unused. */
+static float sprites[SPRITE_LIMIT][24];
+static float sprite_depth[SPRITE_LIMIT];
+static uint32_t sprite_count;
+static float *new_sprite(float depth) {
+    if (sprite_count >= SPRITE_LIMIT) return NULL;
+    sprite_depth[sprite_count] = depth;
+    return sprites[sprite_count++];
+}
+/* The camera's right, up and forward (Ur.Scene.camera, camera.mjs). */
+extern double march_math_sin(double), march_math_cos(double);
+static void camera_axes(float *right, float *upward, float *forward) {
+    float s = (float)march_math_sin(view_values[4]), c = (float)march_math_cos(view_values[4]);
+    const float offset = 194, slope = 148, length = 244.0f;
+    right[0] = c; right[1] = 0; right[2] = -s;
+    upward[0] = -slope * s / length; upward[1] = offset / length; upward[2] = -slope * c / length;
+    forward[0] = -offset * s / length; forward[1] = -slope / length; forward[2] = -offset * c / length;
+}
+static void draw_spray(void) {
+    float right[3], upward[3], forward[3];
+    camera_axes(right, upward, forward);
+    float now = (float)scene_seconds;
+    for (uint32_t i = 0; i < SPRAY_LIMIT; i++) {
+        const Droplet *d = &droplets[i];
+        float t = now - d->born;
+        if (d->life <= 0 || t < 0 || t >= d->life) continue;
+        float age = t / d->life;
+        float x = d->x + d->vx * t, y = d->y + d->vy * t - 4.9f * t * t, z = d->z + d->vz * t;
+        float half = d->size * (0.6f + 0.8f * age);
+        float *s = new_sprite(x * forward[0] + y * forward[1] + z * forward[2]);
+        if (!s) return;
+        static const float corner[4][2] = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
+        for (int k = 0; k < 4; k++) {
+            float a = corner[k][0] * half, b = corner[k][1] * half;
+            s[k * 5 + 0] = (x + right[0] * a + upward[0] * b) * 4;
+            s[k * 5 + 1] = (y + right[1] * a + upward[1] * b) * 4;
+            s[k * 5 + 2] = (z + right[2] * a + upward[2] * b) * 4;
+            s[k * 5 + 3] = 0.5f + 0.5f * corner[k][0];
+            s[k * 5 + 4] = 0.5f - 0.5f * corner[k][1];
+        }
+        s[20] = d->tex;
+        s[21] = 0.85f * (1 - age);
+        s[22] = s[23] = 0;
+    }
+}
+/* Far to near, so each blends over what lies behind it. */
+static void sort_sprites(void) {
+    for (uint32_t i = 1; i < sprite_count; i++) {
+        float key = sprite_depth[i], row[24];
+        for (int k = 0; k < 24; k++) row[k] = sprites[i][k];
+        uint32_t j = i;
+        for (; j > 0 && sprite_depth[j - 1] < key; j--) {
+            sprite_depth[j] = sprite_depth[j - 1];
+            for (int k = 0; k < 24; k++) sprites[j][k] = sprites[j - 1][k];
+        }
+        sprite_depth[j] = key;
+        for (int k = 0; k < 24; k++) sprites[j][k] = row[k];
+    }
+}
+EXPORT(ur_scene_sprites_ptr) uintptr_t ur_scene_sprites_ptr(void) { return (uintptr_t)sprites; }
+EXPORT(ur_scene_sprite_count) uint32_t ur_scene_sprite_count(void) { return sprite_count; }
 
 /* The parts of March's native runtime that Ur.AppError.stop reaches (print, check
  * the authority, exit). The wasm runtime has none of them, and the bodies above
@@ -1551,13 +1667,57 @@ static void place_corner(const float *pose, const float *corner, float *out) {
 
 /* Every shown kept body into this frame: voxel quads into the scene, model
  * quads moved to the body's pose. */
+/* A kept voxel quad as a sprite: its face's four corners in the body, moved to
+ * the body's pose (Strata.Quad.pack0: x, y, z, w - 1, h - 1, face). */
+static void kept_sprite(const float *pose, uint32_t word0, uint32_t word1) {
+    float x = (float)(word0 & 31), y = (float)((word0 >> 5) & 31), z = (float)((word0 >> 10) & 31);
+    float w = (float)(((word0 >> 15) & 31) + 1), h = (float)(((word0 >> 20) & 31) + 1);
+    unsigned face = (word0 >> 25) & 7;
+    float corners[4][3];
+    for (int k = 0; k < 4; k++) {
+        float a = (k & 1) ? w : 0, b = (k & 2) ? h : 0;
+        float *c = corners[k];
+        switch (face) {
+            case 0: c[0] = x + a; c[1] = y + 1; c[2] = z + b; break;
+            case 1: c[0] = x + a; c[1] = y; c[2] = z + b; break;
+            case 2: c[0] = x + 1; c[1] = y + b; c[2] = z + a; break;
+            case 3: c[0] = x; c[1] = y + b; c[2] = z + a; break;
+            case 4: c[0] = x + a; c[1] = y + b; c[2] = z + 1; break;
+            default: c[0] = x + a; c[1] = y + b; c[2] = z; break;
+        }
+    }
+    float right[3], upward[3], forward[3], centre[3];
+    camera_axes(right, upward, forward);
+    float middle[3] = { (corners[0][0] + corners[3][0]) * 0.5f, (corners[0][1] + corners[3][1]) * 0.5f,
+                        (corners[0][2] + corners[3][2]) * 0.5f };
+    place_corner(pose, middle, centre);
+    float *s = new_sprite((centre[0] * forward[0] + centre[1] * forward[1] + centre[2] * forward[2]) * 0.25f);
+    if (!s) return;
+    for (int k = 0; k < 4; k++) {
+        place_corner(pose, corners[k], s + k * 5);
+        s[k * 5 + 3] = (k & 1) ? w : 0;
+        s[k * 5 + 4] = (k & 2) ? 0 : h;
+    }
+    s[20] = (float)(word1 & 65535);
+    s[21] = 1;
+    s[22] = s[23] = 0;
+}
+
 static void draw_kept(void) {
     moving_model_count = 0;
+    sprite_count = 0;
     for (unsigned i = 0; i < KEPT_BODIES; i++) {
         const KeptBody *body = &kept[i];
         if (!body->used || !body->shown) continue;
         uint32_t pose = body->posed ? kept_pose(body) : 0;
         for (uint32_t q = 0; q < body->quads && scene_count < SCENE_LIMIT; q++) {
+            if (kept_translucent[body->quad + q]) {
+                /* A chunk at an origin places its quads like a quarter-metre pose there. */
+                const float fixed[8] = { body->origin[0] * 0.25f, body->origin[1] * 0.25f, body->origin[2] * 0.25f,
+                                         0.25f, 0, 0, 0, 1 };
+                kept_sprite(pose ? poses[pose] : fixed, kept_quads[body->quad + q][0], kept_quads[body->quad + q][1]);
+                continue;
+            }
             uint32_t *quad = scene_words[scene_count++];
             write_quad(quad, (uint32_t)body->origin[0], (uint32_t)body->origin[1], (uint32_t)body->origin[2],
                        kept_quads[body->quad + q][0], kept_quads[body->quad + q][1]);
@@ -1577,6 +1737,8 @@ static void draw_kept(void) {
             out[21] = out[22] = out[23] = 0;
         }
     }
+    draw_spray();
+    sort_sprites();
 }
 EXPORT(ur_scene_models_ptr) uintptr_t ur_scene_models_ptr(void) { return (uintptr_t)moving_models; }
 EXPORT(ur_scene_model_count) uint32_t ur_scene_model_count(void) { return moving_model_count; }

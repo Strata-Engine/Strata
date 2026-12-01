@@ -235,9 +235,14 @@ ${emissive.map(([, id, r, g, b, strength]) => `    browser_emission(${id}, ${r},
   fn textures(id : Int) : Unit do
     if id >= material_count() do () else
       let (r, g, b) = colour(id)
-      -- Canal water is the one translucent material drawn here (Ur.Scene.palette).
-      let alpha = if id == canal_material() do 214 else 255 end
-      browser_texture(id, pixels(NativeArray.make_u8(1024, alpha), id, 0, r, g, b))
+      -- Ur.Scene.palette's translucent materials: canal water, steam and the
+      -- volcanic ash, whose tiles are soft puffs (sprites draw them blended).
+      let steam = id - Ur.VolcanoRender.steam_material()
+      let alpha = if id == canal_material() do 214 else if id >= 32 && id <= 34 do 122 - (id - 32) * 31
+        else if steam >= 0 && steam < 3 do 142 - steam * 53 else 255 end end end
+      let ash = id - Ur.VolcanoRender.ash_material()
+      browser_texture(id, if ash >= 0 && ash < Ur.VolcanoRender.ash_materials() do Ur.VolcanoRender.ash_texture(ash)
+        else pixels(NativeArray.make_u8(1024, alpha), id, 0, r, g, b) end)
       textures(id + 1)
     end
   end

@@ -1279,6 +1279,24 @@ struct CloudVertex {
   return vec4f(colour, fade);
 }
 
+// Sprites: translucent quads facing the camera, volcanic ash and spray, lit by
+// the sun and sky and blended far to near over the scene.
+struct SpriteVertex {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) material: u32,
+  @location(2) fade: f32,
+}
+@vertex fn spriteVertex(@location(0) position: vec3f, @location(1) extra: vec3f,
+  @location(2) uv: vec2f, @location(3) material: f32) -> SpriteVertex {
+  return SpriteVertex(project(position), uv, u32(material), extra.x);
+}
+@fragment fn spriteFragment(v: SpriteVertex) -> @location(0) vec4f {
+  let texel = textureSampleLevel(atlas, tileSampler, v.uv, i32(v.material), 0);
+  let lit = light.color.rgb * (0.45 + 0.55 * max(light.sun.y, 0)) + skyFlat(up) * 1.8;
+  return vec4f(mapped(texel.rgb * lit), texel.a * v.fade);
+}
+
 // Rain over the view.
 fn rainHash(x: f32) -> f32 { return fract(sin(x * 12.9898) * 43758.5453); }
 // One depth of streaks: columns [width] pixels wide along [dir].
