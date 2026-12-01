@@ -108,7 +108,8 @@ The sky eases toward each day's weather as it does on the desktop, and edits
 keep it. Ur holds its shadows until the cloud is heavy (`Strata.Weather.veil`). `Ur.Scene` supplies the 32 cloud bodies, their placement and shadows,
 and the rain cells. WebGPU ports the desktop storm sky, soft overcast light,
 wet streets with puddles, cloud shadows, clouds and rain streaks. WebGL 2
-darkens wet ground without puddles. Neither draws volcanic ash. An eruption's lava flows, caldera lake, steam and glow are drawn as on the desktop.
+darkens wet ground without puddles. An eruption's lava flows, caldera lake, steam, ash plume and glow are drawn as
+on the desktop; WebGPU draws steam, ash and spray as sorted, blended sprites.
 
 Check the weather data from the Ur root.
 
@@ -143,13 +144,16 @@ canal boats and water buses run their routes; they sit level on the water, and
 harbour cranes are not drawn. Police, fire and ambulance vehicles answer the
 month's calls with flashing beacons that light the street, and the trash truck
 runs its round. Close to the coast, birds, turtles, fish, sharks, rays, crabs
-and iguanas appear as on the desktop (without spray); the bridge keeps the
+and iguanas appear as on the desktop, whales with their spray; the bridge keeps the
 bodies they upload through `Strata.Ffi.Vk` and draws the shown ones each frame.
 Overpasses and canal arches are
 smooth meshes; an overpass carries its street's own cross-section. The view draws
 a pixel for every screen pixel, up to a 4K budget, and steps down to as little
 as half that resolution while the GPU takes over 14 ms a frame (back up under
-7.5 ms). WebGPU uses the desktop
+7.5 ms). While the game is paused and nothing the solid pass draws has changed
+for 72 frames, WebGPU keeps that pass's colour and depth and copies them back
+each frame instead of drawing it (6.1 to 2.6 ms of GPU time a paused frame on
+an M3 Max at 3456x2000); water, clouds, sprites and rain still draw over it. WebGPU uses the desktop
 texture filtering, junction geometry and signal phases. Sunlight traces the
 terrain and posed deck voxel volumes on the GPU, then reuses and refines the visibility samples across frames. Powered streetlights,
 windows, and vehicle headlights use the desktop lighting formulas. The WebGPU

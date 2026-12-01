@@ -267,6 +267,9 @@ export function uploadSceneBatches(batches, previous, upload) {
   flush(batches.length);
 }
 
+// A depth format copies can read and write, so a still frame's solid world can be kept.
+export const depthFormat = 'depth32float';
+
 export async function desktopRenderer(device, format, waterFormat, viewBuffer, width, depth, rasterSun, canvas, atlasLayers) {
   const atlas = device.createTexture({
     size: [atlasSide, atlasSide, atlasLayers], format: 'rgba8unorm-srgb', mipLevelCount: mipLevels,
@@ -313,7 +316,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     layout: 'auto', primitive: { topology: 'triangle-list', cullMode: 'back' },
     vertex: { module: shader, entryPoint: 'vertex' },
     fragment: { module: shader, entryPoint: rasterSun ? 'rasterFragment' : 'fragment', targets },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'less' },
   });
   const modelPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', primitive: { topology: 'triangle-list', cullMode: 'back' },
@@ -322,7 +325,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       { shaderLocation: 2, offset: 24, format: 'float32x2' }, { shaderLocation: 3, offset: 32, format: 'float32' },
     ] }] },
     fragment: { module: shader, entryPoint: rasterSun ? 'rasterFragment' : 'fragment', targets },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'less' },
   });
   // Water draws after the solid world, blending in linear light.
   const waterTarget = { format: waterFormat, blend: {
@@ -332,12 +335,12 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   const farSeaPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module: shader, entryPoint: 'farSeaVertex' },
     fragment: { module: shader, entryPoint: 'farSeaFragment', targets: [{ format: waterFormat }] },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'less' },
   });
   const farSeaBackPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module: shader, entryPoint: 'farSeaBackVertex' },
     fragment: { module: shader, entryPoint: 'farSeaBackFragment', targets: [{ format: waterFormat }] },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' },
   });
   // Clouds blend far to near, each laying down its depth first so only its
   // nearest faces show. Rain falls over the whole view.
@@ -345,13 +348,22 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     layout: 'auto', primitive: { topology: 'triangle-list', cullMode: 'back' },
     vertex: { module: shader, entryPoint: 'cloudVertex' },
     fragment: { module: shader, entryPoint: 'cloudDepthFragment', targets: [{ format: waterFormat, writeMask: 0 }] },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'less' },
   });
   const cloudPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', primitive: { topology: 'triangle-list', cullMode: 'back' },
     vertex: { module: shader, entryPoint: 'cloudVertex' },
     fragment: { module: shader, entryPoint: 'cloudFragment', targets: [waterTarget] },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less-equal' },
+  });
+  const spritePipeline = await device.createRenderPipelineAsync({
+    layout: 'auto', primitive: { topology: 'triangle-list' },
+    vertex: { module: shader, entryPoint: 'spriteVertex', buffers: [{ arrayStride: archVertexWords * 4, attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x2' }, { shaderLocation: 3, offset: 32, format: 'float32' },
+    ] }] },
+    fragment: { module: shader, entryPoint: 'spriteFragment', targets: [waterTarget] },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' },
   });
   const rainPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module: shader, entryPoint: 'farSeaVertex' },
@@ -359,12 +371,12 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
     } }] },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'always' },
   });
   const waterPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module: shader, entryPoint: 'waterVertex' },
     fragment: { module: shader, entryPoint: rasterSun ? 'rasterWaterFragment' : 'waterFragment', targets: [waterTarget] },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less-equal' },
   });
   const skyTracePipeline = rasterSun ? null : await device.createComputePipelineAsync({
     layout: 'auto', compute: { module: shader, entryPoint: 'skyTrace' },
@@ -372,7 +384,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   const skyPipeline = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module: shader, entryPoint: 'skyVertex' },
     fragment: { module: shader, entryPoint: 'skyFragment', targets: backgroundTargets },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less-equal' },
   });
   const makeBuffer = (size, usage) => device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST });
   const buffer = makeBuffer(maxQuads * wordsPerQuad * 4, GPUBufferUsage.STORAGE);
@@ -415,6 +427,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     { binding: 12, resource: filtered }];
   const air = bufferAt(23, weatherBuffer);
   const sky = bind(skyPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), air]);
+  const spriteGroup = bind(spritePipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), tiles[0], tiles[1], air]);
   function colorEntries(index) {
     const color = [bufferAt(1, viewBuffer), bufferAt(4, poses), bufferAt(5, light),
       ...tiles, bufferAt(8, lamps), bufferAt(9, emission), bufferAt(10, lampCells), bufferAt(11, lampList),
@@ -450,6 +463,8 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   let archBuffer = null, archCount = 0;
   // Smooth models posed this frame (wildlife), drawn like the arches.
   let posedModelBuffer = null, posedModelCount = 0;
+  // Translucent sprites (ash, spray), sorted far to near by the core.
+  let spriteBuffer = null, spriteCount = 0;
   const rain = bind(rainPipeline, [bufferAt(1, viewBuffer), bufferAt(5, light), air]);
   // Cloud bodies share one quad list; each draws its own range in its own pose.
   let cloudBodies = [], cloudGroups = null, cloudOrder = [], cloudPoses = new Float32Array(0);
@@ -693,6 +708,15 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
         offset += vertices.byteLength;
       }
     },
+    sprites(vertices) {
+      spriteCount = vertices.length / archVertexWords;
+      if (!spriteCount) return;
+      if (!spriteBuffer || vertices.byteLength > spriteBuffer.size) {
+        spriteBuffer?.destroy();
+        spriteBuffer = makeBuffer(Math.max(vertices.byteLength, 65536), GPUBufferUsage.VERTEX);
+      }
+      device.queue.writeBuffer(spriteBuffer, 0, vertices);
+    },
     movingModels(vertices) {
       posedModelCount = vertices.length / archVertexWords;
       if (!posedModelCount) return;
@@ -841,6 +865,12 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
           pass.draw(6, count, 0, first);
         }
       }
+      if (spriteCount) {
+        pass.setPipeline(spritePipeline);
+        pass.setBindGroup(0, spriteGroup);
+        pass.setVertexBuffer(0, spriteBuffer);
+        pass.draw(spriteCount);
+      }
       if (raining) {
         pass.setPipeline(rainPipeline);
         pass.setBindGroup(0, rain);
@@ -848,6 +878,41 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       }
     },
     pick(u, v, camera, aspect) { return pickScene(parcels, width, depth, u, v, camera, staticPoses, aspect, pickState); },
+  };
+  // Frames since anything the solid pass draws last changed. Methods that only
+  // feed the water, clouds, sprites and drawing leave it; the per-frame uploads
+  // count as a change only when their data differs; every other method is one.
+  let changed = true, stillFrames = 0;
+  const kept = new Map();
+  const differs = (key, values) => {
+    const last = kept.get(key);
+    let same = last && last.length === values.length;
+    for (let i = 0; same && i < values.length; i++) same = last[i] === values[i];
+    if (!same) kept.set(key, values.slice());
+    return !same;
+  };
+  const passive = new Set(['draw', 'drawWater', 'traceSky', 'drawShadows', 'historyState', 'historyAttachments',
+    'pick', 'clouds', 'sprites', 'sea', 'exposure', 'settle']);
+  const compared = {
+    frame: (words, lighting, headlights) => differs('words', words) | differs('light', lighting) | differs('lamps', headlights),
+    poses: (values, first = 0) => first === 0 || differs(`poses${first}`, values),
+    movingModels: vertices => differs('models', vertices),
+    // The rain clock moves only the rings on puddles, which need wet ground.
+    weather: values => differs('weather', values[1] > 0 ? values : Float32Array.from(values, (v, i) => i === 7 ? 0 : v)),
+    preview: (...args) => differs('preview', args),
+  };
+  for (const [name, method] of Object.entries(renderer)) {
+    if (typeof method !== 'function' || passive.has(name)) continue;
+    const test = compared[name];
+    renderer[name] = function (...args) {
+      if (!test || test(...args)) changed = true;
+      return method.apply(this, args);
+    };
+  }
+  renderer.settle = () => {
+    stillFrames = changed ? 0 : stillFrames + 1;
+    changed = false;
+    return stillFrames;
   };
   renderer.setLighting(lightingDefaults);
   return renderer;

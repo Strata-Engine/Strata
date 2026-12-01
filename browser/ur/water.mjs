@@ -51,6 +51,30 @@ export function joinWords(parts) {
 export const archRecordWords = 24;
 export const archVertexWords = 9;
 
+// Sprite records (camera-facing quads: four corners of x, y, z in quarter-metres,
+// u, v, then the material and how opaque) as vertices for the sprite pipeline.
+export function spriteVertices(records) {
+  const count = records.length / archRecordWords;
+  const vertices = new Float32Array(count * 6 * archVertexWords);
+  let at = 0;
+  for (let quad = 0; quad < count; quad++) {
+    const base = quad * archRecordWords;
+    for (const i of [0, 1, 2, 2, 1, 3]) {
+      const corner = base + i * 5;
+      vertices[at] = records[corner] * 0.25;
+      vertices[at + 1] = records[corner + 1] * 0.25;
+      vertices[at + 2] = records[corner + 2] * 0.25;
+      vertices[at + 3] = records[base + 21];
+      vertices[at + 4] = vertices[at + 5] = 0;
+      vertices[at + 6] = records[corner + 3];
+      vertices[at + 7] = records[corner + 4];
+      vertices[at + 8] = records[base + 20];
+      at += archVertexWords;
+    }
+  }
+  return vertices;
+}
+
 export function archVertices(records) {
   const count = records.length / archRecordWords;
   const vertices = new Float32Array(count * 6 * archVertexWords);

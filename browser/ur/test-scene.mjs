@@ -309,14 +309,22 @@ for (let f = 0; f < 600; f++) {
 }
 assert.ok(wildVoxels > 100, `wildlife bodies were shown on ${wildVoxels} frames`);
 assert.ok(wildModels > 100, `wildlife models were shown on ${wildModels} frames`);
+// Out over open water a whale surfaces and blows: spray droplets as sprites.
+bay.ur_set_view(40, 240, 45, 1.6, 0.55);
+let sprayFrames = 0;
+for (let f = 0; f < 1500; f++) {
+  bay.ur_scene_frame(f * 0.05, 0.05, 1.2, 0, 0.05);
+  if (bay.ur_scene_sprite_count() > 0) sprayFrames++;
+}
+assert.ok(sprayFrames > 0, 'a whale\'s spray was drawn');
 
 // An erupting volcano's lava is kept in the bridge and drawn, and glows.
 const erupting = await instantiateUr(readFileSync(path));
 assert.equal(erupting.ur_step(-1, 0), 1);
 assert.equal(erupting.ur_start_scenario(2), 1);
 erupting.ur_pause_emergencies(0);
-let lavaQuads = 0, glow = 0;
-for (let f = 0; f < 120; f++) {
+let lavaQuads = 0, glow = 0, ashFrames = 0;
+for (let f = 0; f < 1200; f++) {
   if (f % 2 === 0) erupting.ur_step_emergencies(100, 0);
   const count = erupting.ur_scene_frame(f * 0.05, 0.05, 0.9, 0, 0.05);
   const words = new Uint32Array(erupting.memory.buffer, erupting.ur_scene_ptr(), count * 8);
@@ -325,7 +333,12 @@ for (let f = 0; f < 120; f++) {
   lavaQuads = Math.max(lavaQuads, kept);
   const light = new Float32Array(erupting.memory.buffer, erupting.ur_scene_light(), 12);
   glow = Math.max(glow, light[10]);
+  const sprites = new Float32Array(erupting.memory.buffer, erupting.ur_scene_sprites_ptr(), erupting.ur_scene_sprite_count() * 24);
+  for (let i = 20; i < sprites.length; i += 24) if (sprites[i] >= 57 && sprites[i] <= 59) { ashFrames++; break; }
 }
+// Ash puffs are kept bodies too: the bridge used to lose them to another body's
+// upload, so they showed for a frame or two.
+assert.ok(ashFrames > 300, `the ash plume showed on ${ashFrames} of 1200 frames`);
 assert.ok(lavaQuads > 1000, `the eruption drew ${lavaQuads} quads of lava and steam`);
 assert.ok(glow > 0, 'the lava glows');
 
