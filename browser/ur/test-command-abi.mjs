@@ -115,6 +115,9 @@ assert.equal(info()[1], 1);
 assert.deepEqual(saves.save(camera), referenceSaves.save(camera), 'daily play must settle the same city as the monthly command');
 assert.equal(core.ur_day_scene_changed(), 1, 'month rollover needs a terrain refresh');
 
+assert.equal(core.ur_set_game_speed(5), 0, 'there is no speed above 4x');
+assert.equal(core.ur_set_game_speed(4), 1);
+assert.equal(core.ur_game_speed(), 4);
 assert.equal(core.ur_set_game_speed(3), 1);
 assert.equal(core.ur_game_paused(), 0);
 assert.equal(core.ur_set_game_speed(0), 1);
