@@ -1,5 +1,5 @@
-import { makeRenderer } from './render.mjs?v=27';
-import { poseCount as rendererPoses } from './desktop-render.mjs?v=22';
+import { makeRenderer } from './render.mjs?v=28';
+import { poseCount as rendererPoses } from './desktop-render.mjs?v=23';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=5';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';

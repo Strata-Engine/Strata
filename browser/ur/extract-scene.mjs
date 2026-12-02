@@ -31,7 +31,7 @@ const local = {
   // slots taken: rotors and ferries from 10600, water buses from 13240,
   // incidents and sanitation 14000-14100, kept poses 14200-15224, cranes
   // 15300-15859, food from 15880, fleet from 15940, citizens from 16120 to
-  // 17000, locks 17000-17599.
+  // 17000, locks 17000-17599, drawbridge leaves 17600-17639 (drawbridge_slot).
   lock_slot: '  pfn lock_slot(i : Int, part : Int) : Int do 17000 + i * 10 + part end',
   lock_capacity: '  pfn lock_capacity() : Int do 60 end',
 };
@@ -319,6 +319,8 @@ ${browserPieces()}
   end
 
   fn overpass(c : Ur.Sim.City, lot : Int) : Unit do
+    -- A drawbridge's leaves move, so the frame draws them (drawbridges).
+    if S.movable_leaf(c, lot) do () else
     match bridge_deck(c, lot, S.bridge_opening(c, lot)) do
       None -> ()
       Some(deck) ->
@@ -338,6 +340,39 @@ ${browserPieces()}
         let (qx, qy, qz, qw) = deck_rotation(deck)
         let y = if smooth do deck.y -. 1.0 else deck.y end
         browser_pose(slot, deck.x *. 0.25, y *. 0.25, deck.z *. 0.25, qx, qy, qz, qw)
+    end
+    end
+  end
+
+  -- A drawbridge leaf's body: past the locks, below POSE_LIMIT (40 leaves, 20 bridges).
+  fn drawbridge_slot(k : Int) : Int do 17600 + k end
+  fn drawbridge_capacity() : Int do 40 end
+
+  -- The parcels holding a drawbridge's leaves, at most drawbridge_capacity().
+  fn drawbridge_leaves(c : Ur.Sim.City) : List(Int) do
+    List.take(List.filter(List.range(0, S.count()), fn lot -> S.movable_leaf(c, lot)), drawbridge_capacity())
+  end
+
+  -- Ur.Scene.movable_bridges for the browser's one-frame bodies: every leaf is
+  -- meshed and posed each frame at the angle its lift has reached (Ur.Lift.step),
+  -- so the deck rises while a boat waits and lowers after it. A leaf casts no
+  -- deck shadow.
+  fn drawbridges(c : Ur.Sim.City, leaves : List(Int), k : Int) : Unit do
+    match leaves do
+      Nil -> ()
+      Cons(lot, rest) ->
+        match bridge_deck(c, lot, S.bridge_opening(c, lot)) do
+          None -> ()
+          Some(deck) ->
+            let slot = drawbridge_slot(k)
+            browser_begin(slot, 0, 0, 0, 1)
+            let m = deck_mesh(deck, false)
+            browser_part(m.words, m.quads)
+            browser_voxel(slot, deck.scale *. 0.25)
+            let (qx, qy, qz, qw) = deck_rotation(deck)
+            browser_pose(slot, deck.x *. 0.25, deck.y *. 0.25, deck.z *. 0.25, qx, qy, qz, qw)
+        end
+        drawbridges(c, rest, k + 1)
     end
   end
 

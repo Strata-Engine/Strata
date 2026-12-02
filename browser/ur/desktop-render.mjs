@@ -4,7 +4,7 @@ import { archVertexWords, joinWords, seaWaves } from './water.mjs';
 import { farToNear, rains, weatherFloats } from './weather.mjs';
 
 // Posed bodies, the bridge's POSE_LIMIT + 1 (ur_scene_pose_count).
-export const poseCount = 17601;
+export const poseCount = 17641;
 
 // Desktop Ur emits two Strata quad words and a chunk origin in quarter metres.
 export const wordsPerQuad = 8;

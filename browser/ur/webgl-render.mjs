@@ -1,7 +1,7 @@
 import { cameraProjection, fitCanvas } from './camera.mjs?v=5';
 import { archVertexWords } from './water.mjs';
 import { farToNear, rains, weatherFloats } from './weather.mjs';
-import { drawVisibleSceneRanges, indexSceneBatches, makeParcelOverlay, pickScene, poseCount, uploadSceneBatches, seaRing, wordsPerQuad } from './desktop-render.mjs?v=22';
+import { drawVisibleSceneRanges, indexSceneBatches, makeParcelOverlay, pickScene, poseCount, uploadSceneBatches, seaRing, wordsPerQuad } from './desktop-render.mjs?v=23';
 
 const poseWidth = 256;
 const poseRows = Math.ceil(poseCount * 2 / poseWidth);

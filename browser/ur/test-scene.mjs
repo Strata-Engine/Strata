@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
 import { cameraProjection, drawingSize, parcelRay, resolutionGovernor, trafficCamera } from './camera.mjs';
 import { drawVisibleSceneRanges, halfSize, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
-import { buildLockDemo } from './lock-demo.mjs';
+import { buildDrawbridgeDemo, buildLockDemo } from './lock-demo.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
 const batch = (...words) => Uint32Array.from(words);
@@ -413,6 +413,26 @@ for (let f = 0; f < 900; f++) {
 assert.equal(lockFrames, 900, 'the lock gates, chamber water and lamps are drawn every frame');
 for (let part = 0; part < 4; part++) assert.ok(leafTurns[part].size > 10, `gate leaf ${part} swung through ${leafTurns[part].size} angles`);
 assert.ok(waterHeights.size > 10, `the chamber water moved through ${waterHeights.size} heights`);
+
+// A drawbridge's two leaves are bodies drawn every frame at 17600 and 17601: as
+// the taxi comes under them they rise (Ur.Lift.step lifts the deck) and lower
+// after it.
+const drawbridge = buildDrawbridgeDemo(await instantiateUr(readFileSync(path)));
+const leafPitches = [new Set(), new Set()];
+let leafFrames = 0;
+for (let f = 0; f < 600; f++) {
+  const count = drawbridge.ur_scene_frame(f * 0.05, 0.05, 1.0, 0, 0.05);
+  const words = new Uint32Array(drawbridge.memory.buffer, drawbridge.ur_scene_ptr(), count * 8);
+  const leaves = new Set();
+  for (let i = 7; i < words.length; i += 8) if (words[i] - 1 >= 17600 && words[i] - 1 < 17640) leaves.add(words[i] - 1);
+  if (leaves.has(17600) && leaves.has(17601)) leafFrames++;
+  for (let k = 0; k < 2; k++) {
+    const q = new Float32Array(drawbridge.memory.buffer, drawbridge.ur_scene_poses() + (17600 + k + 1) * 32, 8);
+    leafPitches[k].add(`${q[4].toFixed(3)},${q[6].toFixed(3)}`);
+  }
+}
+assert.equal(leafFrames, 600, 'the drawbridge leaves are drawn every frame');
+for (let k = 0; k < 2; k++) assert.ok(leafPitches[k].size > 10, `drawbridge leaf ${k} moved through ${leafPitches[k].size} angles`);
 
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,

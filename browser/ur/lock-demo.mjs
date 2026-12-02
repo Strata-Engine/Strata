@@ -45,3 +45,32 @@ export function buildLockDemo(core) {
   assert.equal(built.ferries[taxiLots[0]] - 1, taxiLots[1], 'the demo has a water taxi pair across the lock');
   return core;
 }
+
+// A two-parcel canal on flat ground (rows 12 and 13, x 22..34) crossed by a
+// drawbridge at x 28 (z 9 to 16, 2 m rise), with a water taxi along it from
+// x 22 to x 34 that passes under the bridge's leaves.
+export const drawbridgeTaxi = lot(22, 13);
+export function buildDrawbridgeDemo(core) {
+  assert.equal(core.ur_step(-2, 0), 1);
+  const saves = bindSaves(core);
+  const save = JSON.parse(new TextDecoder().decode(saves.save({ cx: 0, cz: 0, zoom: 30, yaw: 0 })));
+  const city = save.game.city;
+  for (let z = 5; z <= 20; z++) for (let x = 20; x <= 36; x++) {
+    const i = lot(x, z);
+    city.heights[i] = 12;
+    for (const key of ['roads', 'zones', 'buildings', 'plants']) city[key][i] = 0;
+  }
+  city.cash += 200000;
+  saves.load(new TextEncoder().encode(JSON.stringify(save)));
+  plan(core, 127, lot(22, 13), lot(34, 13));
+  plan(core, 127, lot(22, 12), lot(34, 12));
+  plan(core, 1, lot(28, 6), lot(28, 9));
+  plan(core, 1, lot(28, 16), lot(28, 19));
+  core.ur_clear_pins();
+  for (const pin of [lot(28, 9), lot(28, 16)]) assert.equal(core.ur_add_pin(pin, 0), 1);
+  assert.equal(core.ur_plan(126, lot(28, 9), lot(28, 16), 2, 4, 2, 0, 0, 1), 1);
+  assert.equal(new Int32Array(core.memory.buffer, core.ur_plan_result(), 6)[2], 1, 'the drawbridge was built');
+  plan(core, 130, -1, drawbridgeTaxi);
+  plan(core, 130, -1, lot(34, 13));
+  return core;
+}
