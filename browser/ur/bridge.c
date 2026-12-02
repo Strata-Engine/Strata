@@ -21,7 +21,7 @@ int64_t march_poly_compare(void *left, void *right) {
 }
 
 /* Roots retained between commands. */
-static void *city, *motion, *day_work, *prior_day_city, *coast, *coast_work;
+static void *city, *motion, *day_work, *prior_day_city, *coast, *coast_work, *wave_work;
 static void *restore_trips, *restore_route, *emergency_coast, *details_activity;
 /* The coast field the ocean is drawn from, the city it was measured for, and
  * the next field while it is measured a stage at a time. */
@@ -93,10 +93,10 @@ static uint8_t landings[2640];
 static uint32_t snapshot_revision;
 static void reset_details(void);
 static void collect_city(void) {
-    enum { CITY_ROOTS = 13 };
+    enum { CITY_ROOTS = 14 };
     void *roots[CITY_ROOTS + UNDO_LIMIT] = {
         city, motion, day_work, prior_day_city, coast, coast_work, restore_trips, restore_route, emergency_coast,
-        details_activity, ocean_field, ocean_city, ocean_work
+        details_activity, ocean_field, ocean_city, ocean_work, wave_work
     };
     for (unsigned i = 0; i < undo_count; i++) roots[CITY_ROOTS + i] = undo_cities[i];
     march_wasm_heap_collect(roots, CITY_ROOTS + undo_count);
@@ -134,13 +134,17 @@ int64_t ur_has_coast(void) { return coast != NULL; }
 void *ur_load_coast(void) { return coast; }
 void ur_save_coast(void *survey, int64_t samples) {
     coast = survey;
-    coast_work = NULL;
+    coast_work = wave_work = NULL;
     wave_samples = (uint32_t)samples;
 }
 int64_t ur_has_coast_work(void) { return coast_work != NULL; }
+/* A new sea forecast's waves (Ur.Session.WaveSurvey), surveyed a share per day step. */
+int64_t ur_has_wave_work(void) { return wave_work != NULL; }
+void *ur_load_wave_work(void) { return wave_work; }
+void ur_save_wave_work(void *work) { wave_work = work; }
 void *ur_load_coast_work(void) { return coast_work; }
 void ur_save_coast_work(void *work) {
-    coast = NULL;
+    coast = wave_work = NULL;
     wave_samples = 0;
     coast_work = work;
 }
@@ -188,7 +192,7 @@ void ur_publish(void *next, const void *heights, const void *roads, const void *
     if (tool >= 1 && tool <= 3 && city && info[0] < 0 && harbour >= 0) remember_city();
     /* Edits, undo and loaded cities can change the coast. */
     if (tool != REFRESH_SETTLED_CITY) {
-        coast = coast_work = NULL;
+        coast = coast_work = wave_work = NULL;
         wave_samples = 0;
     }
     city = next;
@@ -1871,7 +1875,7 @@ EXPORT(ur_initial_clock) int ur_initial_clock(void) { return initial_clock; }
 EXPORT(ur_scene_lamps) uintptr_t ur_scene_lamps(void) { return (uintptr_t)lamps; }
 
 static int start_region(void) {
-    city = motion = day_work = coast = coast_work = emergency_coast = restore_trips = restore_route = NULL;
+    city = motion = day_work = coast = coast_work = wave_work = emergency_coast = restore_trips = restore_route = NULL;
     reset_details();
     undo_count = wave_samples = 0;
     restoring_save = load_pending = load_ok = 0;

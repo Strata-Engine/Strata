@@ -542,6 +542,19 @@ try {
   function animate(now) {
     if (animationFailed || failed) return;
     if (!comparison) requestAnimationFrame(animate);
+    if (settling && !document.hidden && !isMapLoading() && meshBatches) {
+      // The day settles a share per frame; keep drawing the still city so the
+      // camera and the page stay smooth while it does.
+      lastFrame = undefined;
+      try {
+        const { stats, parcels } = snapshot();
+        render(parcels, stats[0], hovered, landing, camera,
+          { preview, layerColors, eruption, inspectedLot: detailsSelection(), paused: true });
+      } catch (error) {
+        console.error(error);
+      }
+      return;
+    }
     if (settling || document.hidden || isMapLoading() || !meshBatches) { lastFrame = undefined; return; }
     const dt = lastFrame === undefined || gameMenu.isOpen() || pointer || pendingCut || saving || loading
       ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
