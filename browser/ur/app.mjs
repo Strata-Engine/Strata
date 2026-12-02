@@ -1,4 +1,5 @@
-import { makeRenderer } from './render.mjs?v=26';
+import { makeRenderer } from './render.mjs?v=28';
+import { poseCount as rendererPoses } from './desktop-render.mjs?v=23';
 import { parcelRay, regionCamera, trafficCamera } from './camera.mjs?v=5';
 import { loadToolArt, makeToolbar, readCatalog, readString } from './toolbar.mjs?v=5';
 import { makeDetails } from './details.mjs?v=1';
@@ -199,6 +200,7 @@ try {
   const signalTick = () => Math.floor(motionTime * 2);
   const night = h => h >= 18 || h < 6;
   const poseCount = core.ur_scene_pose_count();
+  if (poseCount !== rendererPoses) throw new Error(`The core poses ${poseCount} bodies; the renderer holds ${rendererPoses}.`);
   const dynamicFirst = core.ur_scene_dynamic_first();
   function uploadPoses(first, end) {
     const offset = core.ur_scene_poses() + first * 8 * 4;

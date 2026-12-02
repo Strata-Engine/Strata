@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bindCommands, bindSaves, dayProgress, instantiateUr } from './core.mjs';
 import { readInspector } from './inspector.mjs';
+import { buildLockDemo, taxiSlot } from './lock-demo.mjs';
 
 const wasm = readFileSync(process.argv[2] ?? 'browser/.build/ur/core.wasm');
 const decoder = new TextDecoder();
@@ -263,4 +264,21 @@ assert.ok(callFrames > 0, 'emergency vehicles answer the month\'s calls');
 
 assert.equal(scenarios.ur_start_region(7, 2, 4, 2, 32, 2, 2, 2, 2), 1);
 assert.equal(snapshot(scenarios).info[0], -1, 'seeded sandbox creation still starts unclaimed');
+// A water taxi across a lock waits at its gates while the chamber fills or
+// drains, then passes through to the far reach, as the desktop's Ur.Lift steps it.
+const lockCity = buildLockDemo(await instantiateUr(wasm));
+const taxiX = () => new Float32Array(lockCity.memory.buffer, lockCity.ur_scene_poses() + (taxiSlot + 1) * 32, 1)[0];
+let held = 0, longestHold = 0, holdAt = 0, passedAfterHold = false, previousX = NaN;
+for (let f = 0; f < 1200; f++) {
+  lockCity.ur_scene_frame(f * 0.05, 0.05, 1.0, 0, 0.05);
+  const x = taxiX();
+  // The lock parcel spans 224 to 232 m; the pose sits half a hull behind the taxi's middle.
+  held = Math.abs(x - previousX) < 1e-4 && x > 210 && x < 232 ? held + 1 : 0;
+  if (held > longestHold) { longestHold = held; holdAt = x; }
+  if (longestHold >= 10 && x > 236) passedAfterHold = true;
+  previousX = x;
+}
+assert.ok(longestHold >= 10, `the taxi held at the lock for ${longestHold} frames`);
+assert.ok(passedAfterHold, `the taxi held at ${holdAt} m and then passed the lock`);
+
 console.log(`Save, reload and undo passed (${size} bytes).`);

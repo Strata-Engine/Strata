@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
 import { cameraProjection, drawingSize, parcelRay, resolutionGovernor, trafficCamera } from './camera.mjs';
 import { drawVisibleSceneRanges, halfSize, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
+import { buildDrawbridgeDemo, buildDrawbridgeRow, buildLockDemo, drawbridgeRowLeaves, drawbridgeTaxiSlot } from './lock-demo.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
 const batch = (...words) => Uint32Array.from(words);
@@ -251,7 +252,7 @@ for (let f = 0; f < 1440; f++) {
   const words = readScene(count);
   for (let i = 0; i < words.length; i += 8) {
     const slot = words[i + 7] - 1;
-    if (slot < 16120 || slot >= core.ur_scene_pose_count() - 1) continue;
+    if (slot < 16120 || slot >= 17000) continue;
     const driver = (slot - 16120) % 2 === 1;
     const set = driver ? drivers : walkers;
     if (!set.has(slot)) set.set(slot, new Set());
@@ -389,6 +390,97 @@ for (let f = 0; f < 200; f++) {
 assert.equal(craneFrames, 200, 'the canal cranes are drawn');
 assert.equal(cableFrames, 200, 'the crane cables are drawn');
 assert.ok(ferryHeights.size > 100, `the ferry rode ${ferryHeights.size} heights of the swell`);
+
+// A navigation lock's gate leaves, chamber water and lamps are bodies drawn every
+// frame at its slots (17000 + lock * 10 + part); as the taxi works through it,
+// the leaves swing and the chamber water moves between the canal levels.
+const locked = buildLockDemo(await instantiateUr(readFileSync(path)));
+const lockPose = slot => new Float32Array(locked.memory.buffer, locked.ur_scene_poses() + (slot + 1) * 32, 8).slice();
+const leafTurns = [0, 1, 2, 3].map(() => new Set());
+const waterHeights = new Set();
+let lockFrames = 0;
+for (let f = 0; f < 900; f++) {
+  const count = locked.ur_scene_frame(f * 0.05, 0.05, 1.0, 0, 0.05);
+  const words = new Uint32Array(locked.memory.buffer, locked.ur_scene_ptr(), count * 8);
+  const parts = new Set();
+  for (let i = 7; i < words.length; i += 8) if (words[i] - 1 >= 17000 && words[i] - 1 < 17010) parts.add(words[i] - 1 - 17000);
+  if ([0, 1, 2, 3, 4].every(part => parts.has(part)) && [5, 6, 7, 8].every(part => parts.has(part))) lockFrames++;
+  for (let part = 0; part < 4; part++) leafTurns[part].add(lockPose(17000 + part)[5].toFixed(3));
+  const water = lockPose(17004)[1];
+  assert.ok(water >= 2 - 1e-4 && water <= 4 + 1e-4, `the chamber water stands at ${water} m, between the canal levels`);
+  waterHeights.add(water.toFixed(3));
+}
+assert.equal(lockFrames, 900, 'the lock gates, chamber water and lamps are drawn every frame');
+for (let part = 0; part < 4; part++) assert.ok(leafTurns[part].size > 10, `gate leaf ${part} swung through ${leafTurns[part].size} angles`);
+assert.ok(waterHeights.size > 10, `the chamber water moved through ${waterHeights.size} heights`);
+
+// A drawbridge's two leaves are bodies drawn every frame at 17600 and 17601.
+// They rise as the water taxi comes under them (Ur.Lift.step lifts the deck)
+// and lower after it. While a leaf is up, no car, bus or walker is on the
+// leaves' parcels (9, 12) and (9, 13): road traffic waits at the raised deck.
+const drawbridge = buildDrawbridgeDemo(await instantiateUr(readFileSync(path)));
+// A month in, the harbour's residents work north of the canal.
+assert.equal(drawbridge.ur_step(0, 0), 1);
+const bodyPose = slot => new Float32Array(drawbridge.memory.buffer, drawbridge.ur_scene_poses() + (slot + 1) * 32, 8);
+const leafPitches = [new Set(), new Set()];
+let leafFrames = 0, raisedUnderTaxi = 0, closedUnderTaxi = 0, loweredAfter = 0, roadUsers = 0, onRaisedLeaf = 0;
+let wasRaised = false;
+for (let f = 0; f < 2400; f++) {
+  const count = drawbridge.ur_scene_frame(f * 0.05, 0.05, 0.5 + (f % 1000) * 0.0008, 0, 0.05);
+  const words = new Uint32Array(drawbridge.memory.buffer, drawbridge.ur_scene_ptr(), count * 8);
+  const leaves = new Set(), counted = new Set();
+  const raised = Math.abs(bodyPose(17600)[4]) > 0.05;
+  for (let i = 0; i < words.length; i += 8) {
+    const slot = words[i + 7] - 1;
+    if (slot >= 17600 && slot < 17640) leaves.add(slot);
+    // Buses (15940-16119) and citizens' cars and walkers (16120-16999), once each.
+    if (slot < 15940 || slot >= 17000 || counted.has(slot)) continue;
+    counted.add(slot);
+    const [x, , z] = words[i + 3] ? bodyPose(words[i + 3] - 1) : [words[i + 4] / 4, 0, words[i + 6] / 4];
+    if (x > 72 && x < 80 && z > 96 && z < 112) {
+      roadUsers++;
+      if (raised) onRaisedLeaf++;
+    }
+  }
+  if (leaves.has(17600) && leaves.has(17601)) leafFrames++;
+  for (let k = 0; k < 2; k++) {
+    const q = bodyPose(17600 + k);
+    leafPitches[k].add(`${q[4].toFixed(3)},${q[6].toFixed(3)}`);
+  }
+  // The taxi's pose sits half a hull behind its middle; the leaves span 72 to 80 m.
+  const taxi = bodyPose(drawbridgeTaxiSlot)[0] + 1.875;
+  if (taxi > 72 && taxi < 80) raised ? raisedUnderTaxi++ : closedUnderTaxi++;
+  if (wasRaised && !raised) loweredAfter++;
+  wasRaised = raised;
+}
+assert.equal(leafFrames, 2400, 'the drawbridge leaves are drawn every frame');
+for (let k = 0; k < 2; k++) assert.ok(leafPitches[k].size > 10, `drawbridge leaf ${k} moved through ${leafPitches[k].size} angles`);
+assert.ok(raisedUnderTaxi > 0 && closedUnderTaxi === 0, `the leaves are up whenever the taxi is under them (${raisedUnderTaxi} up, ${closedUnderTaxi} down)`);
+assert.ok(loweredAfter > 0, 'the leaves lower after the taxi has passed');
+assert.ok(roadUsers > 0, 'road traffic crosses the drawbridge');
+assert.equal(onRaisedLeaf, 0, `no road user is on a raised leaf (${onRaisedLeaf} of ${roadUsers} sightings)`);
+
+// Past the 40 leaf bodies (20 drawbridges), the rest of the leaves draw as
+// still decks with the city, so no drawbridge loses its deck.
+const row = buildDrawbridgeRow(await instantiateUr(readFileSync(path)));
+const stillDecks = new Set();
+for (let lot = 0; lot < 2640; lot += row.ur_scene_batch_size()) {
+  row.ur_scene_batch(lot, 0.9);
+  const stride = row.ur_scene_deck_words();
+  const shapes = new Uint32Array(row.memory.buffer, row.ur_scene_decks_ptr(), row.ur_scene_batch_size() * stride);
+  for (let offset = 0; offset < shapes.length; offset += stride) if (shapes[offset]) stillDecks.add(shapes[offset]);
+}
+const rowCount = row.ur_scene_frame(0, 0.05, 0.9, 0, 0.05);
+const rowWords = new Uint32Array(row.memory.buffer, row.ur_scene_ptr(), rowCount * 8);
+const leafBodies = new Set();
+for (let i = 0; i < rowWords.length; i += 8) {
+  const slot = rowWords[i + 7] - 1;
+  if (slot >= 17600 && slot < 17640) leafBodies.add(slot);
+}
+// A deck records its pose index, one past its body slot lot * 4 + 3.
+const still = drawbridgeRowLeaves.filter(lot => stillDecks.has(lot * 4 + 4));
+assert.equal(leafBodies.size, 40, 'the first 40 leaves are posed bodies');
+assert.deepEqual(still, drawbridgeRowLeaves.slice(40), 'every leaf past the bodies draws as a still deck');
 
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,

@@ -26,6 +26,14 @@ const local = {
   // A canal crane's four parts, by its quay: the desktop's slots lie past the
   // browser's poses. Two crane quays 140 parcels apart would share them.
   crane_slot: '  pfn crane_slot(quay : Int, part : Int) : Int do 15300 + int_mod_euclid(quay, 140) * 4 + part end',
+  // A navigation lock's ten parts (four gate leaves, the chamber water and four
+  // lamps, one spare), past the citizens and below POSE_LIMIT: 60 locks. The
+  // slots taken: rotors and ferries from 10600, water buses from 13240,
+  // incidents and sanitation 14000-14100, kept poses 14200-15224, cranes
+  // 15300-15859, food from 15880, fleet from 15940, citizens from 16120 to
+  // 17000, locks 17000-17599, drawbridge leaves 17600-17639 (drawbridge_slot).
+  lock_slot: '  pfn lock_slot(i : Int, part : Int) : Int do 17000 + i * 10 + part end',
+  lock_capacity: '  pfn lock_capacity() : Int do 60 end',
 };
 const functions = new Set();
 function include(name) {
@@ -43,7 +51,7 @@ for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 
   'section_heights', 'section_tunnel', 'road_snap', 'empty_flood', 'flood_probe', 'parcel_water',
   'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand',
   'cloud_bodies', 'cloud_puffs', 'cloud_grid', 'cloud_mesh', 'type_thin', 'type_dark', 'place_clouds',
-  'rain_cells_for', 'mountains', 'layer_floor', 'utility_mesh']) include(name);
+  'rain_cells_for', 'mountains', 'layer_floor', 'utility_mesh', 'canal_locks']) include(name);
 // The sea's meshers append straight to the browser's buffers. A reef has
 // thousands of faces in a parcel, too many to size a March mesh for.
 const seaFaces = new Set(['seabed_rows', 'top_runs', 'z_runs', 'x_walls', 'sea_wall', 'dry_sand']);
@@ -159,7 +167,7 @@ writeFileSync(output, `mod Ur.BrowserScene do
   alias Ur.Landscape as L
   alias Ur.Architecture as A
   import Ur.SceneMesh.{empty, vehicle_body}
-${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puff', 'SanitationShift', 'SanitationMoment'].map(name => definition(name, 'type')).join('\n')}
+${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puff', 'SanitationShift', 'SanitationMoment', 'LockBody'].map(name => definition(name, 'type')).join('\n')}
   extern "browser_scene" : Cap(IO.Foreign) do
     fn browser_mesh_face(words : NativeI32Arr, quad : Int, word0 : Int, word1 : Int) : Unit = "ur_mesh_face"
     fn browser_mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
@@ -291,7 +299,9 @@ ${browserPieces()}
       let y = layer * 32
       let flood = probe.high >= y && probe.low < y + 32
       let level = S.canal_level(c, i)
-      let channel = S.canal_water(c, i) && level > 0 && level >= y && level < y + 32
+      -- a lock draws the upper level past its high gates, which may lie in the next layer up
+      let upper = if S.get(c.canals, i) == 2 do S.canal_lock_upper(c, i) else level end
+      let channel = S.canal_water(c, i) && ((level > 0 && level >= y && level < y + 32) || (upper > 0 && upper >= y && upper < y + 32))
       if peak > y || occupied(parts, y) || flood || channel do
         if layer < 4 do browser_volume_begin(x, y, z, hs) else () end
         let volcanic = S.volcanic_highland(c, x / 32, z / 32)
@@ -309,6 +319,9 @@ ${browserPieces()}
   end
 
   fn overpass(c : Ur.Sim.City, lot : Int) : Unit do
+    -- A drawbridge's leaves move, so the frame draws them (drawbridges); a
+    -- leaf past drawbridge_capacity() has no body and draws here as a still deck.
+    if S.movable_leaf(c, lot) && drawbridge_posed(c, lot) do () else
     match bridge_deck(c, lot, S.bridge_opening(c, lot)) do
       None -> ()
       Some(deck) ->
@@ -328,6 +341,44 @@ ${browserPieces()}
         let (qx, qy, qz, qw) = deck_rotation(deck)
         let y = if smooth do deck.y -. 1.0 else deck.y end
         browser_pose(slot, deck.x *. 0.25, y *. 0.25, deck.z *. 0.25, qx, qy, qz, qw)
+    end
+    end
+  end
+
+  -- A drawbridge leaf's body: past the locks, below POSE_LIMIT (40 leaves, 20 bridges).
+  fn drawbridge_slot(k : Int) : Int do 17600 + k end
+  fn drawbridge_capacity() : Int do 40 end
+
+  -- True for a leaf among the first drawbridge_capacity(), which drawbridges poses.
+  fn drawbridge_posed(c : Ur.Sim.City, lot : Int) : Bool do
+    List.length(List.filter(List.range(0, lot), fn other -> S.movable_leaf(c, other))) < drawbridge_capacity()
+  end
+
+  -- The parcels holding a drawbridge's leaves, at most drawbridge_capacity().
+  fn drawbridge_leaves(c : Ur.Sim.City) : List(Int) do
+    List.take(List.filter(List.range(0, S.count()), fn lot -> S.movable_leaf(c, lot)), drawbridge_capacity())
+  end
+
+  -- Ur.Scene.movable_bridges for the browser's one-frame bodies: every leaf is
+  -- meshed and posed each frame at the angle its lift has reached (Ur.Lift.step),
+  -- so the deck rises while a boat waits and lowers after it. A leaf casts no
+  -- deck shadow.
+  fn drawbridges(c : Ur.Sim.City, leaves : List(Int), k : Int) : Unit do
+    match leaves do
+      Nil -> ()
+      Cons(lot, rest) ->
+        match bridge_deck(c, lot, S.bridge_opening(c, lot)) do
+          None -> ()
+          Some(deck) ->
+            let slot = drawbridge_slot(k)
+            browser_begin(slot, 0, 0, 0, 1)
+            let m = deck_mesh(deck, false)
+            browser_part(m.words, m.quads)
+            browser_voxel(slot, deck.scale *. 0.25)
+            let (qx, qy, qz, qw) = deck_rotation(deck)
+            browser_pose(slot, deck.x *. 0.25, deck.y *. 0.25, deck.z *. 0.25, qx, qy, qz, qw)
+        end
+        drawbridges(c, rest, k + 1)
     end
   end
 
