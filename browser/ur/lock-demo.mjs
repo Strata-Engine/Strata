@@ -1,0 +1,47 @@
+// Ur.Scenario.canal_lock_demo through the browser's command ABI: a ridge cut by a
+// canal at level 16, a lock at x 28 down to a canal at level 8, and a water taxi
+// from x 25 to x 31, all on row 13.
+import assert from 'node:assert/strict';
+import { bindSaves } from './core.mjs';
+
+export const lot = (x, z) => z * 60 + x;
+export const lockLot = lot(28, 13);
+export const taxiLots = [lot(25, 13), lot(31, 13)];
+// Ur.Scene.rotor_slot: the canal boat docked at the taxi pair's first quay.
+export const taxiSlot = 4 * 2640 + 40 + taxiLots[0];
+
+function ridgeProfile(row) {
+  switch (Math.abs(row - 13)) {
+    case 0: return [20, 34, 20, 12, 12, 12, 12];
+    case 1: return [20, 30, 20, 12, 12, 12, 12];
+    default: return [14, 20, 14, 11, 11, 11, 11];
+  }
+}
+
+function plan(core, tool, start, target) {
+  core.ur_clear_pins();
+  assert.equal(core.ur_plan(tool, start, target, 0, 4, 4, 0, 0, 1), 1, `tool ${tool}`);
+  const [valid, changed, committed] = new Int32Array(core.memory.buffer, core.ur_plan_result(), 6);
+  assert.ok(valid && changed && committed, `tool ${tool} at ${target} was not built`);
+}
+
+export function buildLockDemo(core) {
+  assert.equal(core.ur_step(-2, 0), 1);
+  const saves = bindSaves(core);
+  const save = JSON.parse(new TextDecoder().decode(saves.save({ cx: 0, cz: 0, zoom: 30, yaw: 0 })));
+  const city = save.game.city;
+  for (let row = 11; row < 16; row++) {
+    ridgeProfile(row).forEach((height, k) => { city.heights[lot(25 + k, row)] = height; });
+  }
+  city.cash += 100000;
+  saves.load(new TextEncoder().encode(JSON.stringify(save)));
+  plan(core, 127, lot(25, 13), lot(27, 13));
+  plan(core, 128, -1, lockLot);
+  plan(core, 127, lot(29, 13), lot(31, 13));
+  plan(core, 130, -1, taxiLots[0]);
+  plan(core, 130, -1, taxiLots[1]);
+  const built = JSON.parse(new TextDecoder().decode(saves.save({ cx: 0, cz: 0, zoom: 30, yaw: 0 }))).game.city;
+  assert.equal(built.canals[lockLot], 2, 'the demo has a lock');
+  assert.equal(built.ferries[taxiLots[0]] - 1, taxiLots[1], 'the demo has a water taxi pair across the lock');
+  return core;
+}

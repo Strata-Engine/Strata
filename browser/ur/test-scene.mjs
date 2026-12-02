@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
 import { cameraProjection, drawingSize, parcelRay, resolutionGovernor, trafficCamera } from './camera.mjs';
 import { drawVisibleSceneRanges, halfSize, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
+import { buildLockDemo } from './lock-demo.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
 const batch = (...words) => Uint32Array.from(words);
@@ -251,7 +252,7 @@ for (let f = 0; f < 1440; f++) {
   const words = readScene(count);
   for (let i = 0; i < words.length; i += 8) {
     const slot = words[i + 7] - 1;
-    if (slot < 16120 || slot >= core.ur_scene_pose_count() - 1) continue;
+    if (slot < 16120 || slot >= 17000) continue;
     const driver = (slot - 16120) % 2 === 1;
     const set = driver ? drivers : walkers;
     if (!set.has(slot)) set.set(slot, new Set());
@@ -389,6 +390,29 @@ for (let f = 0; f < 200; f++) {
 assert.equal(craneFrames, 200, 'the canal cranes are drawn');
 assert.equal(cableFrames, 200, 'the crane cables are drawn');
 assert.ok(ferryHeights.size > 100, `the ferry rode ${ferryHeights.size} heights of the swell`);
+
+// A navigation lock's gate leaves, chamber water and lamps are bodies drawn every
+// frame at its slots (17000 + lock * 10 + part); as the taxi works through it,
+// the leaves swing and the chamber water moves between the canal levels.
+const locked = buildLockDemo(await instantiateUr(readFileSync(path)));
+const lockPose = slot => new Float32Array(locked.memory.buffer, locked.ur_scene_poses() + (slot + 1) * 32, 8).slice();
+const leafTurns = [0, 1, 2, 3].map(() => new Set());
+const waterHeights = new Set();
+let lockFrames = 0;
+for (let f = 0; f < 900; f++) {
+  const count = locked.ur_scene_frame(f * 0.05, 0.05, 1.0, 0, 0.05);
+  const words = new Uint32Array(locked.memory.buffer, locked.ur_scene_ptr(), count * 8);
+  const parts = new Set();
+  for (let i = 7; i < words.length; i += 8) if (words[i] - 1 >= 17000 && words[i] - 1 < 17010) parts.add(words[i] - 1 - 17000);
+  if ([0, 1, 2, 3, 4].every(part => parts.has(part)) && [5, 6, 7, 8].every(part => parts.has(part))) lockFrames++;
+  for (let part = 0; part < 4; part++) leafTurns[part].add(lockPose(17000 + part)[5].toFixed(3));
+  const water = lockPose(17004)[1];
+  assert.ok(water >= 2 - 1e-4 && water <= 4 + 1e-4, `the chamber water stands at ${water} m, between the canal levels`);
+  waterHeights.add(water.toFixed(3));
+}
+assert.equal(lockFrames, 900, 'the lock gates, chamber water and lamps are drawn every frame');
+for (let part = 0; part < 4; part++) assert.ok(leafTurns[part].size > 10, `gate leaf ${part} swung through ${leafTurns[part].size} angles`);
+assert.ok(waterHeights.size > 10, `the chamber water moved through ${waterHeights.size} heights`);
 
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,

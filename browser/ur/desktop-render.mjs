@@ -3,6 +3,9 @@ import { buildDeckGrid } from './sun-volumes.mjs';
 import { archVertexWords, joinWords, seaWaves } from './water.mjs';
 import { farToNear, rains, weatherFloats } from './weather.mjs';
 
+// Posed bodies, the bridge's POSE_LIMIT + 1 (ur_scene_pose_count).
+export const poseCount = 17601;
+
 // Desktop Ur emits two Strata quad words and a chunk origin in quarter metres.
 export const wordsPerQuad = 8;
 const atlasSide = 16;
@@ -389,7 +392,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   const makeBuffer = (size, usage) => device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST });
   const buffer = makeBuffer(maxQuads * wordsPerQuad * 4, GPUBufferUsage.STORAGE);
   const movingBuffer = makeBuffer((1 << 16) * wordsPerQuad * 4, GPUBufferUsage.STORAGE);
-  const poses = makeBuffer(17001 * 8 * 4, GPUBufferUsage.STORAGE);
+  const poses = makeBuffer(poseCount * 8 * 4, GPUBufferUsage.STORAGE);
   const light = makeBuffer(12 * 4, GPUBufferUsage.UNIFORM);
   const lamps = makeBuffer(128 * 8 * 4, GPUBufferUsage.STORAGE);
   const lampCells = makeBuffer(width * depth * 8, GPUBufferUsage.STORAGE);

@@ -933,7 +933,7 @@ static uint32_t scene_count;
 enum { WATER_LIMIT = 4096 };
 static uint32_t water_words[WATER_LIMIT][8];
 static uint32_t water_count;
-enum { POSE_LIMIT = 17000, DYNAMIC_FIRST = 10600, LAMP_LIMIT = 128, MATERIAL_LIMIT = 256 };
+enum { POSE_LIMIT = 17600, DYNAMIC_FIRST = 10600, LAMP_LIMIT = 128, MATERIAL_LIMIT = 256 };
 enum { CHUNK_VOXELS = 32 * 32 * 32, CHUNK_LAMP_LIMIT = 64 };
 static float poses[POSE_LIMIT + 1][8];
 static float light[12], lamps[LAMP_LIMIT][8];

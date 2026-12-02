@@ -1,10 +1,10 @@
 import { cameraProjection, fitCanvas } from './camera.mjs?v=5';
 import { archVertexWords } from './water.mjs';
 import { farToNear, rains, weatherFloats } from './weather.mjs';
-import { drawVisibleSceneRanges, indexSceneBatches, makeParcelOverlay, pickScene, uploadSceneBatches, seaRing, wordsPerQuad } from './desktop-render.mjs?v=21';
+import { drawVisibleSceneRanges, indexSceneBatches, makeParcelOverlay, pickScene, poseCount, uploadSceneBatches, seaRing, wordsPerQuad } from './desktop-render.mjs?v=22';
 
 const poseWidth = 256;
-const poseRows = Math.ceil(17001 * 2 / poseWidth);
+const poseRows = Math.ceil(poseCount * 2 / poseWidth);
 const atlasSide = 16;
 const skyNight = [0.01, 0.015, 0.03];
 const skyDay = [0.24, 0.38, 0.57];

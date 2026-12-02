@@ -26,6 +26,14 @@ const local = {
   // A canal crane's four parts, by its quay: the desktop's slots lie past the
   // browser's poses. Two crane quays 140 parcels apart would share them.
   crane_slot: '  pfn crane_slot(quay : Int, part : Int) : Int do 15300 + int_mod_euclid(quay, 140) * 4 + part end',
+  // A navigation lock's ten parts (four gate leaves, the chamber water and four
+  // lamps, one spare), past the citizens and below POSE_LIMIT: 60 locks. The
+  // slots taken: rotors and ferries from 10600, water buses from 13240,
+  // incidents and sanitation 14000-14100, kept poses 14200-15224, cranes
+  // 15300-15859, food from 15880, fleet from 15940, citizens from 16120 to
+  // 17000, locks 17000-17599.
+  lock_slot: '  pfn lock_slot(i : Int, part : Int) : Int do 17000 + i * 10 + part end',
+  lock_capacity: '  pfn lock_capacity() : Int do 60 end',
 };
 const functions = new Set();
 function include(name) {
@@ -43,7 +51,7 @@ for (const name of ['colour', 'pixels', 'material_count', 'heights', 'surface', 
   'section_heights', 'section_tunnel', 'road_snap', 'empty_flood', 'flood_probe', 'parcel_water',
   'seabed_heights', 'any_water', 'seabed_kinds', 'seabed', 'sea_surface', 'dry_sand',
   'cloud_bodies', 'cloud_puffs', 'cloud_grid', 'cloud_mesh', 'type_thin', 'type_dark', 'place_clouds',
-  'rain_cells_for', 'mountains', 'layer_floor', 'utility_mesh']) include(name);
+  'rain_cells_for', 'mountains', 'layer_floor', 'utility_mesh', 'canal_locks']) include(name);
 // The sea's meshers append straight to the browser's buffers. A reef has
 // thousands of faces in a parcel, too many to size a March mesh for.
 const seaFaces = new Set(['seabed_rows', 'top_runs', 'z_runs', 'x_walls', 'sea_wall', 'dry_sand']);
@@ -159,7 +167,7 @@ writeFileSync(output, `mod Ur.BrowserScene do
   alias Ur.Landscape as L
   alias Ur.Architecture as A
   import Ur.SceneMesh.{empty, vehicle_body}
-${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puff', 'SanitationShift', 'SanitationMoment'].map(name => definition(name, 'type')).join('\n')}
+${['Lighting', 'CarPose', 'RaisedDeck', 'Projection', 'FloodProbe', 'Peak', 'Puff', 'SanitationShift', 'SanitationMoment', 'LockBody'].map(name => definition(name, 'type')).join('\n')}
   extern "browser_scene" : Cap(IO.Foreign) do
     fn browser_mesh_face(words : NativeI32Arr, quad : Int, word0 : Int, word1 : Int) : Unit = "ur_mesh_face"
     fn browser_mesh(x : Int, y : Int, z : Int, words : NativeI32Arr, count : Int) : Unit = "ur_scene_mesh"
@@ -291,7 +299,9 @@ ${browserPieces()}
       let y = layer * 32
       let flood = probe.high >= y && probe.low < y + 32
       let level = S.canal_level(c, i)
-      let channel = S.canal_water(c, i) && level > 0 && level >= y && level < y + 32
+      -- a lock draws the upper level past its high gates, which may lie in the next layer up
+      let upper = if S.get(c.canals, i) == 2 do S.canal_lock_upper(c, i) else level end
+      let channel = S.canal_water(c, i) && ((level > 0 && level >= y && level < y + 32) || (upper > 0 && upper >= y && upper < y + 32))
       if peak > y || occupied(parts, y) || flood || channel do
         if layer < 4 do browser_volume_begin(x, y, z, hs) else () end
         let volcanic = S.volcanic_highland(c, x / 32, z / 32)

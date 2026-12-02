@@ -15,9 +15,13 @@ mod UrBrowser do
   -- would rebuild them each frame.
   type DrawnSky = { weather : Strata.Weather.Weather, offset : (Float, Float), peaks : List(Ur.BrowserScene.Peak),
     air : Ur.Air.Air, storms : List(Ur.Rain.Cell) }
+  -- What Ur.Lift.step moves, kept between frames: the city loaded each frame
+  -- has none of it (the desktop keeps it in its city).
+  type LiftState = { decks : Map(Int, Float), vessels : Map(Int, Ur.Sim.VesselMotion), locks : Map(Int, Ur.Sim.LockState) }
   type Motion = { stats : Ur.Sim.Stats, citizens : Ur.Citizens.Roster, walk : Ur.Citizens.WalkMap, fleet : List(Ur.Fleet.Run),
     routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), sky : DrawnSky,
-    eruption : Ur.Session.Eruption, shade_hour : Int, lifts : List(Ur.Lift.Vessel), wildlife : Ur.Wildlife.Sightings,
+    eruption : Ur.Session.Eruption, shade_hour : Int, lifts : List(Ur.Lift.Vessel), lift : LiftState,
+    locks : List(Ur.BrowserScene.LockBody), wildlife : Ur.Wildlife.Sightings,
     lake : Option(Ur.CalderaLake.LavaLake), volcano_tick : Int }
   type CoastWork = SurveyCoast(Ur.Ocean.FieldWork) | MeasureCoast(Ur.Ocean.Field)
 
@@ -213,8 +217,20 @@ mod UrBrowser do
       air: c.air, storms: c.storms }
   end
 
+  pfn empty_lift() : LiftState do { decks: Map.empty(), vessels: Map.empty(), locks: Map.empty() } end
+
+  -- The boats, lift bridges and locks carry on through an edit, as the
+  -- desktop's do: a boat whose route changed starts it again.
+  pfn kept_lift(previous : Motion, lifts : List(Ur.Lift.Vessel)) : LiftState do
+    { previous.lift with vessels: Ur.Lift.reconcile_water_buses(previous.lift.vessels, previous.lifts, lifts) }
+  end
+
+  pfn with_lift(c : Ur.Sim.City, lift : LiftState) : Ur.Sim.City do
+    { c with lift_decks: lift.decks, lift_vessels: lift.vessels, lock_states: lift.locks }
+  end
+
   fn init_motion(c : Ur.Sim.City, previous : List(Ur.Citizens.Citizen), saved : Option(List(Ur.Citizens.EvacuationTrip)),
-    eruption : Ur.Session.Eruption, clock : Float, sky : Option(DrawnSky)) : Unit do
+    eruption : Ur.Session.Eruption, clock : Float, sky : Option(DrawnSky), kept : Option(Motion)) : Unit do
     let st = CitySim.stats(c)
     let (title, instruction, detail) = if st.startup_step > 0 do
       Ur.Session.starter_guide(st.startup_step, "Let time run so homes and workplaces can finish.")
@@ -230,10 +246,17 @@ mod UrBrowser do
     end
     publish_eruption(c, eruption)
     let food = Ur.Food.producer_traffic(c, st)
+    let lifts = Ur.Lift.routes(c, food)
     publish_motion(c, { stats: st, citizens: Citizens.index(c, citizens, calendar_clock(c, clock)),
       walk: Citizens.walk_map(c), fleet: Nil,
       routes: Ur.Fleet.routes_with(c, st.running_transit, st.buses),
-      food: food, lifts: Ur.Lift.routes(c, food), wildlife: Ur.Wildlife.empty(scene_seconds()),
+      food: food, lifts: lifts, lift: match kept do
+        Some(m) -> kept_lift(m, lifts)
+        None -> empty_lift()
+      end, locks: match kept do
+        Some(m) -> m.locks
+        None -> Nil
+      end, wildlife: Ur.Wildlife.empty(scene_seconds()),
       lake: if Ur.Session.has_vent(c) do Ur.CalderaLake.form(c) else None end, volcano_tick: -1, sky: match sky do
         Some(kept) -> kept
         None -> new_sky(c)
@@ -242,7 +265,7 @@ mod UrBrowser do
   end
 
   pfn refresh_motion(c : Ur.Sim.City, previous : Motion, eruption : Ur.Session.Eruption, clock : Float) : Unit do
-    init_motion(c, Citizens.rebuild_input(previous.citizens), None, eruption, clock, Some(previous.sky))
+    init_motion(c, Citizens.rebuild_input(previous.citizens), None, eruption, clock, Some(previous.sky), Some(previous))
   end
 
   fn publish_city(c : Ur.Sim.City) : Unit do
@@ -259,7 +282,7 @@ mod UrBrowser do
     let eruption = Ur.Session.resume_eruption(c, None)
     let c = if Ur.Session.has_vent(c) do Ur.Session.eruption_shade(c, eruption, clock) else c end
     if c.harbour < 0 do publish_landings(landing_lots(c, 0, NativeArray.make_u8(CitySim.count(), 0))) else () end
-    init_motion(c, Nil, None, eruption, clock, None)
+    init_motion(c, Nil, None, eruption, clock, None, None)
     publish_city(c)
   end
 
@@ -320,17 +343,24 @@ mod UrBrowser do
     publish_sea(sea.wind_x, sea.wind_z, sea.height, sea.whitecaps)
     if c.harbour < 0 do save_motion(m) else
       let m = step_streets(c, m, clock, time, dt)
+      -- Boats move on their routes, waiting at lift bridges and locks, while
+      -- the game runs (Ur.Lift.step); nothing in the city occupies a lift.
+      let lifted = with_lift(c, m.lift)
+      let lifted = if dt > 0.0 do Ur.Lift.step(lifted, m.lifts, Map.empty(), dt) else lifted end
+      let m = { m with lift: { decks: lifted.lift_decks, vessels: lifted.lift_vessels, locks: lifted.lock_states } }
       let cutaway = scene_cut_side() > 0
       Scene.food_vehicles(c, m.food, Nil, time, 0, cutaway)
       Scene.fleet(c, m.fleet, Nil, cutaway)
       -- Every dynamic body is drawn afresh each frame, so each is meshed again
       -- (refresh). A turbine's angle runs from the street clock.
-      let _ = Scene.vehicles(c, c, NativeArray.make_f32(CitySim.count(), 0.0), time, clock, time, true, 0)
-      Scene.water_buses(c, m.lifts, Nil, true)
-      -- Ferries heave and pitch on the swell the water shader draws.
+      let _ = Scene.vehicles(lifted, lifted, NativeArray.make_f32(CitySim.count(), 0.0), time, clock, time, true, 0)
+      Scene.water_buses(lifted, m.lifts, Nil, true)
+      let m = { m with locks: Scene.canal_locks(lifted, m.locks, true) }
+      -- Ferries heave and pitch on the swell the water shader draws; canal
+      -- boats are posed again here, from the stepped city.
       let exposure = NativeArray.make_f32(Ur.Ocean.ring_cells(), 1.0)
       scene_exposure(exposure)
-      Scene.float_ferries(c, Strata.Waves.sea_state(sea.wind_x, sea.wind_z, sea.height, sea.whitecaps), None, exposure,
+      Scene.float_ferries(lifted, Strata.Waves.sea_state(sea.wind_x, sea.wind_z, sea.height, sea.whitecaps), None, exposure,
         water_time(), time, clock, 0)
       -- Police, fire and ambulance calls, and the trash truck on its round.
       let roads = Scene.incidents(c, int_to_float(c.calendar_day) *. CitySim.day_seconds() +. clock,
@@ -684,11 +714,12 @@ mod UrBrowser do
       if restoring_save() != 0 do
         let eruption = Ur.Session.resume_eruption(c, restore_route())
         let restored = if Ur.Session.has_vent(c) do Ur.Session.eruption_shade(c, eruption, clock) else c end
-        init_motion(restored, Nil, Some(restore_trips()), eruption, clock, None)
+        init_motion(restored, Nil, Some(restore_trips()), eruption, clock, None, None)
         publish_city(restored)
       else
-        -- Undo changes construction, while the emergency continues.
-        publish_edit(c, m, clock)
+        -- Undo changes construction, while the emergency continues. The boats
+        -- start their routes again, as the desktop's do after an undo.
+        publish_edit(c, { m with lift: empty_lift() }, clock)
       end
     else if tool == 4 do
       let m = load_motion()
