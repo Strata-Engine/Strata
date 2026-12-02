@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { bindCommands, bindSaves, dayProgress, instantiateUr } from './core.mjs';
 import { readInspector } from './inspector.mjs';
 import { buildLockDemo, taxiSlot } from './lock-demo.mjs';
+import { createChain } from './road-chain.mjs';
 
 const wasm = readFileSync(process.argv[2] ?? 'browser/.build/ur/core.wasm');
 const decoder = new TextDecoder();
@@ -280,5 +281,40 @@ for (let f = 0; f < 1200; f++) {
 }
 assert.ok(longestHold >= 10, `the taxi held at the lock for ${longestHold} frames`);
 assert.ok(passedAfterHold, `the taxi held at ${holdAt} m and then passed the lock`);
+
+// A chained street: each click builds one segment from the last end, and undo takes them back one at a time.
+const chained = await openCity();
+assert.equal(chained.ur_step(1, 462), 1);
+const roadsOf = core => {
+  const parcels = new Int32Array(core.memory.buffer, core.ur_parcels(), lots * 3);
+  let n = 0;
+  for (let i = 0; i < lots; i++) if (parcels[i * 3 + 1] > 0) n++;
+  return n;
+};
+const buildSegment = (core, plan) => {
+  core.ur_clear_pins();
+  for (const pin of [...plan.pins, plan.target]) assert.equal(core.ur_add_pin(pin, 0), 1);
+  assert.equal(core.ur_plan(1, plan.pins[0], plan.target, plan.mode, 4, 6, 0, 0, 1), 1);
+  return new Int32Array(core.memory.buffer, core.ur_plan_result(), 8).slice();
+};
+const chain = createChain();
+const at = (x, z) => z * 60 + x;
+assert.equal(chain.click(at(43, 7)).action, 'start');
+const counts = [roadsOf(chained)];
+for (const end of [at(47, 7), at(47, 8), at(44, 8)]) {
+  const step = chain.click(end);
+  assert.equal(step.action, 'build');
+  const result = buildSegment(chained, step.plan);
+  assert.equal(result[2], 1, `the segment to ${end} was built`);
+  chain.built(end);
+  counts.push(roadsOf(chained));
+  assert.ok(counts.at(-1) > counts.at(-2), 'each segment adds street');
+}
+for (let k = 3; k > 0; k--) {
+  assert.equal(chained.ur_undo(), 1);
+  chain.undo();
+  assert.equal(roadsOf(chained), counts[k - 1], 'undo takes back one segment');
+}
+assert.equal(chain.state, 'chaining', 'after undoing every segment the chain still holds its start');
 
 console.log(`Save, reload and undo passed (${size} bytes).`);

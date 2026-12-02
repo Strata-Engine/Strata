@@ -11,6 +11,7 @@ import { bindCommands, bindSaves, bindSnapshot, dayProgress, instantiateUr, read
 import { facilityAction, readFacilityControls, readInspector } from './inspector.mjs?v=2';
 import { archVertices, archRecordWords, joinWords, spriteVertices, windSector } from './water.mjs';
 import { weatherFloats } from './weather.mjs';
+import { createChain } from './road-chain.mjs';
 
 const canvas = document.querySelector('#world');
 const status = document.querySelector('#status');
@@ -67,6 +68,7 @@ const planClearance = document.querySelector('#plan-clearance');
 const planProfile = document.querySelector('#plan-profile');
 const planOptions = document.querySelector('#plan-options');
 const planMessage = document.querySelector('#plan-message');
+const cursorLabel = document.querySelector('#cursor-label');
 const planBuild = document.querySelector('#plan-build');
 const planRemove = document.querySelector('#plan-remove');
 const planConfirm = document.querySelector('#plan-confirm');
@@ -126,6 +128,8 @@ try {
   let cityName = '';
   let mode = 0, spacing = 4, rise = 0, spot = 0, flip = false, follow = false, waypoints = false;
   let pins = [], pointer = null, pendingCut = null;
+  // Roads and canals build by chaining clicks (road-chain.mjs); Upgrade, Block and Grid keep the planner.
+  let chain = createChain(), chainMode = 'straight', chainReport = null, tappedLot = -1, cursorX = 0, cursorY = 0;
   let previewTimer = 0, previewRequest = null;
   let preview = null, layerColors = null, hovered = -1;
   let eruption, eruptionRevision = -1;
@@ -959,6 +963,8 @@ try {
     }
   }
 
+  const chainTool = () => Boolean(selected) && (selected.kind === 3 || selected.tool === 127);
+  const chaining = () => chainTool() && ['straight', 'curve', 'freeform'].includes(chainMode);
   const guided = () => selected?.kind === 2 || (selected?.kind === 3 && mode > 0) ||
     (selected?.kind === 4 && waypoints);
   const freeform = () => selected?.kind === 3 && mode === 8;
@@ -981,6 +987,12 @@ try {
   }
 
   function instructions() {
+    if (chaining()) {
+      const start = narrow.matches ? 'Tap to start' : 'Click to start';
+      if (chainMode === 'curve') return `${start} · click a bend, then the end · Esc or right-click stops`;
+      if (narrow.matches) return 'Tap to start · tap where a segment ends, then tap it again to build · Cancel stops';
+      return `${start} · each click builds a segment and carries on · Esc or right-click stops`;
+    }
     if (selected?.kind === 2) {
       if (selected.tool === 125) return 'Pin aligned streets up to 448 m apart. Raise the deck to clear ships.';
       if (selected.tool === 126) return 'Center on two water parcels. Both leaves rise for approaching ships.';
@@ -1005,12 +1017,12 @@ try {
 
   function updatePlanActions() {
     if (!planHelp.hidden) planHelp.textContent = instructions();
-    planBuild.hidden = !guided() || pendingCut !== null;
-    planBuild.disabled = !enoughPins() || !preview?.valid || !preview.changed;
+    planBuild.hidden = chaining() ? tappedLot < 0 : !guided() || pendingCut !== null;
+    planBuild.disabled = chaining() ? !chainReport?.valid || !chainReport.changed : !enoughPins() || !preview?.valid || !preview.changed;
     planRemove.hidden = !guided() || !pins.length || pendingCut !== null;
     planConfirm.hidden = pendingCut === null;
-    planCancel.hidden = !guided() && pendingCut === null;
-    planCancel.disabled = !pins.length && pendingCut === null;
+    planCancel.hidden = chaining() ? chain.state === 'idle' : !guided() && pendingCut === null;
+    planCancel.disabled = chaining() ? false : !pins.length && pendingCut === null;
     planSnap.hidden = !guided() || selected?.kind === 4 || pendingCut !== null;
     planSnap.setAttribute('aria-pressed', String(snap));
     for (const control of planOptions.querySelectorAll('input, select, button')) {
@@ -1086,7 +1098,7 @@ try {
     planOptions.replaceChildren();
     planAdjustments.replaceChildren();
     if (planControls.hidden) return;
-    planHelp.hidden = !(guided() && selected.kind !== 4);
+    planHelp.hidden = !((guided() || chaining()) && selected.kind !== 4);
     planHelp.textContent = planHelp.hidden ? '' : instructions();
     if (!planHelp.hidden && planMessage.textContent === planHelp.textContent) message('');
     planControls.classList.toggle('road-planner', selected.kind === 2 || selected.kind === 3);
@@ -1116,7 +1128,8 @@ try {
         stepper('rise', 'm rise', selected.minRise, selected.maxRise, rise, value => { rise = value; });
       }
     }
-    if (selected.kind === 3) {
+    if (chainTool()) planOptions.append(modeBar());
+    if (selected.kind === 3 && !chainTool()) {
       for (const indexes of [[5, 6, 7, 8, 0], [1, 2, 3, 4]]) {
         const tabs = document.createElement('div');
         tabs.className = `route-tabs ${indexes.length === 5 ? 'street-tabs' : 'layout-tabs'}`;
@@ -1168,11 +1181,133 @@ try {
     }
   }
 
+  // The road and canal mode bar: how the next segment is placed, with Upgrade and Advanced for streets.
+  const chainModes = {
+    straight: ['Straight', 'Each click builds a straight segment, snapped to the grid lines and diagonals. Hold Shift for any angle.'],
+    curve: ['Curve', 'Click a bend point, then the end: the segment sweeps through the bend.'],
+    freeform: ['Freeform', 'Click the end: the segment curves on smoothly from the last one.'],
+    upgrade: ['Upgrade', 'Click a street, then click or drag farther along it to change it to this type.'],
+  };
+  const advancedModes = { block: ['Block', 2], grid: ['Grid', 3] };
+  function modeBar() {
+    const bar = document.createElement('div');
+    bar.className = 'route-tabs mode-bar';
+    bar.id = 'plan-modes';
+    const names = selected.tool === 127 ? ['straight', 'curve', 'freeform'] : Object.keys(chainModes);
+    for (const name of names) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.chainMode = name;
+      button.textContent = chainModes[name][0];
+      button.title = chainModes[name][1];
+      button.setAttribute('aria-pressed', String(chainMode === name));
+      button.addEventListener('click', () => setChainMode(name));
+      bar.append(button);
+    }
+    if (selected.tool !== 127) {
+      const advanced = document.createElement('select');
+      advanced.id = 'plan-advanced';
+      advanced.title = 'Lay out a block or a street grid';
+      advanced.append(new Option('Advanced ▾', ''), ...Object.entries(advancedModes).map(([key, [label]]) => new Option(label, key)));
+      advanced.value = advancedModes[chainMode] ? chainMode : '';
+      advanced.addEventListener('change', () => setChainMode(advanced.value || 'straight'));
+      bar.append(advanced);
+      if (mode === 3) stepper('spacing', 'parcels', 2, 16, spacing, value => { spacing = value; });
+    }
+    return bar;
+  }
+  function setChainMode(name) {
+    chainMode = name;
+    mode = name === 'upgrade' ? 4 : advancedModes[name]?.[1] ?? 0;
+    chain.cancel();
+    if (chainModes[name] && name !== 'upgrade') chain.setMode(name);
+    chainReport = null;
+    tappedLot = -1;
+    clearDraft();
+    showHint(name);
+    showPlanOptions();
+    updatePlanActions();
+    updateCursorLabel();
+    planOptions.querySelector(`[data-chain-mode="${name}"]`)?.focus({ preventScroll: true });
+    queuePreview(hovered);
+  }
+  // The first time a mode is chosen, say how it places a segment.
+  function showHint(name) {
+    let seen = {};
+    try { seen = JSON.parse(localStorage.getItem('ur.toolHints') || '{}'); } catch {}
+    if (seen[name]) return;
+    status.textContent = chainModes[name]?.[1] ?? '';
+    seen[name] = 1;
+    try { localStorage.setItem('ur.toolHints', JSON.stringify(seen)); } catch {}
+  }
+  function chainRequest(plan, commit) {
+    const lots = commit ? [...plan.pins, plan.target] : plan.pins;
+    return { tool: selected.tool, anchor: plan.pins[0], target: plan.target, mode: plan.mode, spacing, rise, spot: 0,
+      flags: 0, points: lots.map(lot => ({ lot, flip: false })) };
+  }
+  function chainClick(lot, shift) {
+    const step = chain.click(lot, { shift });
+    tappedLot = step.action === 'preview' ? lot : -1;
+    if (step.action === 'build') buildSegment(step.plan);
+    else if (step.action === 'end') cancelChain();
+    else {
+      updatePlanActions();
+      queuePreview(lot);
+    }
+  }
+  function buildSegment(plan) {
+    try {
+      const report = makePlan(chainRequest(plan, 1), 1);
+      if (!report) return;
+      if (!report.committed) {
+        chainReport = report;
+        showPlan(report);
+        updateCursorLabel();
+        return;
+      }
+      chain.built(plan.target);
+      tappedLot = -1;
+      chainReport = null;
+      refreshToolbar();
+      status.textContent = report.explanation || `${selected.name} built.`;
+      updatePlanActions();
+      rebuildScene();
+      queuePreview(hovered);
+    } catch (error) {
+      stopSimulation(error);
+    }
+  }
+  function cancelChain() {
+    chain.cancel();
+    chainReport = null;
+    tappedLot = -1;
+    clearDraft();
+    updateCursorLabel();
+    draw(hovered);
+  }
+  // Length, cost and slope (a road's steepest step, a canal's most earth moved) beside the cursor.
+  function updateCursorLabel() {
+    const report = chaining() && chain.state === 'chaining' ? chainReport : null;
+    cursorLabel.hidden = !report;
+    if (!report) return;
+    const canal = selected.tool === 127;
+    cursorLabel.dataset.invalid = String(!report.valid);
+    cursorLabel.textContent = !report.valid ? report.explanation :
+      [`${report.tileCount * 8} m`, `$${report.cost.toLocaleString()}`,
+        canal ? `earthworks ${report.rise / 4} m` : `slope ${report.rise}`].join(' · ');
+    cursorLabel.style.left = `${cursorX + 18}px`;
+    cursorLabel.style.top = `${cursorY + 18}px`;
+  }
+
   function chooseTool(card, retainPins = false) {
     const previousPins = retainPins && selected?.kind === 2 ? pins : [];
     selected = card;
     if (card) closeInspection();
-    mode = narrow.matches && card?.kind === 3 ? 5 : 0;
+    mode = 0;
+    chainMode = 'straight';
+    chain = createChain({ touch: narrow.matches });
+    chainReport = null;
+    tappedLot = -1;
     spacing = 4;
     rise = card?.rise ?? 0;
     spot = 0;
@@ -1212,7 +1347,7 @@ try {
     const clearance = readString(core, core.ur_plan_clearance());
     const profile = core.ur_plan_profile();
     const samples = profile ? new Float32Array(core.memory.buffer, profile, 46 * 3).slice() : null;
-    return { valid, changed, committed, cost, blocked, upkeep, explanation, tiles, impacts, clearance, samples };
+    return { valid, changed, committed, cost, blocked, upkeep, rise, tileCount, explanation, tiles, impacts, clearance, samples };
   }
 
   function showPlanDetails(report) {
@@ -1298,6 +1433,14 @@ try {
       const target = previewRequest;
       previewRequest = null;
       try {
+        if (chaining()) {
+          const plan = target >= 0 ? chain.hover(target, { shift: bypassSnap }) : null;
+          chainReport = plan ? makePlan(chainRequest(plan, 0), 0) : null;
+          showPlan(chainReport);
+          updateCursorLabel();
+          draw(hovered);
+          return;
+        }
         let request = null;
         if (pointer && (dragging() || freeform() || layout()) && target >= 0) {
           const path = pointer.stroke.length ? pointer.stroke : layout() && !pins.length ?
@@ -1369,6 +1512,11 @@ try {
   }
 
   canvas.addEventListener('contextmenu', event => {
+    if (chaining() && chain.state === 'chaining') {
+      event.preventDefault();
+      cancelChain();
+      return;
+    }
     if (!guided() || !pins.length || pendingCut) return;
     event.preventDefault();
     removePin();
@@ -1420,6 +1568,9 @@ try {
 
   canvas.addEventListener('pointermove', event => {
     if (event.pointerType === 'touch' && moveTouch(event)) return;
+    cursorX = event.clientX;
+    cursorY = event.clientY;
+    if (!cursorLabel.hidden) updateCursorLabel();
     const lot = pointAt(event);
     if (lot === hovered) return;
     hovered = lot;
@@ -1454,6 +1605,16 @@ try {
       if (panning) return;
     }
     if (pointer) return;
+    if (chaining()) {
+      const lot = pick(event);
+      if (lot < 0) return;
+      pointer = { id: event.pointerId, start: lot, pin: -1, stroke: [], chain: true };
+      if (event.pointerType !== 'touch') {
+        canvas.setPointerCapture(event.pointerId);
+        canvas.focus({ preventScroll: true });
+      }
+      return;
+    }
     const raw = pick(event);
     const pin = guided() && !freeform() ? pins.findIndex(point => point.lot === raw) : -1;
     const lot = pin >= 0 ? raw : pointAt(event, raw, pin);
@@ -1498,6 +1659,10 @@ try {
       return;
     }
     if (selected.kind >= 6) return;
+    if (active.chain) {
+      chainClick(lot, event.shiftKey);
+      return;
+    }
     if (active.stroke.length && active.stroke.at(-1).lot !== lot) {
       const end = { lot, flip };
       if (active.stroke.length < maxPins) active.stroke.push(end);
@@ -1658,7 +1823,7 @@ try {
   facilityOperation.addEventListener('click', () => editFacility(facilityAction.toggle));
   staffingDecrease.addEventListener('click', () => editFacility(facilityAction.decrease));
   staffingIncrease.addEventListener('click', () => editFacility(facilityAction.increase));
-  planBuild.addEventListener('click', commitPins);
+  planBuild.addEventListener('click', () => (chaining() && tappedLot >= 0 ? chainClick(tappedLot, false) : commitPins()));
   planSnap.addEventListener('click', () => {
     snap = !snap;
     updatePlanActions();
@@ -1672,6 +1837,7 @@ try {
     finishPlan(request, 2);
   });
   planCancel.addEventListener('click', () => {
+    if (chaining()) cancelChain();
     clearDraft();
     draw(hovered);
   });
@@ -1747,6 +1913,12 @@ try {
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !undoButton.disabled) {
       event.preventDefault();
       undoCity();
+      // Undo takes back the last segment; the chain carries on from the end before it.
+      if (chaining() && chain.state === 'chaining') {
+        chain.undo();
+        tappedLot = -1;
+        queuePreview(hovered);
+      }
       return;
     }
     if (event.ctrlKey || event.metaKey) return;
@@ -1779,6 +1951,16 @@ try {
     }
     if (/^[1-7]$/.test(event.key) && toolbar.shortcut(Number(event.key))) {
       event.preventDefault();
+      return;
+    }
+    if (event.key === 'Escape' && chaining() && chain.state === 'chaining') {
+      event.preventDefault();
+      cancelChain();
+      return;
+    }
+    if (event.key === 'Enter' && chaining() && tappedLot >= 0) {
+      event.preventDefault();
+      chainClick(tappedLot, false);
       return;
     }
     if (event.key === 'Escape' && (pins.length || pointer || pendingCut)) {
