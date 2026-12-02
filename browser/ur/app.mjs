@@ -412,7 +412,7 @@ try {
     updateActions(harbour);
     updateEruptionMap();
     if (inspectedLot >= 0) placeInspection(parcels);
-    render(parcels, harbour, hover, landing, camera, { preview, layerColors, eruption, inspectedLot: detailsSelection() });
+    render(parcels, harbour, hover, landing, camera, { preview: planMarks(), layerColors, eruption, inspectedLot: detailsSelection() });
   }
 
   function updateEruptionMap() {
@@ -1031,6 +1031,7 @@ try {
   }
 
   function clearDraft() {
+    showGhost(null);
     clearTimeout(previewTimer);
     previewTimer = 0;
     previewRequest = null;
@@ -1268,6 +1269,7 @@ try {
       chain.built(plan.target);
       tappedLot = -1;
       chainReport = null;
+      showGhost(null);
       refreshToolbar();
       status.textContent = report.explanation || `${selected.name} built.`;
       updatePlanActions();
@@ -1280,10 +1282,36 @@ try {
   function cancelChain() {
     chain.cancel();
     chainReport = null;
+    showGhost(null);
     tappedLot = -1;
     clearDraft();
     updateCursorLabel();
     draw(hovered);
+  }
+  // The planned segment as a see-through ghost of what it builds (ur_plan_ghost per parcel); a refused
+  // segment keeps the red parcel marks instead. Without a ghost-capable renderer the marks stay.
+  const ghostSlot = 30000;
+  function showGhost(report) {
+    const draw = render.desktop.ghost;
+    if (!draw) return;
+    if (!report?.valid || !report.changed || !chaining()) {
+      draw(new Uint32Array(0));
+      return;
+    }
+    const pieces = [];
+    for (let lot = 0; lot < report.tiles.length; lot++) {
+      if (!report.tiles[lot]) continue;
+      const count = core.ur_plan_ghost(lot);
+      if (!count) continue;
+      const words = new Uint32Array(core.memory.buffer, core.ur_scene_ptr(), count * 8).slice();
+      for (let i = 7; i < words.length; i += 8) words[i] = ghostSlot;
+      pieces.push(words);
+    }
+    draw(joinWords(pieces));
+  }
+  // The parcel marks a plan shows: a ghosted segment needs none.
+  function planMarks() {
+    return chaining() && render.desktop.ghost && preview?.valid ? null : preview;
   }
   // Length, cost and slope (a road's steepest step, a canal's most earth moved) beside the cursor.
   function updateCursorLabel() {
@@ -1437,6 +1465,7 @@ try {
           const plan = target >= 0 ? chain.hover(target, { shift: bypassSnap }) : null;
           chainReport = plan ? makePlan(chainRequest(plan, 0), 0) : null;
           showPlan(chainReport);
+          showGhost(chainReport);
           updateCursorLabel();
           draw(hovered);
           return;

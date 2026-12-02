@@ -130,7 +130,13 @@ struct Vertex {
   @location(2) normal: vec3f,
   @location(4) world: vec3f,
   @location(5) @interpolate(flat) surfaceId: u32,
+  @location(6) @interpolate(flat) ghost: u32,
 }
+// A planned road or canal's ghost: quads whose origin slot is ghostSlot draw tinted and see-through.
+const ghostSlot = 30000;
+const ghostTint = vec3f(0.35, 0.6, 1.0);
+fn ghostHidden(v: Vertex) -> bool { return v.ghost == 1u && ((u32(v.position.x) + u32(v.position.y)) & 1u) == 0u; }
+fn ghostColor(v: Vertex, color: vec4f) -> vec4f { return select(color, vec4f(mix(color.rgb, ghostTint, 0.55), 1), v.ghost == 1u); }
 fn project(position: vec3f) -> vec4f {
   let world = vec4f(position, 1);
   return vec4f(dot(view.cameraX, world), dot(view.cameraY, world), dot(view.cameraZ, world), 1);
@@ -141,14 +147,17 @@ fn project(position: vec3f) -> vec4f {
   let s = surface(v, quad);
   let face = ((quad.words.x >> 25) & 7u) + 1;
   let surfaceId = select(face, 0u, quad.origin.w >= 10601);
-  return Vertex(project(s.world), s.uv, s.material, s.normal, s.world,
-    select(surfaceId, seabed, quad.origin.w == seabedSlot));
+  let ghost = select(0u, 1u, quad.origin.w == ghostSlot);
+  // lift the ghost a hair over the ground it copies, so it wins the depth test
+  let lifted = s.world + vec3f(0, f32(ghost) * 0.03, 0);
+  return Vertex(project(lifted), s.uv, s.material, s.normal, lifted,
+    select(surfaceId, seabed, quad.origin.w == seabedSlot), ghost);
 }
 
 // Canal arches are Strata models: free triangles in metres.
 @vertex fn modelVertex(@location(0) position: vec3f, @location(1) normal: vec3f,
   @location(2) uv: vec2f, @location(3) material: f32) -> Vertex {
-  return Vertex(project(position), uv, u32(material), normal, position, 0u);
+  return Vertex(project(position), uv, u32(material), normal, position, 0u, 0u);
 }
 
 fn skyBase(d: vec3f) -> vec3f {
@@ -697,11 +706,11 @@ fn surfaceColor(v: Vertex, n: vec3f, albedo: vec3f, sunVisible: f32, lit: vec3f)
 }
 
 @fragment fn rasterFragment(v: Vertex) -> @location(0) vec4f {
-  if cutAway(v.world, v.normal, v.surfaceId) { discard; }
+  if cutAway(v.world, v.normal, v.surfaceId) || ghostHidden(v) { discard; }
   let n = normalize(v.normal);
   let albedo = tile(v.uv, v.material);
   let sun = sunLight(v.world, n, rasterVisibility(v.world, n));
-  return surfaceColor(v, n, albedo, sun.hard, surfaceLight(v, n, albedo, sun, skyFlat(n)));
+  return ghostColor(v, surfaceColor(v, n, albedo, sun.hard, surfaceLight(v, n, albedo, sun, skyFlat(n))));
 }
 
 struct LitFragment {
@@ -709,7 +718,7 @@ struct LitFragment {
   @location(1) history: u32,
 }
 @fragment fn fragment(v: Vertex) -> LitFragment {
-  if cutAway(v.world, v.normal, v.surfaceId) { discard; }
+  if cutAway(v.world, v.normal, v.surfaceId) || ghostHidden(v) { discard; }
   let n = normalize(v.normal);
   var old = vec2f(0);
   if dot(n, light.sun.xyz) > 0 && light.color.r > 0 { old = previousSun(v); }
@@ -728,7 +737,7 @@ struct LitFragment {
   // 10 bits of visibility, 7 of sample count, 12 of depth and 3 of face ID.
   let packed = u32(round(history.x * 1023)) | (u32(history.y) << 10) |
     (u32(round(v.position.z * 4095)) << 17) | (v.surfaceId << 29);
-  return LitFragment(surfaceColor(v, n, albedo, sun.hard, lit), packed);
+  return LitFragment(ghostColor(v, surfaceColor(v, n, albedo, sun.hard, lit)), packed);
 }
 
 // Water, ported from Strata's water.frag. This pass blends in linear light

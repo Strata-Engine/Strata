@@ -465,6 +465,8 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   const bed = growing(), lotWater = growing(), oceanWater = growing();
   // The utility network drawn over a utility map layer.
   const network = growing();
+  // The ghost of a planned road or canal (quads with the ghost slot, see desktop.wgsl).
+  const ghost = growing();
   let archBuffer = null, archCount = 0;
   // Smooth models posed this frame (wildlife), drawn like the arches.
   let posedModelBuffer = null, posedModelCount = 0;
@@ -495,7 +497,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     skyGroups = null;
     bound = {
       stationary: bindings(buffer), moving: bindings(movingBuffer), bed: bindings(bed.buffer),
-      network: bindings(network.buffer),
+      network: bindings(network.buffer), ghost: bindings(ghost.buffer),
       arches: (rasterSun ? [null] : history).map((_, index) => bind(modelPipeline, colorEntries(index))),
       lotWater: waterBindings(lotWater.buffer), oceanWater: waterBindings(oceanWater.buffer),
     };
@@ -671,6 +673,11 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       replaceQuads(network, words.length ? [words] : []);
       historyValid = false;
     },
+    ghost(words) {
+      if (!words.length && !ghost.count) return;
+      replaceQuads(ghost, words.length ? [words] : []);
+      historyValid = false;
+    },
     cloudMeshes(meshes) {
       const words = joinWords(meshes);
       const quads = makeBuffer(words.byteLength, GPUBufferUsage.STORAGE);
@@ -827,6 +834,10 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       if (network.count) {
         pass.setBindGroup(0, bound.network.color[historyIndex]);
         pass.draw(6, network.count);
+      }
+      if (ghost.count) {
+        pass.setBindGroup(0, bound.ghost.color[historyIndex]);
+        pass.draw(6, ghost.count);
       }
       if (archCount) {
         pass.setPipeline(modelPipeline);
