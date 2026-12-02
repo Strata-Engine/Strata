@@ -83,3 +83,33 @@ export function buildDrawbridgeDemo(core) {
   write(built);
   return core;
 }
+
+// Twenty-six drawbridges, more than the browser has leaf bodies for: a canal
+// two parcels wide (rows 12 and 13, x 3..56) under streets on rows 9 and 16,
+// joined by a drawbridge on every even x from 4 to 54. Its leaves are listed in
+// parcel order, the order the browser gives leaves their bodies.
+export const drawbridgeRowLeaves = [];
+for (const z of [12, 13]) for (let x = 4; x <= 54; x += 2) drawbridgeRowLeaves.push(lot(x, z));
+export function buildDrawbridgeRow(core) {
+  assert.equal(core.ur_step(-2, 0), 1);
+  const saves = bindSaves(core);
+  const save = JSON.parse(new TextDecoder().decode(saves.save({ cx: 0, cz: 0, zoom: 30, yaw: 0 })));
+  for (let z = 4; z <= 18; z++) for (let x = 2; x <= 57; x++) {
+    const i = lot(x, z);
+    save.game.city.heights[i] = 12;
+    for (const key of ['roads', 'zones', 'buildings', 'plants']) save.game.city[key][i] = 0;
+  }
+  save.game.city.cash += 5000000;
+  saves.load(new TextEncoder().encode(JSON.stringify(save)));
+  plan(core, 127, lot(3, 12), lot(56, 12));
+  plan(core, 127, lot(3, 13), lot(56, 13));
+  plan(core, 1, lot(3, 9), lot(56, 9));
+  plan(core, 1, lot(3, 16), lot(56, 16));
+  for (let x = 4; x <= 54; x += 2) {
+    core.ur_clear_pins();
+    for (const pin of [lot(x, 9), lot(x, 16)]) assert.equal(core.ur_add_pin(pin, 0), 1);
+    assert.equal(core.ur_plan(126, lot(x, 9), lot(x, 16), 2, 4, 2, 0, 0, 1), 1);
+    assert.equal(new Int32Array(core.memory.buffer, core.ur_plan_result(), 6)[2], 1, `the drawbridge at x ${x} was built`);
+  }
+  return core;
+}

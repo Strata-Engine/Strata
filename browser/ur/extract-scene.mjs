@@ -319,8 +319,9 @@ ${browserPieces()}
   end
 
   fn overpass(c : Ur.Sim.City, lot : Int) : Unit do
-    -- A drawbridge's leaves move, so the frame draws them (drawbridges).
-    if S.movable_leaf(c, lot) do () else
+    -- A drawbridge's leaves move, so the frame draws them (drawbridges); a
+    -- leaf past drawbridge_capacity() has no body and draws here as a still deck.
+    if S.movable_leaf(c, lot) && drawbridge_posed(c, lot) do () else
     match bridge_deck(c, lot, S.bridge_opening(c, lot)) do
       None -> ()
       Some(deck) ->
@@ -347,6 +348,11 @@ ${browserPieces()}
   -- A drawbridge leaf's body: past the locks, below POSE_LIMIT (40 leaves, 20 bridges).
   fn drawbridge_slot(k : Int) : Int do 17600 + k end
   fn drawbridge_capacity() : Int do 40 end
+
+  -- True for a leaf among the first drawbridge_capacity(), which drawbridges poses.
+  fn drawbridge_posed(c : Ur.Sim.City, lot : Int) : Bool do
+    List.length(List.filter(List.range(0, lot), fn other -> S.movable_leaf(c, other))) < drawbridge_capacity()
+  end
 
   -- The parcels holding a drawbridge's leaves, at most drawbridge_capacity().
   fn drawbridge_leaves(c : Ur.Sim.City) : List(Int) do

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
 import { cameraProjection, drawingSize, parcelRay, resolutionGovernor, trafficCamera } from './camera.mjs';
 import { drawVisibleSceneRanges, halfSize, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
-import { buildDrawbridgeDemo, buildLockDemo, drawbridgeTaxiSlot } from './lock-demo.mjs';
+import { buildDrawbridgeDemo, buildDrawbridgeRow, buildLockDemo, drawbridgeRowLeaves, drawbridgeTaxiSlot } from './lock-demo.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
 const batch = (...words) => Uint32Array.from(words);
@@ -459,6 +459,28 @@ assert.ok(raisedUnderTaxi > 0 && closedUnderTaxi === 0, `the leaves are up whene
 assert.ok(loweredAfter > 0, 'the leaves lower after the taxi has passed');
 assert.ok(roadUsers > 0, 'road traffic crosses the drawbridge');
 assert.equal(onRaisedLeaf, 0, `no road user is on a raised leaf (${onRaisedLeaf} of ${roadUsers} sightings)`);
+
+// Past the 40 leaf bodies (20 drawbridges), the rest of the leaves draw as
+// still decks with the city, so no drawbridge loses its deck.
+const row = buildDrawbridgeRow(await instantiateUr(readFileSync(path)));
+const stillDecks = new Set();
+for (let lot = 0; lot < 2640; lot += row.ur_scene_batch_size()) {
+  row.ur_scene_batch(lot, 0.9);
+  const stride = row.ur_scene_deck_words();
+  const shapes = new Uint32Array(row.memory.buffer, row.ur_scene_decks_ptr(), row.ur_scene_batch_size() * stride);
+  for (let offset = 0; offset < shapes.length; offset += stride) if (shapes[offset]) stillDecks.add(shapes[offset]);
+}
+const rowCount = row.ur_scene_frame(0, 0.05, 0.9, 0, 0.05);
+const rowWords = new Uint32Array(row.memory.buffer, row.ur_scene_ptr(), rowCount * 8);
+const leafBodies = new Set();
+for (let i = 0; i < rowWords.length; i += 8) {
+  const slot = rowWords[i + 7] - 1;
+  if (slot >= 17600 && slot < 17640) leafBodies.add(slot);
+}
+// A deck records its pose index, one past its body slot lot * 4 + 3.
+const still = drawbridgeRowLeaves.filter(lot => stillDecks.has(lot * 4 + 4));
+assert.equal(leafBodies.size, 40, 'the first 40 leaves are posed bodies');
+assert.deepEqual(still, drawbridgeRowLeaves.slice(40), 'every leaf past the bodies draws as a still deck');
 
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,
