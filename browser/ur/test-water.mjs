@@ -47,13 +47,18 @@ const lotOfOcean = quad => (Math.floor(quad.z / 32) + 13) * 86 + Math.floor(quad
 const clear = (city, lot) => {
   for (const key of ['roads', 'zones', 'buildings', 'plants']) city[key][lot] = 0;
 };
+// A canal parcel stores its water level; a dug one holds its natural level (Ur.Sim.natural_canal_level).
+const dig = (city, lot) => {
+  city.canals[lot] = 1;
+  city.canal_levels[lot] = Math.floor(Math.min(Math.max(city.heights[lot] - 2, 0), 96) / 8) * 8;
+};
 
 // A dry batch publishes no water, and a later batch does not keep an earlier one's.
 const canalLot = 1093;
 const canal = await fixture(city => {
   clear(city, canalLot);
   city.heights[canalLot] = 12;
-  city.canals[canalLot] = 1;
+  dig(city, canalLot);
 });
 const textures = new Uint8Array(canal.memory.buffer, canal.ur_scene_textures() + 44 * 1024, 1024);
 assert.equal(textures[3], 214, 'canal water keeps its translucency');
@@ -80,7 +85,7 @@ assert.ok(flood.water.every(quad => quad.flags === floodFlags && quad.face === 0
 
 // A canal under a raised street makes the desktop's arched deck.
 const archMiddle = 18 * width + 9;
-const arched = await fixture(city => { city.canals[archMiddle] = 1; });
+const arched = await fixture(city => { dig(city, archMiddle); });
 function archQuads(core, lot) {
   batch(core, lot);
   return new Float32Array(core.memory.buffer, core.ur_scene_arch_ptr(), core.ur_scene_arch_count() * 24).slice();
@@ -171,7 +176,7 @@ const inland = reload(city => { city.roads[200] = 1; });
 assert.equal(inland.count, 0, 'an inland street leaves the sea alone');
 assert.ok(inland.ms < 40, `checking the coast after an inland edit took ${inland.ms.toFixed(0)} ms`);
 // A canal opened beside that water moves the coast again.
-assert.ok(reload(city => { clear(city, shoreLot + 1); city.heights[shoreLot + 1] = 4; city.canals[shoreLot + 1] = 1; }).count > 0,
+assert.ok(reload(city => { clear(city, shoreLot + 1); city.heights[shoreLot + 1] = 4; dig(city, shoreLot + 1); }).count > 0,
   'a new canal redraws its water');
 
 // Exposure is measured over the same parcels for the wind's sector.
