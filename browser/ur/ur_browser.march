@@ -21,7 +21,7 @@ mod UrBrowser do
   type Motion = { stats : Ur.Sim.Stats, citizens : Ur.Citizens.Roster, walk : Ur.Citizens.WalkMap, fleet : List(Ur.Fleet.Run),
     routes : List(Ur.Food.Trip), food : List(Ur.Food.Trip), sky : DrawnSky,
     eruption : Ur.Session.Eruption, shade_hour : Int, lifts : List(Ur.Lift.Vessel), lift : LiftState,
-    locks : List(Ur.BrowserScene.LockBody), leaves : List(Int), wildlife : Ur.Wildlife.Sightings,
+    locks : List(Ur.BrowserScene.LockBody), leaves : List(Int), service : Ur.Lift.ServiceRoads, wildlife : Ur.Wildlife.Sightings,
     lake : Option(Ur.CalderaLake.LavaLake), volcano_tick : Int }
   type CoastWork = SurveyCoast(Ur.Ocean.FieldWork) | MeasureCoast(Ur.Ocean.Field)
 
@@ -256,7 +256,10 @@ mod UrBrowser do
       end, locks: match kept do
         Some(m) -> m.locks
         None -> Nil
-      end, leaves: Scene.drawbridge_leaves(c), wildlife: Ur.Wildlife.empty(scene_seconds()),
+      end, leaves: Scene.drawbridge_leaves(c), service: match kept do
+        Some(m) -> m.service
+        None -> Ur.Lift.empty_service_frame()
+      end, wildlife: Ur.Wildlife.empty(scene_seconds()),
       lake: if Ur.Session.has_vent(c) do Ur.CalderaLake.form(c) else None end, volcano_tick: -1, sky: match sky do
         Some(kept) -> kept
         None -> new_sky(c)
@@ -342,12 +345,19 @@ mod UrBrowser do
     let sea = Ur.Sea.state_at(c, clock)
     publish_sea(sea.wind_x, sea.wind_z, sea.height, sea.whitecaps)
     if c.harbour < 0 do save_motion(m) else
-      let m = step_streets(c, m, clock, time, dt)
       -- Boats move on their routes, waiting at lift bridges and locks, while
-      -- the game runs (Ur.Lift.step); nothing in the city occupies a lift.
+      -- the game runs (Ur.Lift.step). A lift bridge holds its deck down while
+      -- buses, citizens or service vehicles are on it, as on the desktop.
       let lifted = with_lift(c, m.lift)
-      let lifted = if dt > 0.0 do Ur.Lift.step(lifted, m.lifts, Map.empty(), dt) else lifted end
+      let busy = if Map.is_empty(lifted.lift_decks) do Map.empty() else
+        Ur.Lift.service_occupancy(lifted, m.service,
+          Ur.Fleet.lift_occupancy(lifted, m.fleet, Ur.Citizens.lift_occupancy(lifted, m.citizens)))
+      end
+      let lifted = if dt > 0.0 do Ur.Lift.step(lifted, m.lifts, busy, dt) else lifted end
       let m = { m with lift: { decks: lifted.lift_decks, vessels: lifted.lift_vessels, locks: lifted.lock_states } }
+      -- Street traffic runs on the stepped city, so it waits at a raised deck.
+      let m = step_streets(lifted, m, clock, time, dt)
+      let c = lifted
       let cutaway = scene_cut_side() > 0
       Scene.food_vehicles(c, m.food, Nil, time, 0, cutaway)
       Scene.fleet(c, m.fleet, Nil, cutaway)
@@ -366,10 +376,11 @@ mod UrBrowser do
         water_time(), time, clock, 0)
       -- Police, fire and ambulance calls, and the trash truck on its round.
       let roads = Scene.incidents(c, int_to_float(c.calendar_day) *. CitySim.day_seconds() +. clock,
-        CitySim.regional_wind(c), time, cutaway, Ur.Lift.empty_service_frame())
+        CitySim.regional_wind(c), time, cutaway, Ur.Lift.service_frame(m.service))
       let moment = Scene.sanitation_moment(c, clock)
       let shift = Scene.sanitation_shift_indexed(c, clock, Scene.empty_sanitation(), moment, m.citizens)
-      let (moment, _) = Scene.sanitation_traffic(c, moment, shift.driver, roads)
+      let (moment, service) = Scene.sanitation_traffic(c, moment, shift.driver, roads)
+      let m = { m with service: service }
       Scene.sanitation_truck(c, moment, shift.driver, hour >= 18 || hour < 6, cutaway)
       Scene.citizen_vehicles(c, m.walk, Citizens.visible_actors(m.citizens), Nil, hour >= 18 || hour < 6, false, cutaway)
       Scene.scheduled_walkers(c, m.walk, m.citizens)
@@ -453,7 +464,7 @@ mod UrBrowser do
     let clock = street_clock()
     let phase = street_phase(clock)
     let m = if emergency_streets() != 0 && Citizens.has_evacuation(previous.citizens) && c.harbour >= 0 do
-      step_streets(c, previous, phase, motion_time(), int_to_float(milliseconds * emergency_speed()) /. 1000.0)
+      step_streets(with_lift(c, previous.lift), previous, phase, motion_time(), int_to_float(milliseconds * emergency_speed()) /. 1000.0)
     else previous end
     if Ur.Session.has_vent(c) do
       let step = Ur.Session.step_eruption(c, m.eruption, milliseconds, ocean)

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { bindSaves, instantiateUr } from './core.mjs';
 import { cameraProjection, drawingSize, parcelRay, resolutionGovernor, trafficCamera } from './camera.mjs';
 import { drawVisibleSceneRanges, halfSize, indexSceneBatches, pickScene, uploadSceneBatches } from './desktop-render.mjs';
-import { buildDrawbridgeDemo, buildLockDemo } from './lock-demo.mjs';
+import { buildDrawbridgeDemo, buildLockDemo, drawbridgeTaxiSlot } from './lock-demo.mjs';
 
 // Apply upload ranges to a local buffer to check both their contents and offsets.
 const batch = (...words) => Uint32Array.from(words);
@@ -414,25 +414,51 @@ assert.equal(lockFrames, 900, 'the lock gates, chamber water and lamps are drawn
 for (let part = 0; part < 4; part++) assert.ok(leafTurns[part].size > 10, `gate leaf ${part} swung through ${leafTurns[part].size} angles`);
 assert.ok(waterHeights.size > 10, `the chamber water moved through ${waterHeights.size} heights`);
 
-// A drawbridge's two leaves are bodies drawn every frame at 17600 and 17601: as
-// the taxi comes under them they rise (Ur.Lift.step lifts the deck) and lower
-// after it.
+// A drawbridge's two leaves are bodies drawn every frame at 17600 and 17601.
+// They rise as the water taxi comes under them (Ur.Lift.step lifts the deck)
+// and lower after it. While a leaf is up, no car, bus or walker is on the
+// leaves' parcels (9, 12) and (9, 13): road traffic waits at the raised deck.
 const drawbridge = buildDrawbridgeDemo(await instantiateUr(readFileSync(path)));
+// A month in, the harbour's residents work north of the canal.
+assert.equal(drawbridge.ur_step(0, 0), 1);
+const bodyPose = slot => new Float32Array(drawbridge.memory.buffer, drawbridge.ur_scene_poses() + (slot + 1) * 32, 8);
 const leafPitches = [new Set(), new Set()];
-let leafFrames = 0;
-for (let f = 0; f < 600; f++) {
-  const count = drawbridge.ur_scene_frame(f * 0.05, 0.05, 1.0, 0, 0.05);
+let leafFrames = 0, raisedUnderTaxi = 0, closedUnderTaxi = 0, loweredAfter = 0, roadUsers = 0, onRaisedLeaf = 0;
+let wasRaised = false;
+for (let f = 0; f < 2400; f++) {
+  const count = drawbridge.ur_scene_frame(f * 0.05, 0.05, 0.5 + (f % 1000) * 0.0008, 0, 0.05);
   const words = new Uint32Array(drawbridge.memory.buffer, drawbridge.ur_scene_ptr(), count * 8);
-  const leaves = new Set();
-  for (let i = 7; i < words.length; i += 8) if (words[i] - 1 >= 17600 && words[i] - 1 < 17640) leaves.add(words[i] - 1);
+  const leaves = new Set(), counted = new Set();
+  const raised = Math.abs(bodyPose(17600)[4]) > 0.05;
+  for (let i = 0; i < words.length; i += 8) {
+    const slot = words[i + 7] - 1;
+    if (slot >= 17600 && slot < 17640) leaves.add(slot);
+    // Buses (15940-16119) and citizens' cars and walkers (16120-16999), once each.
+    if (slot < 15940 || slot >= 17000 || counted.has(slot)) continue;
+    counted.add(slot);
+    const [x, , z] = words[i + 3] ? bodyPose(words[i + 3] - 1) : [words[i + 4] / 4, 0, words[i + 6] / 4];
+    if (x > 72 && x < 80 && z > 96 && z < 112) {
+      roadUsers++;
+      if (raised) onRaisedLeaf++;
+    }
+  }
   if (leaves.has(17600) && leaves.has(17601)) leafFrames++;
   for (let k = 0; k < 2; k++) {
-    const q = new Float32Array(drawbridge.memory.buffer, drawbridge.ur_scene_poses() + (17600 + k + 1) * 32, 8);
+    const q = bodyPose(17600 + k);
     leafPitches[k].add(`${q[4].toFixed(3)},${q[6].toFixed(3)}`);
   }
+  // The taxi's pose sits half a hull behind its middle; the leaves span 72 to 80 m.
+  const taxi = bodyPose(drawbridgeTaxiSlot)[0] + 1.875;
+  if (taxi > 72 && taxi < 80) raised ? raisedUnderTaxi++ : closedUnderTaxi++;
+  if (wasRaised && !raised) loweredAfter++;
+  wasRaised = raised;
 }
-assert.equal(leafFrames, 600, 'the drawbridge leaves are drawn every frame');
+assert.equal(leafFrames, 2400, 'the drawbridge leaves are drawn every frame');
 for (let k = 0; k < 2; k++) assert.ok(leafPitches[k].size > 10, `drawbridge leaf ${k} moved through ${leafPitches[k].size} angles`);
+assert.ok(raisedUnderTaxi > 0 && closedUnderTaxi === 0, `the leaves are up whenever the taxi is under them (${raisedUnderTaxi} up, ${closedUnderTaxi} down)`);
+assert.ok(loweredAfter > 0, 'the leaves lower after the taxi has passed');
+assert.ok(roadUsers > 0, 'road traffic crosses the drawbridge');
+assert.equal(onRaisedLeaf, 0, `no road user is on a raised leaf (${onRaisedLeaf} of ${roadUsers} sightings)`);
 
 times.sort((a, b) => a - b);
 console.log({ frames: times.length, deckSections: day.decks.size, nightLamps: night.lamps, headlights, copiedKiB,

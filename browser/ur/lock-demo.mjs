@@ -46,31 +46,40 @@ export function buildLockDemo(core) {
   return core;
 }
 
-// A two-parcel canal on flat ground (rows 12 and 13, x 22..34) crossed by a
-// drawbridge at x 28 (z 9 to 16, 2 m rise), with a water taxi along it from
-// x 22 to x 34 that passes under the bridge's leaves.
-export const drawbridgeTaxi = lot(22, 13);
+// Beside the harbour, flattened at height 12: a two-parcel canal (rows 12 and
+// 13, x 4..16) crossed by a drawbridge on x 9 (z 9 to 16, 2 m rise) that carries
+// the harbour street north to a street with workplaces, and a water taxi from
+// x 5 to x 15 that passes under the bridge's leaves at (9, 12) and (9, 13).
+export const drawbridgeTaxi = lot(5, 13);
+export const drawbridgeTaxiSlot = 4 * 2640 + 40 + drawbridgeTaxi;
 export function buildDrawbridgeDemo(core) {
   assert.equal(core.ur_step(-2, 0), 1);
   const saves = bindSaves(core);
-  const save = JSON.parse(new TextDecoder().decode(saves.save({ cx: 0, cz: 0, zoom: 30, yaw: 0 })));
-  const city = save.game.city;
-  for (let z = 5; z <= 20; z++) for (let x = 20; x <= 36; x++) {
+  const read = () => JSON.parse(new TextDecoder().decode(saves.save({ cx: 0, cz: 0, zoom: 30, yaw: 0 })));
+  const write = save => saves.load(new TextEncoder().encode(JSON.stringify(save)));
+  const save = read();
+  for (let z = 4; z <= 15; z++) for (let x = 3; x <= 19; x++) {
     const i = lot(x, z);
-    city.heights[i] = 12;
-    for (const key of ['roads', 'zones', 'buildings', 'plants']) city[key][i] = 0;
+    save.game.city.heights[i] = 12;
+    for (const key of ['roads', 'zones', 'buildings', 'plants']) save.game.city[key][i] = 0;
   }
-  city.cash += 200000;
-  saves.load(new TextEncoder().encode(JSON.stringify(save)));
-  plan(core, 127, lot(22, 13), lot(34, 13));
-  plan(core, 127, lot(22, 12), lot(34, 12));
-  plan(core, 1, lot(28, 6), lot(28, 9));
-  plan(core, 1, lot(28, 16), lot(28, 19));
+  save.game.city.cash += 200000;
+  write(save);
+  plan(core, 127, lot(4, 12), lot(16, 12));
+  plan(core, 127, lot(4, 13), lot(16, 13));
+  plan(core, 1, lot(9, 5), lot(9, 9));
   core.ur_clear_pins();
-  for (const pin of [lot(28, 9), lot(28, 16)]) assert.equal(core.ur_add_pin(pin, 0), 1);
-  assert.equal(core.ur_plan(126, lot(28, 9), lot(28, 16), 2, 4, 2, 0, 0, 1), 1);
+  for (const pin of [lot(9, 9), lot(9, 16)]) assert.equal(core.ur_add_pin(pin, 0), 1);
+  assert.equal(core.ur_plan(126, lot(9, 9), lot(9, 16), 2, 4, 2, 0, 0, 1), 1);
   assert.equal(new Int32Array(core.memory.buffer, core.ur_plan_result(), 6)[2], 1, 'the drawbridge was built');
   plan(core, 130, -1, drawbridgeTaxi);
-  plan(core, 130, -1, lot(34, 13));
+  plan(core, 130, -1, lot(15, 13));
+  // Workplaces north of the canal, so the harbour's residents cross the bridge.
+  plan(core, 3, -1, lot(10, 7));
+  plan(core, 3, -1, lot(10, 6));
+  plan(core, 28, -1, lot(8, 7));
+  const built = read();
+  for (const [x, z] of [[10, 7], [10, 6], [8, 7]]) built.game.city.buildings[lot(x, z)] = 2;
+  write(built);
   return core;
 }
