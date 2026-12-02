@@ -22,6 +22,8 @@ int64_t march_poly_compare(void *left, void *right) {
 
 /* Roots retained between commands. */
 static void *city, *motion, *day_work, *prior_day_city, *coast, *coast_work, *wave_work;
+/* The city the last plan preview would build, for its ghost; null when the last plan was refused or built. */
+static void *plan_draft;
 static void *restore_trips, *restore_route, *emergency_coast, *details_activity;
 /* The coast field the ocean is drawn from, the city it was measured for, and
  * the next field while it is measured a stage at a time. */
@@ -93,10 +95,10 @@ static uint8_t landings[2640];
 static uint32_t snapshot_revision;
 static void reset_details(void);
 static void collect_city(void) {
-    enum { CITY_ROOTS = 14 };
+    enum { CITY_ROOTS = 15 };
     void *roots[CITY_ROOTS + UNDO_LIMIT] = {
         city, motion, day_work, prior_day_city, coast, coast_work, restore_trips, restore_route, emergency_coast,
-        details_activity, ocean_field, ocean_city, ocean_work, wave_work
+        details_activity, ocean_field, ocean_city, ocean_work, wave_work, plan_draft
     };
     for (unsigned i = 0; i < undo_count; i++) roots[CITY_ROOTS + i] = undo_cities[i];
     march_wasm_heap_collect(roots, CITY_ROOTS + undo_count);
@@ -524,7 +526,7 @@ EXPORT(ur_toolbar_ptr) uintptr_t ur_toolbar_ptr(void) { return (uintptr_t)toolba
 static struct { int tool, start, target, mode, spacing, rise, spot, flags, commit; } plan;
 static struct { int lot, flip; } pins[PIN_LIMIT];
 static int pin_count;
-static int32_t plan_result[6];
+static int32_t plan_result[8];
 static uint8_t plan_tiles[2640];
 static char plan_message[1024];
 static char plan_impacts[512], plan_clearance[96];
@@ -551,9 +553,9 @@ int64_t ur_plan_pin(int64_t i) { return pins[i].lot; }
 int64_t ur_plan_flip(int64_t i) { return pins[i].flip; }
 
 void ur_plan_report(int64_t valid, int64_t changed, int64_t committed, int64_t cost, int64_t blocked,
-                    int64_t upkeep, void *message) {
+                    int64_t upkeep, int64_t rise, int64_t tiles, void *message) {
     int32_t result[] = { (int32_t)valid, (int32_t)changed, (int32_t)committed,
-        (int32_t)cost, (int32_t)blocked, (int32_t)upkeep };
+        (int32_t)cost, (int32_t)blocked, (int32_t)upkeep, (int32_t)rise, (int32_t)tiles };
     memcpy(plan_result, result, sizeof result);
     copy_text(plan_message, sizeof plan_message, message);
 }
@@ -569,6 +571,8 @@ void ur_plan_sample(int64_t i, double ground_y, double deck_y, int64_t ground) {
     plan_profile[i][2] = ground ? 1.0f : 0.0f;
     plan_profile_count = (unsigned)i + 1;
 }
+void ur_plan_draft(void *next) { plan_draft = next; }
+void *ur_plan_draft_city(void) { return plan_draft; }
 void ur_plan_store(void *next) {
     remember_city();
     city = next;
@@ -609,7 +613,7 @@ EXPORT(ur_add_pin) int ur_add_pin(int lot, int flip) {
 }
 static int plan_allowed(int id, int start, int target, int mode, int spacing, int rise, int spot, int flags, int commit) {
     return has_idle_city() && info[0] >= 0 && id >= 1 && id <= 158 && start >= -1 && start < 2640 &&
-           target >= -1 && target < 2640 && mode >= 0 && mode <= 8 && spacing >= 2 && spacing <= 16 &&
+           target >= -1 && target < 2640 && mode >= 0 && mode <= 10 && spacing >= 2 && spacing <= 16 &&
            rise >= 2 && rise <= 32 && spot >= 0 && spot <= 3 && flags >= 0 && flags <= 7 && commit >= 0 && commit <= 2;
 }
 
@@ -624,6 +628,7 @@ EXPORT(ur_plan) int ur_plan(int id, int start, int target, int mode, int spacing
     plan.spot = spot;
     plan.flags = flags;
     plan.commit = commit;
+    plan_draft = 0;
     clear_plan_preview();
     run_command(BUILD_COMMAND);
     if (plan_result[2]) run_command(REFRESH_COMMAND);
@@ -1192,6 +1197,22 @@ EXPORT(ur_scene_batch) uint32_t ur_scene_batch(int first, double phase, int tick
     cut_side = side;
     clock_phase = __builtin_isfinite(phase) ? phase : initial_clock / 1000.0;
     selected = first;
+    scene_count = static_lamp_count = water_count = arch_count = 0;
+    volume_layer = 0;
+    memset(scene_volume, 0, sizeof(scene_volume));
+    memset(scene_decks, 0, sizeof(scene_decks));
+    memset(cut_mask, 0, sizeof(cut_mask));
+    march_entry();
+    collect_city();
+    return scene_count;
+}
+/* One parcel of the last plan preview's city, drawn into the scene buffers like a batch of one, for the
+ * plan's ghost. Returns the scene quads written (water in ur_scene_water_*), or 0 with no preview city. */
+enum { GHOST_COMMAND = 29 };
+EXPORT(ur_plan_ghost) uint32_t ur_plan_ghost(int lot) {
+    if (!has_idle_city() || !plan_draft || lot < 0 || lot >= 2640) return 0;
+    tool = GHOST_COMMAND;
+    selected = lot;
     scene_count = static_lamp_count = water_count = arch_count = 0;
     volume_layer = 0;
     memset(scene_volume, 0, sizeof(scene_volume));

@@ -34,11 +34,11 @@ function plan(tool, target, { start = -1, mode = 0, spot = 0, flags = 0, pins = 
   core.ur_clear_pins();
   for (const pin of pins) assert.equal(core.ur_add_pin(pin, 0), 1);
   assert.equal(core.ur_plan(tool, start, target, mode, 4, 4, spot, flags, commit), 1, `tool ${tool}`);
-  const [valid, changed, committed, cost, blocked, upkeep] = ints(core.ur_plan_result(), 6);
+  const [valid, changed, committed, cost, blocked, upkeep, rise, tileCount] = ints(core.ur_plan_result(), 8);
   const mask = bytes(core.ur_plan_tiles(), count);
   const tiles = [];
   for (let i = 0; i < count; i++) if (mask[i]) tiles.push(i);
-  return { valid, changed, committed, cost, blocked, upkeep, tiles, message: string(core.ur_plan_message()) };
+  return { valid, changed, committed, cost, blocked, upkeep, rise, tileCount, tiles, message: string(core.ur_plan_message()) };
 }
 
 function state() {
@@ -115,12 +115,24 @@ assert.equal(rejected.committed, 0);
 assert.equal(rejected.blocked, sea);
 assert.match(rejected.message, /land|water/i);
 assert.deepEqual(state(), beforeRoad, 'rejected road left a partial build');
+assert.equal(core.ur_plan_ghost(roadStart), 0, 'a refused plan has no ghost');
+
+// The ghost: a preview keeps the city it would build and draws any of its parcels.
+const pending = plan(1, roadEnd, { start: roadStart });
+assert.ok(pending.valid && pending.changed);
+assert.ok(pending.rise >= 0, 'the preview reports its steepest step');
+assert.equal(pending.tileCount, pending.tiles.length, 'the preview reports its size');
+assert.ok(core.ur_plan_ghost(pending.tiles[1]) > 0, 'a ghost parcel of the planned street has quads');
+assert.deepEqual(state(), beforeRoad, 'drawing the ghost left the city alone');
+assert.equal(core.ur_plan_ghost(-1), 0);
+assert.equal(core.ur_plan_ghost(count), 0);
 
 const road = build(1, roadEnd, { start: roadStart });
 assert.equal(road.applied.cost, 360);
 assert.deepEqual(road.applied.tiles, Array.from({ length: 6 }, (_, i) => roadStart + i));
 assert.ok(road.applied.tiles.every(index => parcel(index)[1] === 1));
 const afterRoad = state();
+assert.equal(core.ur_plan_ghost(roadStart), 0, 'a built plan leaves no ghost');
 assert.equal(plan(1, roadEnd, { start: roadStart, commit: 1 }).changed, 0, 'existing street was charged again');
 assert.deepEqual(state(), afterRoad);
 
@@ -168,6 +180,12 @@ assert.equal(overpass.applied.cost, 640);
 assert.match(overpass.applied.message, /overpass opened/i);
 
 const canalStart = lot(43, 18), canalEnd = lot(47, 18), crossing = lot(45, 18);
+// A chained canal segment (snapped straight) previews the same canal, and its ghost carries water.
+const canalSegment = plan(127, canalEnd, { mode: 9, pins: [canalStart] });
+assert.ok(canalSegment.valid && canalSegment.changed, canalSegment.message);
+assert.deepEqual(canalSegment.tiles, Array.from({ length: 5 }, (_, i) => canalStart + i));
+assert.equal(canalSegment.rise, 0, 'level ground needs no earthworks');
+assert.ok(core.ur_plan_ghost(canalStart + 2) > 0 && core.ur_scene_water_count() > 0, 'a canal ghost parcel has water');
 const canal = build(127, canalEnd, { start: canalStart });
 assert.equal(canal.applied.cost, 700);
 assert.deepEqual(canal.applied.tiles, Array.from({ length: 5 }, (_, i) => canalStart + i));

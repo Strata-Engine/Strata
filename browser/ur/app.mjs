@@ -1205,7 +1205,7 @@ try {
 
   function makePlan(request, commit) {
     if (!commands.plan(request, commit)) return null;
-    const [valid, changed, committed, cost, blocked, upkeep] = new Int32Array(core.memory.buffer, core.ur_plan_result(), 6);
+    const [valid, changed, committed, cost, blocked, upkeep, rise, tileCount] = new Int32Array(core.memory.buffer, core.ur_plan_result(), 8);
     const explanation = readString(core, core.ur_plan_message());
     const tiles = new Uint8Array(core.memory.buffer, core.ur_plan_tiles(), width * depth).slice();
     const impacts = readString(core, core.ur_plan_impacts());
