@@ -179,32 +179,34 @@ mod Strata.Waves do
   end
   -- Pop a cell when its four neighbours have been visited. Carry the arrays
   -- directly across both parts of the loop to preserve their ownership.
-  pfn march(g : SeaGrid, p : NativeF32Arr, done : NativeIntArr, heap : NativeF32Arr, size : Int, c : Int, n : Int) : NativeF32Arr do
+  -- Stops between pops once [pops] reaches 0, with the march's whole state, so it can resume where it left off.
+  type Marched = Marched(NativeF32Arr, NativeIntArr, NativeF32Arr, Int)
+  pfn march(g : SeaGrid, p : NativeF32Arr, done : NativeIntArr, heap : NativeF32Arr, size : Int, c : Int, n : Int, pops : Int) : Marched do
     if n >= 4 do
-      if size <= 0 do p else
+      if size <= 0 || pops <= 0 do Marched(p, done, heap, size) else
         let value = key(heap, 0)
         let cell = cell_id(heap, 0)
         let heap = drop_top(heap, size)
         if NativeArray.get_int(done, cell) == 1 || value > NativeArray.get_f32(p, cell) do
-          march(g, p, done, heap, size - 1, cell, 4)
+          march(g, p, done, heap, size - 1, cell, 4, pops - 1)
         else
           let done = NativeArray.set_int(done, cell, 1)
-          march(g, p, done, heap, size - 1, cell, 0)
+          march(g, p, done, heap, size - 1, cell, 0, pops - 1)
         end
       end
     else
       let x = c % g.w + (if n == 0 do 1 else if n == 1 do 0 - 1 else 0 end end)
       let z = c / g.w + (if n == 2 do 1 else if n == 3 do 0 - 1 else 0 end end)
-      if x < 0 || z < 0 || x >= g.w || z >= g.h do march(g, p, done, heap, size, c, n + 1) else
+      if x < 0 || z < 0 || x >= g.w || z >= g.h do march(g, p, done, heap, size, c, n + 1, pops) else
         let j = x + z * g.w
-        if NativeArray.get_int(done, j) == 1 || !wet(g, j) do march(g, p, done, heap, size, c, n + 1)
+        if NativeArray.get_int(done, j) == 1 || !wet(g, j) do march(g, p, done, heap, size, c, n + 1, pops)
         else
           let v = update(g, p, done, j)
           if v < NativeArray.get_f32(p, j) do
             let heap = push(heap, size, v, j)
             let p = NativeArray.set_f32(p, j, v)
-            march(g, p, done, heap, size + 1, c, n + 1)
-          else march(g, p, done, heap, size, c, n + 1) end
+            march(g, p, done, heap, size + 1, c, n + 1, pops)
+          else march(g, p, done, heap, size, c, n + 1, pops) end
         end
       end
     end
@@ -262,10 +264,10 @@ mod Strata.Waves do
   end
   pfn reached(g : SeaGrid, p : NativeF32Arr, i : Int) : Bool do wet(g, i) && NativeArray.get_f32(p, i) < far() end
   -- pass 1: each reached cell's shelter, straight upwind
-  pfn shelters(g : SeaGrid, p : NativeF32Arr, dx : Float, dz : Float, sea : Float, out : NativeF32Arr, i : Int) : NativeF32Arr do
-    if i >= g.w * g.h do out else
+  pfn shelters(g : SeaGrid, p : NativeF32Arr, dx : Float, dz : Float, sea : Float, out : NativeF32Arr, i : Int, stop : Int) : NativeF32Arr do
+    if i >= stop do out else
       let v = if !reached(g, p, i) do 1.0 else shelter_upwind(g, cx(g, i) -. dx *. g.cell, cz(g, i) -. dz *. g.cell, dx, dz, sea, 0.0, 240.0, 1.0) end
-      shelters(g, p, dx, dz, sea, NativeArray.set_f32(out, i, v), i + 1)
+      shelters(g, p, dx, dz, sea, NativeArray.set_f32(out, i, v), i + 1, stop)
     end
   end
   -- the mean shelter of the reached cells along the crests (across the swell, (-dz, dx)) within [r] cells of cell (x, z)
@@ -282,8 +284,8 @@ mod Strata.Waves do
     end
   end
   -- pass 2: the amplitude factor, from shoaling, refraction, the shelter spread along the crests, and breaking
-  pfn amplitudes(g : SeaGrid, p : NativeF32Arr, sh : NativeF32Arr, omega : Float, dx : Float, dz : Float, sea : Float, r : Int, a : NativeF32Arr, i : Int) : NativeF32Arr do
-    if i >= g.w * g.h do a else
+  pfn amplitudes(g : SeaGrid, p : NativeF32Arr, sh : NativeF32Arr, omega : Float, dx : Float, dz : Float, sea : Float, r : Int, a : NativeF32Arr, i : Int, stop : Int) : NativeF32Arr do
+    if i >= stop do a else
       let value = if !reached(g, p, i) do 0.0 else
         let x = i % g.w
         let z = i / g.w
@@ -304,13 +306,13 @@ mod Strata.Waves do
         let v = if v > cap do cap else v end
         if v > 2.0 do 2.0 else v end
       end
-      amplitudes(g, p, sh, omega, dx, dz, sea, r, NativeArray.set_f32(a, i, value), i + 1)
+      amplitudes(g, p, sh, omega, dx, dz, sea, r, NativeArray.set_f32(a, i, value), i + 1, stop)
     end
   end
   -- cells the march never reached take the incoming plane wave's phase, so filtering next to them stays sane
-  pfn tidy(g : SeaGrid, p : NativeF32Arr, k0 : Float, dx : Float, dz : Float, i : Int) : NativeF32Arr do
-    if i >= g.w * g.h do p else
-      tidy(g, if NativeArray.get_f32(p, i) >= far() do NativeArray.set_f32(p, i, k0 *. (cx(g, i) *. dx +. cz(g, i) *. dz)) else p end, k0, dx, dz, i + 1)
+  pfn tidy(g : SeaGrid, p : NativeF32Arr, k0 : Float, dx : Float, dz : Float, i : Int, stop : Int) : NativeF32Arr do
+    if i >= stop do p else
+      tidy(g, if NativeArray.get_f32(p, i) >= far() do NativeArray.set_f32(p, i, k0 *. (cx(g, i) *. dx +. cz(g, i) *. dz)) else p end, k0, dx, dz, i + 1, stop)
     end
   end
   pfn wavenumbers(depth : NativeF32Arr, omega : Float, k : NativeF32Arr, i : Int, n : Int) : NativeF32Arr do
@@ -323,23 +325,82 @@ mod Strata.Waves do
   end
   doc "Refract a sea [height] metres high (crest to trough) over a depth grid, as `solve`: [height] also sets where it breaks, on reefs and bars too shallow for it, and how much less comes over them."
   fn solve_sea(depth : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, dx : Float, dz : Float, wavelength : Float, height : Float) : Swell do
+    finish_solve(begin_solve_sea(depth, w, h, x0, z0, cell, dx, dz, wavelength, height))
+  end
+
+  -- ── A solve in steps ─────────────────────────────────────────────────────
+  -- The same passes as `solve_sea`, in the same order, each able to stop
+  -- part way: a caller with a frame to keep can run a bounded share at a time.
+  type SolveSetup = { ux : Float, uz : Float, k0 : Float, omega : Float, sea : Float, r : Int, wavelength : Float }
+  type SolveWork = Numbering(SolveSetup, SeaGrid, Int)
+    | Marching(SolveSetup, SeaGrid, NativeF32Arr, NativeIntArr, NativeF32Arr, Int)
+    | Sheltering(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, Int)
+    | Spreading(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, NativeF32Arr, Int)
+    | Tidying(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, Int)
+  type SolveStep = SolvePending(SolveWork) | SolveDone(Swell)
+
+  doc "Start refracting a sea, as `solve_sea`, to run a share at a time with `step_solve`."
+  fn begin_solve_sea(depth : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, dx : Float, dz : Float, wavelength : Float, height : Float) : SolveWork do
     let l = Math.sqrt(dx *. dx +. dz *. dz)
     let ux = if l < 1.0e-6 do 1.0 else dx /. l end
     let uz = if l < 1.0e-6 do 0.0 else dz /. l end
     let k0 = 6.283185307 /. wavelength
-    let omega = Math.sqrt(gravity() *. k0)
-    let n = w * h
-    let g : SeaGrid = { w: w, h: h, x0: x0, z0: z0, cell: cell, depth: depth, k: wavenumbers(depth, omega, NativeArray.make_f32(n, 0.0), 0, n) }
-    -- a cell goes into the heap as a seed and each time a neighbour's finishing lowers it: five times at most
-    let heap = NativeArray.make_f32(4 * (5 * n + 4), 0.0)
-    let (p, heap, size) = seed(g, ux, uz, k0, 0, NativeArray.make_f32(n, far()), heap, 0)
-    let p = march(g, p, NativeArray.make_int(n, 0), heap, size, 0, 4)
-    let sea = if height > 0.01 do height else 0.01 end
-    let sh = shelters(g, p, ux, uz, sea, NativeArray.make_f32(n, 1.0), 0)
     let r = float_to_int(Math.floor(0.5 *. wavelength /. cell +. 0.5))
-    let r = if r < 1 do 1 else if r > 12 do 12 else r end end
-    let amp = amplitudes(g, p, sh, omega, ux, uz, sea, r, NativeArray.make_f32(n, 0.0), 0)
-    { phase: tidy(g, p, k0, ux, uz, 0), amp: amp, w: w, h: h, x0: x0, z0: z0, cell: cell, omega: omega, dx: ux, dz: uz }
+    let setup = { ux: ux, uz: uz, k0: k0, omega: Math.sqrt(gravity() *. k0), sea: if height > 0.01 do height else 0.01 end,
+      r: if r < 1 do 1 else if r > 12 do 12 else r end end, wavelength: wavelength }
+    let g : SeaGrid = { w: w, h: h, x0: x0, z0: z0, cell: cell, depth: depth, k: NativeArray.make_f32(w * h, 0.0) }
+    Numbering(setup, g, 0)
+  end
+
+  pfn grid_end(g : SeaGrid, i : Int, budget : Int) : Int do
+    let n = g.w * g.h
+    if i + budget > n do n else i + budget end
+  end
+
+  doc "Run about [budget] cells' worth of a solve begun with `begin_solve_sea` (a cell's wavenumber is one, a cell's march a few, its shelter some 30): the solve so far, or the swell once it is done. Any budget gives the same swell as `solve_sea`."
+  fn step_solve(work : SolveWork, budget : Int) : SolveStep do
+    let budget = if budget < 1 do 1 else budget end
+    match work do
+      Numbering(setup, g, i) ->
+        let n = g.w * g.h
+        let stop = grid_end(g, i, budget)
+        let g = { g with k: wavenumbers(g.depth, setup.omega, g.k, i, stop) }
+        if stop < n do SolvePending(Numbering(setup, g, stop)) else
+          -- a cell goes into the heap as a seed and each time a neighbour's finishing lowers it: five times at most
+          let heap = NativeArray.make_f32(4 * (5 * n + 4), 0.0)
+          let (p, heap, size) = seed(g, setup.ux, setup.uz, setup.k0, 0, NativeArray.make_f32(n, far()), heap, 0)
+          SolvePending(Marching(setup, g, p, NativeArray.make_int(n, 0), heap, size))
+        end
+      Marching(setup, g, p, done, heap, size) ->
+        match march(g, p, done, heap, size, 0, 4, Math.max_int(1, budget / 4)) do
+          Marched(p, done, heap, size) ->
+            if size > 0 do SolvePending(Marching(setup, g, p, done, heap, size))
+            else SolvePending(Sheltering(setup, g, p, NativeArray.make_f32(g.w * g.h, 1.0), 0)) end
+        end
+      Sheltering(setup, g, p, sh, i) ->
+        let stop = grid_end(g, i, Math.max_int(1, budget / 32))
+        let sh = shelters(g, p, setup.ux, setup.uz, setup.sea, sh, i, stop)
+        if stop < g.w * g.h do SolvePending(Sheltering(setup, g, p, sh, stop))
+        else SolvePending(Spreading(setup, g, p, sh, NativeArray.make_f32(g.w * g.h, 0.0), 0)) end
+      Spreading(setup, g, p, sh, amp, i) ->
+        let stop = grid_end(g, i, Math.max_int(1, budget / 16))
+        let amp = amplitudes(g, p, sh, setup.omega, setup.ux, setup.uz, setup.sea, setup.r, amp, i, stop)
+        if stop < g.w * g.h do SolvePending(Spreading(setup, g, p, sh, amp, stop))
+        else SolvePending(Tidying(setup, g, p, amp, 0)) end
+      Tidying(setup, g, p, amp, i) ->
+        let stop = grid_end(g, i, budget)
+        let p = tidy(g, p, setup.k0, setup.ux, setup.uz, i, stop)
+        if stop < g.w * g.h do SolvePending(Tidying(setup, g, p, amp, stop))
+        else SolveDone({ phase: p, amp: amp, w: g.w, h: g.h, x0: g.x0, z0: g.z0, cell: g.cell, omega: setup.omega, dx: setup.ux, dz: setup.uz }) end
+    end
+  end
+
+  doc "Run a solve begun with `begin_solve_sea` to the end."
+  fn finish_solve(work : SolveWork) : Swell do
+    match step_solve(work, 1073741824) do
+      SolvePending(next) -> finish_solve(next)
+      SolveDone(swell) -> swell
+    end
   end
 
   doc "The swell's deep-water wavelength in metres for a sea [height] metres high, as the shader's sea state pairs them (Pierson-Moskowitz, kept to 6..60 m): what to give `solve` for the swell `sea_state` draws."
