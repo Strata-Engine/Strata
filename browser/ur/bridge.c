@@ -526,7 +526,7 @@ EXPORT(ur_toolbar_ptr) uintptr_t ur_toolbar_ptr(void) { return (uintptr_t)toolba
 static struct { int tool, start, target, mode, spacing, rise, spot, flags, commit; } plan;
 static struct { int lot, flip; } pins[PIN_LIMIT];
 static int pin_count;
-static int32_t plan_result[8];
+static int32_t plan_result[9];
 static uint8_t plan_tiles[2640];
 static char plan_message[1024];
 static char plan_impacts[512], plan_clearance[96];
@@ -553,9 +553,9 @@ int64_t ur_plan_pin(int64_t i) { return pins[i].lot; }
 int64_t ur_plan_flip(int64_t i) { return pins[i].flip; }
 
 void ur_plan_report(int64_t valid, int64_t changed, int64_t committed, int64_t cost, int64_t blocked,
-                    int64_t upkeep, int64_t rise, int64_t tiles, void *message) {
+                    int64_t upkeep, int64_t rise, int64_t tiles, int64_t end, void *message) {
     int32_t result[] = { (int32_t)valid, (int32_t)changed, (int32_t)committed,
-        (int32_t)cost, (int32_t)blocked, (int32_t)upkeep, (int32_t)rise, (int32_t)tiles };
+        (int32_t)cost, (int32_t)blocked, (int32_t)upkeep, (int32_t)rise, (int32_t)tiles, (int32_t)end };
     memcpy(plan_result, result, sizeof result);
     copy_text(plan_message, sizeof plan_message, message);
 }
@@ -1219,9 +1219,10 @@ EXPORT(ur_plan_ghost) uint32_t ur_plan_ghost(int lot) {
     memset(scene_decks, 0, sizeof(scene_decks));
     memset(cut_mask, 0, sizeof(cut_mask));
     march_entry();
-    collect_city();
     return scene_count;
 }
+/* The ghost's parcels allocate without collecting; collect once when the page has them all. */
+EXPORT(ur_plan_ghost_done) void ur_plan_ghost_done(void) { collect_city(); }
 EXPORT(ur_scene_cut_mask) uintptr_t ur_scene_cut_mask(void) { return (uintptr_t)cut_mask; }
 EXPORT(ur_scene_volume_ptr) uintptr_t ur_scene_volume_ptr(void) { return (uintptr_t)scene_volume; }
 EXPORT(ur_scene_volume_words) uint32_t ur_scene_volume_words(void) { return VOLUME_WORDS; }

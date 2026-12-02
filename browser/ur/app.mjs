@@ -809,6 +809,9 @@ try {
     try {
       const previousMonth = snapshot().stats[1];
       if (!commands.undo()) return;
+      // Undo took back the chain's last segment: it carries on from the end before it.
+      if (chaining() && chain.segments > 0) chain.undo();
+      tappedLot = -1;
       const [harbour, month] = snapshot().stats;
       clock = core.ur_initial_clock() / 1000;
       motionTime = 0;
@@ -1246,8 +1249,8 @@ try {
     return { tool: selected.tool, anchor: plan.pins[0], target: plan.target, mode: plan.mode, spacing, rise, spot: 0,
       flags: 0, points: lots.map(lot => ({ lot, flip: false })) };
   }
-  function chainClick(lot, shift) {
-    const step = chain.click(lot, { shift });
+  function chainClick(lot, shift, touch = false) {
+    const step = chain.click(lot, { shift, touch });
     tappedLot = step.action === 'preview' ? lot : -1;
     if (step.action === 'build') buildSegment(step.plan);
     else if (step.action === 'end') cancelChain();
@@ -1266,7 +1269,7 @@ try {
         updateCursorLabel();
         return;
       }
-      chain.built(plan.target);
+      chain.built(report.end >= 0 ? report.end : plan.target);
       tappedLot = -1;
       chainReport = null;
       showGhost(null);
@@ -1294,8 +1297,8 @@ try {
   function showGhost(report) {
     const draw = render.desktop.ghost;
     if (!draw) return;
-    if (!report?.valid || !report.changed || !chaining()) {
-      draw(new Uint32Array(0));
+    if (!report?.valid || !report.changed || !ghosted()) {
+      draw(new Uint32Array(0), null);
       return;
     }
     const pieces = [];
@@ -1307,11 +1310,14 @@ try {
       for (let i = 7; i < words.length; i += 8) words[i] = ghostSlot;
       pieces.push(words);
     }
-    draw(joinWords(pieces));
+    core.ur_plan_ghost_done();
+    draw(joinWords(pieces), report.tiles);
   }
+  // Chained roads and canals, and the crossing tools, show their plan as a ghost.
+  const ghosted = () => chaining() || selected?.kind === 2;
   // The parcel marks a plan shows: a ghosted segment needs none.
   function planMarks() {
-    return chaining() && render.desktop.ghost && preview?.valid ? null : preview;
+    return ghosted() && render.desktop.ghost && preview?.valid ? null : preview;
   }
   // Length, cost and slope (a road's steepest step, a canal's most earth moved) beside the cursor.
   function updateCursorLabel() {
@@ -1333,7 +1339,7 @@ try {
     if (card) closeInspection();
     mode = 0;
     chainMode = 'straight';
-    chain = createChain({ touch: narrow.matches });
+    chain = createChain();
     chainReport = null;
     tappedLot = -1;
     spacing = 4;
@@ -1368,14 +1374,14 @@ try {
 
   function makePlan(request, commit) {
     if (!commands.plan(request, commit)) return null;
-    const [valid, changed, committed, cost, blocked, upkeep, rise, tileCount] = new Int32Array(core.memory.buffer, core.ur_plan_result(), 8);
+    const [valid, changed, committed, cost, blocked, upkeep, rise, tileCount, end] = new Int32Array(core.memory.buffer, core.ur_plan_result(), 9);
     const explanation = readString(core, core.ur_plan_message());
     const tiles = new Uint8Array(core.memory.buffer, core.ur_plan_tiles(), width * depth).slice();
     const impacts = readString(core, core.ur_plan_impacts());
     const clearance = readString(core, core.ur_plan_clearance());
     const profile = core.ur_plan_profile();
     const samples = profile ? new Float32Array(core.memory.buffer, profile, 46 * 3).slice() : null;
-    return { valid, changed, committed, cost, blocked, upkeep, rise, tileCount, explanation, tiles, impacts, clearance, samples };
+    return { valid, changed, committed, cost, blocked, upkeep, rise, tileCount, end, explanation, tiles, impacts, clearance, samples };
   }
 
   function showPlanDetails(report) {
@@ -1481,7 +1487,9 @@ try {
           request = { anchor: target, target };
         }
         if ((!request || request.target < 0) && guided() && !enoughPins()) request = null;
-        showPlan(request ? makePlan(planRequest(request), 0) : null);
+        const report = request ? makePlan(planRequest(request), 0) : null;
+        showPlan(report);
+        showGhost(report);
         draw(hovered);
       } catch (error) {
         stopSimulation(error);
@@ -1689,7 +1697,7 @@ try {
     }
     if (selected.kind >= 6) return;
     if (active.chain) {
-      chainClick(lot, event.shiftKey);
+      chainClick(lot, event.shiftKey, event.pointerType === 'touch');
       return;
     }
     if (active.stroke.length && active.stroke.at(-1).lot !== lot) {
@@ -1852,7 +1860,7 @@ try {
   facilityOperation.addEventListener('click', () => editFacility(facilityAction.toggle));
   staffingDecrease.addEventListener('click', () => editFacility(facilityAction.decrease));
   staffingIncrease.addEventListener('click', () => editFacility(facilityAction.increase));
-  planBuild.addEventListener('click', () => (chaining() && tappedLot >= 0 ? chainClick(tappedLot, false) : commitPins()));
+  planBuild.addEventListener('click', () => (chaining() && tappedLot >= 0 ? chainClick(tappedLot, false, true) : commitPins()));
   planSnap.addEventListener('click', () => {
     snap = !snap;
     updatePlanActions();
@@ -1942,12 +1950,6 @@ try {
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !undoButton.disabled) {
       event.preventDefault();
       undoCity();
-      // Undo takes back the last segment; the chain carries on from the end before it.
-      if (chaining() && chain.state === 'chaining') {
-        chain.undo();
-        tappedLot = -1;
-        queuePreview(hovered);
-      }
       return;
     }
     if (event.ctrlKey || event.metaKey) return;
@@ -1989,7 +1991,7 @@ try {
     }
     if (event.key === 'Enter' && chaining() && tappedLot >= 0) {
       event.preventDefault();
-      chainClick(tappedLot, false);
+      chainClick(tappedLot, false, true);
       return;
     }
     if (event.key === 'Escape' && (pins.length || pointer || pendingCut)) {

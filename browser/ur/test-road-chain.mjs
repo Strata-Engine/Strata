@@ -70,14 +70,26 @@ const lot = (x, z) => z * 60 + x;
 }
 
 {
-  const chain = createChain({ touch: true });
-  assert.equal(chain.click(lot(5, 5)).action, 'start');
-  assert.equal(chain.click(lot(9, 5)).action, 'preview', 'a tap shows the segment');
+  // Touch is decided per tap, from the pointer, not from the window's width.
+  const chain = createChain();
+  assert.equal(chain.click(lot(5, 5), { touch: true }).action, 'start');
+  assert.equal(chain.click(lot(9, 5), { touch: true }).action, 'preview', 'a tap shows the segment');
   assert.deepEqual(chain.hover(lot(30, 30)).target, lot(9, 5), 'on touch the tapped end stays put');
-  assert.equal(chain.click(lot(9, 7)).action, 'preview', 'tapping elsewhere moves the end');
-  const tapped = chain.click(lot(9, 7));
+  assert.equal(chain.click(lot(9, 7), { touch: true }).action, 'preview', 'tapping elsewhere moves the end');
+  const tapped = chain.click(lot(9, 7), { touch: true });
   assert.equal(tapped.action, 'build', 'tapping the same end again builds');
   assert.equal(tapped.plan.target, lot(9, 7));
+}
+
+{
+  // The chain counts the segments it built, so undo steps back only through its own.
+  const chain = createChain();
+  chain.click(lot(5, 5));
+  assert.equal(chain.segments, 0);
+  assert.equal(chain.click(lot(20, 20)).action, 'build', 'a mouse click builds straight away, whatever the window');
+  chain.built(lot(9, 5));
+  assert.equal(chain.segments, 1);
+  assert.deepEqual(chain.hover(lot(12, 12)).pins, [lot(9, 5)], 'the chain carries on from the reported end, not the click');
 }
 
 console.log('Road chain checks passed');

@@ -7,7 +7,7 @@
 
 const SNAPPED = 9, ANY_ANGLE = 6, CURVE = 7, TANGENT = 10;
 
-export function createChain({ touch = false } = {}) {
+export function createChain() {
   let mode = 'straight';
   // The ends the chain has reached, oldest first: the start, then each built segment's end.
   let ends = [];
@@ -18,6 +18,8 @@ export function createChain({ touch = false } = {}) {
     get state() { return ends.length ? 'chaining' : 'idle'; },
     get mode() { return mode; },
     get end() { return ends.length ? ends[ends.length - 1] : -1; },
+    // Segments this chain built and undo can still take back.
+    get segments() { return Math.max(0, ends.length - 1); },
     setMode(next) {
       mode = next;
       bend = -1;
@@ -26,9 +28,10 @@ export function createChain({ touch = false } = {}) {
     // The plan for the pending segment toward lot, or null before the chain starts.
     hover(lot, { shift = false } = {}) {
       if (!ends.length) return null;
-      return plan(touch && tapped >= 0 ? tapped : lot, shift);
+      return plan(tapped >= 0 ? tapped : lot, shift);
     },
-    click(lot, { shift = false } = {}) {
+    // A tap (touch) shows its segment first and builds on a second tap at the same end; a click builds.
+    click(lot, { shift = false, touch = false } = {}) {
       if (!ends.length) {
         ends = [lot];
         return { action: 'start', plan: null };
@@ -47,7 +50,7 @@ export function createChain({ touch = false } = {}) {
       }
       return { action: 'build', plan: plan(lot, shift) };
     },
-    // The page built the pending segment, ending at lot.
+    // The page built the pending segment, which ended at lot (the plan's reported end, after snapping).
     built(lot) {
       ends.push(lot);
       bend = -1;

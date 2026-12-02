@@ -132,11 +132,14 @@ struct Vertex {
   @location(5) @interpolate(flat) surfaceId: u32,
   @location(6) @interpolate(flat) ghost: u32,
 }
-// A planned road or canal's ghost: quads whose origin slot is ghostSlot draw tinted and see-through.
+// A planned road or canal's ghost: quads whose origin slot is ghostSlot draw tinted blue in place of the parcels
+// they replace, whose present static geometry (marked 128 in the parcel marks) is hidden meanwhile.
 const ghostSlot = 30000;
 const ghostTint = vec3f(0.35, 0.6, 1.0);
-fn ghostHidden(v: Vertex) -> bool { return v.ghost == 1u && ((u32(v.position.x) + u32(v.position.y)) & 1u) == 0u; }
-fn ghostColor(v: Vertex, color: vec4f) -> vec4f { return select(color, vec4f(mix(color.rgb, ghostTint, 0.55), 1), v.ghost == 1u); }
+fn ghostHidden(v: Vertex) -> bool {
+  return v.ghost == 0u && v.surfaceId != 0u && (parcelMarks(v.world - v.normal * 0.01) & 128u) != 0u;
+}
+fn ghostColor(v: Vertex, color: vec4f) -> vec4f { return select(color, vec4f(mix(color.rgb, ghostTint, 0.45), 1), v.ghost == 1u); }
 fn project(position: vec3f) -> vec4f {
   let world = vec4f(position, 1);
   return vec4f(dot(view.cameraX, world), dot(view.cameraY, world), dot(view.cameraZ, world), 1);

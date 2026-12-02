@@ -99,7 +99,7 @@ export function seaUniform(state, seconds, width, depth, nearReady) {
 export function makeParcelOverlay(width, depth, uploadMarks, uploadLayer) {
   const marks = new Uint8Array(width * depth);
   const blankLayer = new Uint8Array(marks.length * 4);
-  let report, inspectedLot, eruption, hover, layer, cutMask, landingLots;
+  let report, inspectedLot, eruption, hover, layer, cutMask, landingLots, ghostLots;
 
   function refreshMarks() {
     for (let i = 0; i < marks.length; i++) {
@@ -107,7 +107,7 @@ export function makeParcelOverlay(width, depth, uploadMarks, uploadLayer) {
       if (report?.blocked === i) mark = 3;
       if (inspectedLot === i) mark = 4;
       marks[i] = mark | (cutMask?.[i] ? 8 : 0) | (eruption?.[i] ? 16 : 0) |
-        (hover === i ? 32 : 0) | (landingLots?.[i] ? 64 : 0);
+        (hover === i ? 32 : 0) | (landingLots?.[i] ? 64 : 0) | (ghostLots?.[i] ? 128 : 0);
     }
     uploadMarks(marks);
   }
@@ -128,6 +128,12 @@ export function makeParcelOverlay(width, depth, uploadMarks, uploadLayer) {
     },
     cutaway(mask) {
       cutMask = mask;
+      refreshMarks();
+    },
+    // Parcels a plan's ghost replaces: their present geometry is hidden while the ghost shows.
+    ghost(lots) {
+      if (ghostLots === lots) return;
+      ghostLots = lots;
       refreshMarks();
     },
     landings(lots) {
@@ -673,7 +679,8 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       replaceQuads(network, words.length ? [words] : []);
       historyValid = false;
     },
-    ghost(words) {
+    ghost(words, lots) {
+      overlay.ghost(words.length ? lots : null);
       if (!words.length && !ghost.count) return;
       replaceQuads(ghost, words.length ? [words] : []);
       historyValid = false;

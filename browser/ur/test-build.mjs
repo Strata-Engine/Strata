@@ -34,11 +34,11 @@ function plan(tool, target, { start = -1, mode = 0, spot = 0, flags = 0, pins = 
   core.ur_clear_pins();
   for (const pin of pins) assert.equal(core.ur_add_pin(pin, 0), 1);
   assert.equal(core.ur_plan(tool, start, target, mode, 4, 4, spot, flags, commit), 1, `tool ${tool}`);
-  const [valid, changed, committed, cost, blocked, upkeep, rise, tileCount] = ints(core.ur_plan_result(), 8);
+  const [valid, changed, committed, cost, blocked, upkeep, rise, tileCount, end] = ints(core.ur_plan_result(), 9);
   const mask = bytes(core.ur_plan_tiles(), count);
   const tiles = [];
   for (let i = 0; i < count; i++) if (mask[i]) tiles.push(i);
-  return { valid, changed, committed, cost, blocked, upkeep, rise, tileCount, tiles, message: string(core.ur_plan_message()) };
+  return { valid, changed, committed, cost, blocked, upkeep, rise, tileCount, end, tiles, message: string(core.ur_plan_message()) };
 }
 
 function state() {
@@ -181,6 +181,13 @@ assert.match(overpass.applied.message, /overpass opened/i);
 
 const canalStart = lot(43, 18), canalEnd = lot(47, 18), crossing = lot(45, 18);
 // A chained canal segment (snapped straight) previews the same canal, and its ghost carries water.
+// An off-axis click snaps: the plan reports where the segment really ends, so a chain carries on from there.
+const offAxis = plan(127, lot(47, 19), { mode: 9, pins: [canalStart] });
+assert.equal(offAxis.end, canalEnd, 'a snapped segment ends on the snapped parcel, not the click');
+const live = core.ur_live_bytes();
+for (let k = 0; k < 20; k++) core.ur_plan_ghost(canalStart + (k % 5));
+core.ur_plan_ghost_done();
+assert.ok(core.ur_live_bytes() <= live + 65536, 'ghost parcels leave no garbage once the ghost is done');
 const canalSegment = plan(127, canalEnd, { mode: 9, pins: [canalStart] });
 assert.ok(canalSegment.valid && canalSegment.changed, canalSegment.message);
 assert.deepEqual(canalSegment.tiles, Array.from({ length: 5 }, (_, i) => canalStart + i));
