@@ -240,8 +240,18 @@ ${browserMesher()}
   -- The utility network over a utility map layer, as Ur.Scene.layer_tiles
   -- draws it: each parcel on the network gets its hub and arms, at the layer floor.
   fn utility_network(c : Ur.Sim.City, st : Ur.Sim.Stats, layer : Int, lot : Int, last : Int) : Unit do
-    if lot >= last || lot >= S.count() || !Ur.Layers.is_utility(layer) do () else
-      if S.get(if layer == 2 do c.grid else c.pipes end, lot) > 0 do
+    if lot >= last || lot >= S.count() || (!Ur.Layers.is_utility(layer) && layer != 29) do () else
+      -- the wind layer's arrows, flat over each sampled parcel, where Ur.Scene.layer_tiles poses a turned one
+      if layer == 29 do
+        let tex = Ur.Layers.material(c, st, layer, lot)
+        if tex >= 0 do
+          let wind = S.local_wind(c, lot, S.hour_now(c))
+          let x = lot % S.width() * 32
+          let z = lot / S.width() * 32
+          let mesh = Ur.Layers.wind_arrow(wind.heading, wind.speed, tex)
+          browser_network(x, layer_floor(c, x, z) + 2, z, mesh.words, mesh.quads)
+        else () end
+      else if S.get(if layer == 2 do c.grid else c.pipes end, lot) > 0 do
         let tex = Ur.Layers.material(c, st, layer, lot)
         if tex >= 0 do
           let x = lot % S.width() * 32
@@ -250,7 +260,7 @@ ${browserMesher()}
           let mesh = utility_mesh(c, lot, floor, layer, tex)
           browser_network(x, floor, z, mesh.words, mesh.quads)
         else () end
-      else () end
+      else () end end
       utility_network(c, st, layer, lot + 1, last)
     end
   end

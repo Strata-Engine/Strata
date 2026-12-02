@@ -947,7 +947,6 @@ try {
       const parcelLegend = {
         4: 'Amber: low pollution · Orange to red: higher concentrations',
         5: 'Blue marks groundwater',
-        29: 'Gray: light wind · Blue: moderate wind · Amber: strong wind',
         38: 'Pale blue: lighter rain · Deeper blue: heavier rain',
       };
       layerLegend.textContent = parcelLegend[id] ?? readString(core, core.ur_layer_legend());

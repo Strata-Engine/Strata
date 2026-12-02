@@ -20,7 +20,7 @@ assert.deepEqual(report(2640), {});
 assert.equal(report(462).Title, 'Founding harbour');
 assert.equal(report(462).Parcel, '42, 7');
 assert.equal(report(0).Title, 'Water');
-assert.equal(report(0).Conditions, 'Open water');
+assert.match(report(0).Conditions, /^Fish: \d+% of capacity/, 'a founded harbour stocks its sea with fish');
 const before = info();
 const history = core.ur_undo_count();
 assert.equal(report(463).Title, 'Parcel');

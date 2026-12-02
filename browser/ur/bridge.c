@@ -379,7 +379,7 @@ EXPORT(ur_details_result) uintptr_t ur_details_result(void) { return (uintptr_t)
 EXPORT(ur_details_message) uintptr_t ur_details_message(void) { return (uintptr_t)details_message; }
 
 EXPORT(ur_details_render) int ur_details_render(double w, double h, double mx, double my, int map_layer) {
-    if (!details_coordinates(w, h, mx, my) || map_layer < 0 || map_layer > 41) return 0;
+    if (!details_coordinates(w, h, mx, my) || map_layer < 0 || map_layer > 42) return 0;
     details_layer = map_layer;
     details_operation = DETAILS_DRAW;
     ur_details_ui_reset();
@@ -404,7 +404,7 @@ EXPORT(ur_details_select) int ur_details_select(int tab) {
 }
 
 EXPORT(ur_details_pick) int ur_details_pick(int lot, int map_layer) {
-    if (!has_idle_city() || lot < 0 || lot >= 2640 || map_layer < 0 || map_layer > 41) return 0;
+    if (!has_idle_city() || lot < 0 || lot >= 2640 || map_layer < 0 || map_layer > 42) return 0;
     details_operation = DETAILS_PICK;
     details_argument = lot;
     details_layer = map_layer;
@@ -608,7 +608,7 @@ EXPORT(ur_add_pin) int ur_add_pin(int lot, int flip) {
     return 1;
 }
 static int plan_allowed(int id, int start, int target, int mode, int spacing, int rise, int spot, int flags, int commit) {
-    return has_idle_city() && info[0] >= 0 && id >= 1 && id <= 156 && start >= -1 && start < 2640 &&
+    return has_idle_city() && info[0] >= 0 && id >= 1 && id <= 158 && start >= -1 && start < 2640 &&
            target >= -1 && target < 2640 && mode >= 0 && mode <= 8 && spacing >= 2 && spacing <= 16 &&
            rise >= 2 && rise <= 32 && spot >= 0 && spot <= 3 && flags >= 0 && flags <= 7 && commit >= 0 && commit <= 2;
 }
@@ -651,7 +651,7 @@ int64_t ur_overlay_layer(void) { return layer; }
 int64_t ur_overlay_count(void) { return overlay_count; }
 void ur_layer_caption(void *caption) { copy_text(layer_legend, sizeof layer_legend, caption); }
 EXPORT(ur_read_layer) int ur_read_layer(int id) {
-    if (!has_idle_city() || id < 0 || id > 41 || id == 35) return 0;
+    if (!has_idle_city() || id < 0 || id > 42 || id == 35) return 0;
     layer = id;
     memset(layer_colors, 0, sizeof layer_colors);
     layer_legend[0] = '\0';
@@ -766,7 +766,7 @@ void ur_browser_load_time_controls(int64_t paused, int64_t speed) {
 EXPORT(ur_game_paused) int ur_game_paused(void) { return desktop_paused; }
 EXPORT(ur_game_speed) int ur_game_speed(void) { return desktop_speed; }
 EXPORT(ur_set_game_speed) int ur_set_game_speed(int speed) {
-    if (!snapshot_revision || speed < 0 || speed > 3) return 0;
+    if (!snapshot_revision || speed < 0 || speed > 4) return 0;
     desktop_paused = speed == 0;
     if (!desktop_paused) desktop_speed = speed;
     return 1;
