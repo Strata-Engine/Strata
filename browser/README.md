@@ -46,12 +46,25 @@ before collecting, so the collector can run with no retained March roots.
 A game can use the shared WebAssembly loader and WebGPU setup from
 `host.mjs`, and use `storage.mjs` for saves. Its entry point owns the
 game loop, controls and scene. The terrain sandbox uses the optional
-pointer-lock and audio helpers. Ur uses the same host and storage with its
-own rendering and controls.
+pointer-lock and audio helpers.
+
+Ur's browser game lives in the Ur repo, at
+[`web/ur`](https://github.com/Ch4s3/ur/tree/main/web/ur). It builds against
+a pinned Strata revision and reads these Strata files by path, so renaming
+or moving any of them breaks Ur at its next pin bump:
+
+- `browser/host.mjs`, `browser/storage.mjs`, `browser/web.mjs`,
+  `browser/package.mjs`
+- `browser/native/`, including `arrays.c` and `freestanding/`
+- `native/strata_noise.c`, `native/FastNoiseLite.h`,
+  `native/strata_font.OFL.txt`
+- `test/fonts/NotoSans-Latin.ttf`
+- `scripts/env.sh`
+- `lib/strata`
 
 A web manifest maps output paths to static files relative to the manifest
 and generated files relative to the build directory. See
-`terrain.web.json` and `ur/web.json`. Set `entry` when the game HTML is
+`terrain.web.json`. Set `entry` when the game HTML is
 nested. Build and package once, then test and deploy the same directory.
 
 ```sh
