@@ -5,10 +5,40 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-03
+
+A small engine release: most of the work since 0.2.0 was Ur's browser game,
+which now lives in the Ur repo. Built and gated with March `main` (0.7.0).
+
 **Weather.** `Strata.Weather.holding_shadows` keeps the sun and its shadows
 until the cloud cover passes a given share; `veil` is how closed the sky is to
 the sun, handed to the renderer by `apply` (`sv_set_cloud_veil`). Games that
-do not call it light as before. `Weather` gains a `hold` field.
+do not call it light as before. `Weather` gains a `hold` field, so code
+that builds a `Weather` record must set it.
+
+**Waves.** `Strata.Waves` can refract a sea a share at a time, so a game
+spreads the solve across frames instead of stalling one: `begin_solve_sea`
+returns a `SolveWork`, `step_solve(work, budget)` runs about `budget` cells'
+worth and returns `SolvePending(work)` or `SolveDone(swell)`, and
+`finish_solve` runs it to the end. Any budget gives the same swell as
+`solve_sea`, which is now built on them. New types: `SolveSetup`,
+`SolveWork`, `SolveStep`.
+
+**Browser runtime.** In `browser/native/arrays.c` the Int and Float array
+operations, `march_panic_user`, `__multi3` and the Float boxes are weak, so a
+March runtime that supplies its own (since march-language/march#1372) wins
+and an older one links Strata's. `native_arr_copied_bytes` counts the bytes
+copied when a set finds its array shared, for catching a per-element copy in
+a hot loop.
+
+**Browser host.** `configureWebGPUCanvas` in `browser/host.mjs` takes an
+optional `usage` after `viewFormats`; callers that leave it out configure
+the canvas as before.
+
+**Ur.** Ur's browser game moved to the Ur repo (`web/ur`), and
+`browser/ur` is gone. Strata keeps the shared browser runtime;
+`browser/README.md` lists the files Ur reads by path, which should not be
+renamed or moved without a matching Ur change.
 
 ## 0.2.0 — 2026-11-29
 
