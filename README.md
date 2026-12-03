@@ -90,7 +90,7 @@ parts that open a window.
 | `plugins/strata_tactics` | a tactical grid: turns on a clock, reach and paths, cover and sight, a camera |
 | `plugins/strata_kit` | modular voxel machines (mechs) assembled from parts, and their damage |
 | `plugins/strata_maps` | bounded procedural battle maps: terrain, water, buildings, ruins, hazards |
-| `browser/` | the WebAssembly build: native/WASM parity tests, a WebGPU terrain sandbox, a game packager, and the browser build of [Ur](https://github.com/Ch4s3/ur) |
+| `browser/` | the WebAssembly build: native/WASM parity tests, a WebGPU terrain sandbox, and a game packager; [Ur](https://github.com/Ch4s3/ur)'s browser build lives in the Ur repo and uses this runtime |
 | `animcheck/`, `entcheck/`, `savecheck/`, `soundcheck/` | headless check apps the gate runs |
 | `bench/` | micro-benchmarks of single stages |
 | `tools/strata-mcp/` | the MCP server an agent uses to drive a running viewer or game |
