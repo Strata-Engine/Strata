@@ -99,7 +99,7 @@ export function seaUniform(state, seconds, width, depth, nearReady) {
 export function makeParcelOverlay(width, depth, uploadMarks, uploadLayer) {
   const marks = new Uint8Array(width * depth);
   const blankLayer = new Uint8Array(marks.length * 4);
-  let report, inspectedLot, eruption, hover, layer, cutMask, landingLots;
+  let report, inspectedLot, eruption, hover, layer, cutMask, landingLots, ghostLots;
 
   function refreshMarks() {
     for (let i = 0; i < marks.length; i++) {
@@ -107,7 +107,7 @@ export function makeParcelOverlay(width, depth, uploadMarks, uploadLayer) {
       if (report?.blocked === i) mark = 3;
       if (inspectedLot === i) mark = 4;
       marks[i] = mark | (cutMask?.[i] ? 8 : 0) | (eruption?.[i] ? 16 : 0) |
-        (hover === i ? 32 : 0) | (landingLots?.[i] ? 64 : 0);
+        (hover === i ? 32 : 0) | (landingLots?.[i] ? 64 : 0) | (ghostLots?.[i] ? 128 : 0);
     }
     uploadMarks(marks);
   }
@@ -128,6 +128,12 @@ export function makeParcelOverlay(width, depth, uploadMarks, uploadLayer) {
     },
     cutaway(mask) {
       cutMask = mask;
+      refreshMarks();
+    },
+    // Parcels a plan's ghost replaces: their present geometry is hidden while the ghost shows.
+    ghost(lots) {
+      if (ghostLots === lots) return;
+      ghostLots = lots;
       refreshMarks();
     },
     landings(lots) {
@@ -465,6 +471,8 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
   const bed = growing(), lotWater = growing(), oceanWater = growing();
   // The utility network drawn over a utility map layer.
   const network = growing();
+  // The ghost of a planned road or canal (quads with the ghost slot, see desktop.wgsl).
+  const ghost = growing();
   let archBuffer = null, archCount = 0;
   // Smooth models posed this frame (wildlife), drawn like the arches.
   let posedModelBuffer = null, posedModelCount = 0;
@@ -495,7 +503,7 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
     skyGroups = null;
     bound = {
       stationary: bindings(buffer), moving: bindings(movingBuffer), bed: bindings(bed.buffer),
-      network: bindings(network.buffer),
+      network: bindings(network.buffer), ghost: bindings(ghost.buffer),
       arches: (rasterSun ? [null] : history).map((_, index) => bind(modelPipeline, colorEntries(index))),
       lotWater: waterBindings(lotWater.buffer), oceanWater: waterBindings(oceanWater.buffer),
     };
@@ -671,6 +679,12 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       replaceQuads(network, words.length ? [words] : []);
       historyValid = false;
     },
+    ghost(words, lots) {
+      overlay.ghost(words.length ? lots : null);
+      if (!words.length && !ghost.count) return;
+      replaceQuads(ghost, words.length ? [words] : []);
+      historyValid = false;
+    },
     cloudMeshes(meshes) {
       const words = joinWords(meshes);
       const quads = makeBuffer(words.byteLength, GPUBufferUsage.STORAGE);
@@ -827,6 +841,10 @@ export async function desktopRenderer(device, format, waterFormat, viewBuffer, w
       if (network.count) {
         pass.setBindGroup(0, bound.network.color[historyIndex]);
         pass.draw(6, network.count);
+      }
+      if (ghost.count) {
+        pass.setBindGroup(0, bound.ghost.color[historyIndex]);
+        pass.draw(6, ghost.count);
       }
       if (archCount) {
         pass.setPipeline(modelPipeline);
