@@ -40,11 +40,9 @@ browser through Strata's WebAssembly build:
 
 ## Getting started
 
-**March.** Strata builds with March `main` (0.7.0), not with a released
-toolchain: 0.5.0 lacks the capability results (`Authority.must`) that file,
-settings and print calls now answer, and `int_wrapping_mul`. Build March from
-a git worktree at `~/code/march-main` with `dune build`, or point
-`STRATA_MARCH_HOME` at another built checkout. Then, in each shell:
+**March.** Strata builds with March `main` at `be04b77ff` (0.9.0 development).
+Build March from a git worktree at `~/code/march-main` with `dune build`, or
+point `STRATA_MARCH_HOME` at another built checkout. Then, in each shell:
 
 ```bash
 . scripts/env.sh

@@ -7,7 +7,9 @@ browser/build.sh
 node browser/test/core.mjs browser/.build/core.wasm browser/.build/native
 ```
 
-Set up March with browser C FFI linking and the `--wasm-tracing-heap` flag.
+Use the March-main checkout described in [Getting started](../README.md#getting-started).
+The build uses browser C FFI linking and `--wasm-tracing-heap`, with the
+compiler's Wasm runtime providing the Int and Float array operations.
 The sandbox needs Node, LLVM Clang with a Wasm backend, and `wasm-ld`.
 Use March on PATH or set `STRATA_MARCH_HOME` to a built March checkout.
 Use `MARCH_WASM_CLANG` to select the LLVM Clang executable.

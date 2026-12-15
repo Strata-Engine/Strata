@@ -1,9 +1,10 @@
 -- Terrain — the contract a game's world generator meets.
 --
 -- A generator is a PURE function from a chunk key and a seed to a chunk.
--- Purity is the whole contract: workers run it ahead of need and in
+-- Determinism is the whole contract: workers run it ahead of need and in
 -- parallel, and a chunk nobody edited is dropped and generated again
--- identically when the world returns to it.
+-- identically when the world returns to it. The callbacks can use native
+-- helpers such as the noise bindings, which March tracks as IO.Foreign.
 --
 -- A generator may carry a second pure function beside it, its stamps: the
 -- game's replay of its template pass alone, saying which voxels of a chunk
@@ -56,16 +57,16 @@ mod Strata.Terrain do
   type Gen = Gen(Strata.Coord.Key -> Int -> Strata.Chunk.Chunk, Option(Stamps), Int, Option(Column), Option(PropsFn))
 
   doc "Wrap a generator function: (chunk key, seed) -> chunk. It has no stamps and declares level 0: `gen_levels(f, 0)`."
-  fn gen(f : Strata.Coord.Key -> Int -> Strata.Chunk.Chunk) : Gen do Gen(f, None, 0, None, None) end
+  fn gen(f : Strata.Coord.Key -> Int -> Strata.Chunk.Chunk needs c) : (Gen needs c) do Gen(f, None, 0, None, None) end
 
   doc "Wrap a generator function that makes chunks of every level 0..[max_level] (it reads the key's level). It has no stamps."
-  fn gen_levels(f : Strata.Coord.Key -> Int -> Strata.Chunk.Chunk, max_level : Int) : Gen do Gen(f, None, if max_level < 0 do 0 else max_level end, None, None) end
+  fn gen_levels(f : Strata.Coord.Key -> Int -> Strata.Chunk.Chunk needs c, max_level : Int) : (Gen needs c) do Gen(f, None, if max_level < 0 do 0 else max_level end, None, None) end
 
   doc "The highest level of detail [g] generates."
-  fn max_level(g : Gen) : Int do match g do Gen(_, _, l, _, _) -> l end end
+  fn max_level(g : Gen needs c) : Int do match g do Gen(_, _, l, _, _) -> l end end
 
   doc "The generator [g] with the stamps function [s]: (chunk key, seed) -> 32768 values in a chunk's voxel order (x + 32 z + 1024 y), the structure index + 1 a voxel, 0 for none."
-  fn with_stamps(g : Gen, s : Stamps) : Gen do
+  fn with_stamps(g : Gen needs c, s : Stamps needs stamps_caps) : (Gen needs (c, stamps_caps)) do
     match g do Gen(f, _, l, c, p) -> Gen(f, Some(s), l, c, p) end
   end
 
@@ -73,7 +74,7 @@ mod Strata.Terrain do
   fn generation_version() : Int do 1 end
 
   doc "Generate the chunk at [k] for [seed]: air for a key above the generator's level (or below 0)."
-  fn run(g : Gen, k : Strata.Coord.Key, seed : Int) : Strata.Chunk.Chunk do
+  fn run(g : Gen needs c, k : Strata.Coord.Key, seed : Int) : Strata.Chunk.Chunk needs c do
     match g do
       Gen(f, _, l, _, _) ->
         let kl = Strata.Coord.level(k)
@@ -82,7 +83,7 @@ mod Strata.Terrain do
   end
 
   doc "The stamps of the chunk at [k] for [seed]: a fresh array of 32768, all zeros for a generator without stamps or a key above level 0."
-  fn stamps(g : Gen, k : Strata.Coord.Key, seed : Int) : NativeI32Arr do
+  fn stamps(g : Gen needs c, k : Strata.Coord.Key, seed : Int) : NativeI32Arr needs c do
     if Strata.Coord.level(k) != 0 do NativeArray.make_i32(32768, 0)
     else
       match g do
@@ -92,12 +93,12 @@ mod Strata.Terrain do
     end
   end
   doc "The generator [g] with the props function [p]: (chunk key, seed) -> the props whose root is in that level-0 chunk, pure like the chunk function. They are what the chunk holds that is not stamped into it: Strata.Shapes stands them as shapes."
-  fn with_props(g : Gen, p : PropsFn) : Gen do
+  fn with_props(g : Gen needs c, p : PropsFn needs props_caps) : (Gen needs (c, props_caps)) do
     match g do Gen(f, s, l, c, _) -> Gen(f, s, l, c, Some(p)) end
   end
 
   doc "The props of the chunk at [k] for [seed]: none for a generator without a props function or a key above level 0."
-  fn props(g : Gen, k : Strata.Coord.Key, seed : Int) : List(PropAt) do
+  fn props(g : Gen needs c, k : Strata.Coord.Key, seed : Int) : List(PropAt) needs c do
     if Strata.Coord.level(k) != 0 do Nil
     else
       match g do
@@ -108,7 +109,7 @@ mod Strata.Terrain do
   end
 
   doc "The generator [g] with the column function [c]: keys of one chunk column and level -> their chunks in the same order, equal to `run` key for key."
-  fn with_column(g : Gen, c : Column) : Gen do
+  fn with_column(g : Gen needs captures, c : Column needs column_caps) : (Gen needs (captures, column_caps)) do
     match g do Gen(f, s, l, _, p) -> Gen(f, s, l, Some(c), p) end
   end
 
@@ -146,7 +147,7 @@ mod Strata.Terrain do
   end
 
   doc "Generate the chunks at [ks] for [seed], in order: what `run` gives for each. Keys of one chunk column and level go to the generator's column function in one call, if it has one; anything else (no column function, keys of several columns, a column function answering another number of chunks) is run key by key."
-  fn run_column(g : Gen, ks : List(Strata.Coord.Key), seed : Int) : List(Strata.Chunk.Chunk) do
+  fn run_column(g : Gen needs c, ks : List(Strata.Coord.Key), seed : Int) : List(Strata.Chunk.Chunk) needs c do
     match ks do
       Nil -> Nil
       Cons(first, _) ->
