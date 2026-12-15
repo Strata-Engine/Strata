@@ -112,7 +112,8 @@ mod Strata.Stream do
   type GenRes = GenRes(Strata.Coord.Key, Int, Made)
   -- the keys of one batch, each with its stamp, the task making them in that
   -- order, and the regions whose files the task reads
-  type GenTask = GenTask(List((Strata.Coord.Key, Int)), Task(Batch), List(Strata.Coord.Key))
+  -- A generation job can read a saved region and call native terrain helpers.
+  type GenTask = GenTask(List((Strata.Coord.Key, Int)), Task(Batch) needs (IO.FileRead, IO.Foreign), List(Strata.Coord.Key))
   -- stale coarse keys to generate again, each with the stamp of its newest
   -- request, and the last stamp issued
   type Redo = Redo(Strata.Store.Store(Int), Int)
@@ -171,7 +172,7 @@ mod Strata.Stream do
   end
 
   doc "Start streaming [w]. Nothing loads until a focus is set and `tick` is called."
-  fn start(w : Strata.World.World, c : Config) : Stream do
+  fn start(w : Strata.World.World needs capture, c : Config) : (Stream needs capture) do
     Stream(w, c, Nil, Nil, Nil, Nil, Nil, Meshing(So.empty(0), So.empty(0), So.empty(no_mesh(w)), Nil, 0), no_log(), Nil, Nil, Redo(So.empty(0), 0))
   end
 
@@ -263,7 +264,7 @@ mod Strata.Stream do
   end
 
   doc "Wait for the work in flight and fold it in, so nothing is left running. Call before dropping a stream."
-  fn stop(s : Stream) : Unit do
+  fn stop(s : Stream needs c) : Unit needs c do
     match s do
       Stream(_, _, _, _, _, gts, mts, m, _, gts2, mts2, _) ->
         match await_gens(gts2, await_gens(gts, Got(Nil, Nil, Nil))) do
@@ -276,13 +277,13 @@ mod Strata.Stream do
   end
 
   doc "The highest level streamed: the configuration's, no higher than the generator declares (0: the near field only)."
-  fn top_level(s : Stream) : Int do match s do Stream(w, c, _, _, _, _, _, _, _, _, _, _) -> top(c, w) end end
+  fn top_level(s : Stream needs c) : Int do match s do Stream(w, c, _, _, _, _, _, _, _, _, _, _) -> top(c, w) end end
 
-  fn world(s : Stream) : Strata.World.World do match s do Stream(w, _, _, _, _, _, _, _, _, _, _, _) -> w end end
-  fn loaded_count(s : Stream) : Int do Wo.loaded_count(world(s)) end
+  fn world(s : Stream needs c) : (Strata.World.World needs c) do match s do Stream(w, _, _, _, _, _, _, _, _, _, _, _) -> w end end
+  fn loaded_count(s : Stream needs c) : Int do Wo.loaded_count(world(s)) end
 
   doc "The stream with world [w] in place of its own: for a caller that took something out of the world (`Strata.World.take_changes`, `release_written`) and puts it back. The loaded chunks must be the ones the stream's world held; to put an edited world, use `apply`."
-  fn put_world(s : Stream, w : Strata.World.World) : Stream do
+  fn put_world(s : Stream needs capture, w : Strata.World.World needs capture2) : (Stream needs (capture, capture2)) do
     match s do Stream(_, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) -> Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) end
   end
 
@@ -529,7 +530,7 @@ mod Strata.Stream do
   end
 
   doc "Set the focus points, in metres. Chunks now out of range are unloaded at once; loading happens over the following ticks."
-  fn set_focus(s : Stream, points : List((Float, Float, Float))) : Stream do
+  fn set_focus(s : Stream needs c, points : List((Float, Float, Float))) : (Stream needs c) needs c do
     match s do
       Stream(w, c, _, _, got, gts, mts, m, gone, gts2, mts2, rd) ->
         let fs = focus_keys(w, points, Nil)
@@ -544,7 +545,7 @@ mod Strata.Stream do
   end
 
   doc "Regenerate from generator [g]: the work in flight is waited for and dropped, every loaded chunk that was not edited is unloaded (its key is reported by `take_unloads`, so the renderer frees it) and loads again from [g] over the following ticks; edited chunks stay, and are remeshed against their new neighbours as these arrive."
-  fn regenerate(s : Stream, g : Strata.Terrain.Gen) : Stream do
+  fn regenerate(s : Stream needs c, g : Strata.Terrain.Gen needs gcap) : (Stream needs (c, gcap)) needs c, gcap do
     stop(s)
     match s do
       Stream(w, c, fs, _, _, _, _, m, gone, _, _, Redo(_, n)) ->
@@ -633,7 +634,7 @@ mod Strata.Stream do
   end
 
   doc "Adopt the world an edit produced and schedule its dirty chunks for remeshing. The coarse chunks the edit made stale go to the head of the generation queue; they are put back, with the edit coarsened in, when their generation is applied (the tick after next at the soonest)."
-  fn apply(s : Stream, o : Strata.Edit.Outcome) : Stream do
+  fn apply(s : Stream needs c, o : Strata.Edit.Outcome needs e) : (Stream needs (c, e)) do
     match s do
       Stream(_, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) ->
         match start_stale(Strata.Edit.world(o), c, fs, rd, q) do
@@ -1014,21 +1015,21 @@ mod Strata.Stream do
   end
 
   doc "The stream with a store's saved regions for its generation to consult (`Strata.Save.region_source`): a level-0 chunk the store holds takes the generated one's place, and saved queued edits are applied, on the workers. A region not yet decoded is read by the one task that first needs it; other keys of that region wait for a later dispatch. Give it right after `Strata.Save.open`, before the first `tick`; `Strata.Save.tick` renews it each frame. A stream never given one reads no file and behaves as it always did."
-  fn with_store(s : Stream, regions : Strata.Regions.RegionSource) : Stream do
+  fn with_store(s : Stream needs capture, regions : Strata.Regions.RegionSource) : (Stream needs capture) do
     match s do
       Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) -> Stream(w, c, fs, q, got, gts, mts, m, { gone with sl_source: Some(regions) }, gts2, mts2, rd)
     end
   end
 
   doc "The region files generation tasks have read since the last take (decoded, damaged or missing), for `Strata.Save.adopt_regions`."
-  fn take_regions(s : Stream) : (Stream, List(Strata.Regions.Loaded)) do
+  fn take_regions(s : Stream needs c) : ((Stream, List(Strata.Regions.Loaded)) needs c) do
     match s do
       Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) -> (Stream(w, c, fs, q, got, gts, mts, m, { gone with sl_regions: Nil }, gts2, mts2, rd), gone.sl_regions)
     end
   end
 
   doc "One step: collect the work started two ticks ago, apply generated chunks within the budget (stale coarse chunks among them), start the next batch of generation and meshing."
-  fn tick(s : Stream) : Stream do
+  fn tick(s : Stream needs c) : (Stream needs (c, IO.FileRead)) needs c do
     match s do
       Stream(w, c, fs, q, got, gts, mts, m, gone, gts_new, mts_new, Redo(rst, rn)) ->
         -- polling, the work not yet done is kept (still_g, still_m) and counts against this tick's workers; waiting, there is none
@@ -1058,7 +1059,7 @@ mod Strata.Stream do
   end
 
   doc "Is there nothing left to do: no chunk wanted and missing, no task running, nothing waiting to be applied or looked at?"
-  fn settled(s : Stream) : Bool do
+  fn settled(s : Stream needs c) : Bool do
     match s do
       Stream(_, _, _, q, got, gts, mts, Meshing(_, _, _, todo, _), _, gts2, mts2, _) ->
         count(q, 0) == 0 && count(got, 0) == 0 && count(gts, 0) == 0 && count(mts, 0) == 0 && count(todo, 0) == 0 && count(gts2, 0) == 0 && count(mts2, 0) == 0
@@ -1073,7 +1074,7 @@ mod Strata.Stream do
   end
 
   doc "Tick until settled or [max_ticks] ticks have passed. For tests and tools; a game calls `tick` once a frame."
-  fn run_until_settled(s : Stream, max_ticks : Int) : Stream do
+  fn run_until_settled(s : Stream needs c, max_ticks : Int) : (Stream needs (c, IO.FileRead)) needs c do
     if max_ticks <= 0 do s
     else
       let s2 = tick(s)
@@ -1082,7 +1083,7 @@ mod Strata.Stream do
   end
 
   doc "Meshes finished since the last take, at most one (the newest) per chunk, of every level (`Strata.Mesh.level` is its key's). The renderer uploads them."
-  fn take_meshes(s : Stream) : (Stream, List((Strata.Coord.Key, Strata.Mesh.Meshed))) do
+  fn take_meshes(s : Stream needs capture) : ((Stream, List((Strata.Coord.Key, Strata.Mesh.Meshed))) needs capture) do
     match s do
       Stream(w, c, fs, q, got, gts, mts, Meshing(need, asked, ready, todo, clock), gone, gts2, mts2, rd) ->
         let out = So.fold(ready, Nil, fn (acc, k, mesh) -> Cons((k, mesh), acc))
@@ -1091,14 +1092,14 @@ mod Strata.Stream do
   end
 
   doc "Chunks unloaded since the last take. The renderer frees their meshes."
-  fn take_unloads(s : Stream) : (Stream, List(Strata.Coord.Key)) do
+  fn take_unloads(s : Stream needs capture) : ((Stream, List(Strata.Coord.Key)) needs capture) do
     match s do
       Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) -> (Stream(w, c, fs, q, got, gts, mts, m, { gone with sl_unloads: Nil }, gts2, mts2, rd), gone.sl_unloads)
     end
   end
 
   doc "Chunks loaded or edited, and chunks unloaded, since the last take: each chunk once, in one list or the other. Apart from `take_meshes` and `take_unloads`, which the renderer empties; Strata.Entities reads this to keep its copy of the blocks. Nothing is recorded until the first take, which lists every chunk loaded then (and nothing unloaded); from then on each take lists what happened since the one before. A stream nobody takes from records nothing; once taken from, the log stays on for the stream's life, so a game that stops calling this (it closed its entities) keeps growing the unloaded set: go on calling it, or drop the stream."
-  fn take_changed(s : Stream) : (Stream, List(Strata.Coord.Key), List(Strata.Coord.Key)) do
+  fn take_changed(s : Stream needs capture) : ((Stream, List(Strata.Coord.Key), List(Strata.Coord.Key)) needs capture) do
     match s do
       Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) ->
         let lg = { gone with sl_on: true, sl_changed: So.empty(false), sl_dropped: So.empty(false) }
@@ -1121,7 +1122,7 @@ mod Strata.Stream do
   end
 
   doc "A hash of every loaded chunk and where it is; the same whatever order the chunks arrived in."
-  fn world_hash(s : Stream) : Int do
+  fn world_hash(s : Stream needs c) : Int do
     So.fold(Wo.chunks(world(s)), 0, fn (acc, k, c) -> (acc + mix(Ko.key_hash(k) + Strata.Chunk.hash(c) % 1000003) * 31 + 7) % 2305843009213693951)
   end
 end

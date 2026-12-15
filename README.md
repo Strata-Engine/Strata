@@ -10,17 +10,15 @@ Design: `docs/2026-11-10-strata-design.md`. Build plan:
 
 ## Toolchain
 
-Strata compiles against March `origin/main` (as of `f6481bbe6`, march
-0.7.0). `scripts/env.sh` puts a build of it first on the path (at
-`~/code/march-main`, a git worktree of the March repository built with
-`dune build`; set `STRATA_MARCH_HOME` to point elsewhere) and sets
-`MARCH_HOME` to an empty directory there, because forge otherwise takes the
-toolchain `~/.march/current` names (0.5.0 on the development machine) ahead
-of the one on the path. March 0.5.0 no longer builds Strata: file, settings
-and print calls answer a capability result (`Authority.must`), and hashes
-use `int_wrapping_mul`, neither of which 0.5.0 has. The numbers in
-`RESULTS.md` up to the island's are from 0.5.0; those of path finding are
-from main.
+Strata builds against March `origin/main` at `be04b77ff` (0.9.0 development).
+`scripts/env.sh` puts the March compiler and Forge from a built checkout on
+the path. It defaults to `~/code/march-main`. Set `STRATA_MARCH_HOME` to use
+another checkout built with `dune build`. The script points `MARCH_HOME` at
+an empty directory in that checkout so Forge selects that compiler instead
+of the active installed toolchain.
+
+The measurements in `RESULTS.md` through the island section used March
+0.5.0. The pathfinding measurements used March main.
 
 The renderer needs Vulkan and GLFW. On macOS:
 

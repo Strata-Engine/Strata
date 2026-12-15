@@ -143,13 +143,13 @@ mod Strata.Fluid do
   end
 
   doc "How many cells are active."
-  fn active_count(f : Fluid) : Int do match f do Fluid(_, _, _, _, _, _, a, _, _, _, _, _, ac, _) -> Sq.size(a) + (match ac do Cells(_, n) -> n end) end end
+  fn active_count(f : Fluid needs c) : Int do match f do Fluid(_, _, _, _, _, _, a, _, _, _, _, _, ac, _) -> Sq.size(a) + (match ac do Cells(_, n) -> n end) end end
   doc "How many active cells the last step left for later because of the cap."
-  fn waiting_count(f : Fluid) : Int do match f do Fluid(_, _, _, _, _, _, _, _, _, wt, _, _, _, _) -> wt end end
+  fn waiting_count(f : Fluid needs c) : Int do match f do Fluid(_, _, _, _, _, _, _, _, _, wt, _, _, _, _) -> wt end end
   doc "How many cells are set aside in or beside chunks that are not loaded."
-  fn dormant_count(f : Fluid) : Int do match f do Fluid(_, _, _, _, _, _, _, d, _, _, _, _, _, _) -> Sq.size(d) end end
+  fn dormant_count(f : Fluid needs c) : Int do match f do Fluid(_, _, _, _, _, _, _, d, _, _, _, _, _, _) -> Sq.size(d) end end
   doc "What fell in the last step."
-  fn events(f : Fluid) : List(Event) do match f do Fluid(_, _, _, _, _, _, _, _, ev, _, _, _, _, _) -> ev end end
+  fn events(f : Fluid needs c) : List(Event) do match f do Fluid(_, _, _, _, _, _, _, _, ev, _, _, _, _, _) -> ev end end
   doc "How many steps have been applied. A step its worker computed but `finish_world` dropped is not counted, so a game reading `events` once per new count hears each step once."
   fn steps(f : Fluid) : Int do match f do Fluid(_, _, _, _, _, _, _, _, _, _, _, st, _, _) -> st end end
 
@@ -1198,7 +1198,7 @@ mod Strata.Fluid do
   end
 
   doc "One step over world [w]: the active cells (the nearest [focus] first, up to the cap) decide their moves from the world as it stands, the moves are settled, and the result is one edit. The new fluid holds the cells still active, those set aside in or beside chunks that are not loaded, and what fell."
-  fn step_world(f : Fluid, w : Strata.World.World, focus : List((Float, Float, Float))) : (Fluid, Strata.Edit.Outcome) do
+  fn step_world(f : Fluid needs fluid_caps, w : Strata.World.World needs world_caps, focus : List((Float, Float, Float))) : ((Fluid, Strata.Edit.Outcome) needs (fluid_caps, world_caps)) needs world_caps do
     match step_full(f, w, focus) do
       (f2, o, _) -> (f2, o)
     end
@@ -1274,7 +1274,7 @@ mod Strata.Fluid do
   end
 
   doc "Tell the fluid about an edit: fluid in and around what [o] changed becomes active. [w] is the world after the edit. Call it for every edit a game makes; the fluid's own steps need no call."
-  fn wake(f : Fluid, w : Strata.World.World, o : Strata.Edit.Outcome) : Fluid do wake_changes(f, w, Eq.changes(o)) end
+  fn wake(f : Fluid needs c, w : Strata.World.World needs wcap, o : Strata.Edit.Outcome needs e) : (Fluid needs (c, wcap, e)) do wake_changes(f, w, Eq.changes(o)) end
 
   -- ── Steps worked out on a worker ─────────────────────────────────────────
   -- step_world is a pure function of the fluid and the world, so it can run
@@ -1286,7 +1286,7 @@ mod Strata.Fluid do
   type Job = Job(Task((Fluid, List(Strata.Edit.Change), List((Int, Int, Int)))))
 
   doc "Begin a step on a worker. Answers the fluid to go on waking in the meantime and the job to hand to `finish`."
-  fn begin(f : Fluid, w : Strata.World.World, focus : List((Float, Float, Float))) : (Fluid, Job) do
+  fn begin(f : Fluid needs c, w : Strata.World.World needs wcap, focus : List((Float, Float, Float))) : ((Fluid needs c), (Job needs (c, wcap))) needs c, wcap do
     match f do
       Fluid(r, fl, sk, cap, reach, fall, a, d, ev, wt, _, st, ac, mk) ->
         (Fluid(r, fl, sk, cap, reach, fall, a, d, ev, wt, Nil, st, ac, mk), Job(Authority.must(Task.async(fn () -> worked(f, w, focus)))))
@@ -1336,7 +1336,7 @@ mod Strata.Fluid do
   end
 
   doc "End a step begun with `begin`: wait for it if it is not done, check it against world [w] as it is now, and answer the new fluid and the edit to apply. [f] is the fluid `begin` answered, with whatever has been woken since. If the world changed under the step, the edit is empty and the fluid is [f]: the step did not happen."
-  fn finish_world(j : Job, f : Fluid, w : Strata.World.World) : (Fluid, Strata.Edit.Outcome) do
+  fn finish_world(j : Job needs job_caps, f : Fluid needs fluid_caps, w : Strata.World.World needs world_caps) : ((Fluid, Strata.Edit.Outcome) needs (job_caps, fluid_caps, world_caps)) needs job_caps do
     match j do
       Job(t) ->
         match task_await(t) do
@@ -1352,14 +1352,14 @@ mod Strata.Fluid do
   end
 
   doc "`finish_world` on a stream: the step's edit is applied to it."
-  fn finish(j : Job, f : Fluid, s : Strata.Stream.Stream) : (Fluid, Strata.Stream.Stream) do
+  fn finish(j : Job needs capture, f : Fluid needs c, s : Strata.Stream.Stream needs scap) : ((Fluid, Strata.Stream.Stream) needs (capture, c, scap)) needs capture do
     match finish_world(j, f, Strata.Stream.world(s)) do
       (f2, o) -> (f2, Strata.Stream.apply(s, o))
     end
   end
 
   doc "One fluid step on a stream: `step_world` on its world, then the edit applied to the stream, so the changed chunks are meshed again like any edit's."
-  fn step(f : Fluid, s : Strata.Stream.Stream, focus : List((Float, Float, Float))) : (Fluid, Strata.Stream.Stream) do
+  fn step(f : Fluid needs c, s : Strata.Stream.Stream needs scap, focus : List((Float, Float, Float))) : ((Fluid needs (c, scap)), (Strata.Stream.Stream needs (c, scap))) needs scap do
     match step_world(f, Strata.Stream.world(s), focus) do
       (f2, o) -> (f2, Strata.Stream.apply(s, o))
     end
@@ -1515,7 +1515,7 @@ mod Strata.Fluid do
   end
 
   doc "Set the cells bodies fill (`Strata.Physics.marks`): from now on every step treats a marked cell as a wall. A cell newly marked gives its water to the nearest cells with room above and beside it (searching through air and the same water, marked cells included), so the amount is kept exactly; water that finds no room within 512 cells stays where it was. A cell no longer marked wakes the water beside and above it. Answers the fluid and the edit that moved the water, to apply as a fluid step's is. Call it before each `begin` (or `step_world`)."
-  fn set_marks(f : Fluid, w : Strata.World.World, m : Strata.Store.Store(NativeU8Arr)) : (Fluid, Strata.Edit.Outcome) do
+  fn set_marks(f : Fluid needs c, w : Strata.World.World needs wcap, m : Strata.Store.Store(NativeU8Arr)) : ((Fluid needs c), (Strata.Edit.Outcome needs (c, wcap))) needs c do
     match f do
       Fluid(r, fl, sk, cap, reach, fall, a, d, ev, wt, nw, st, ac, old) ->
         let gained = newly(m, old)
@@ -1573,7 +1573,7 @@ mod Strata.Fluid do
   end
 
   doc "How much of the box with corners (x0, y0, z0) and (x1, y1, z1), in voxels, is under liquid: 0 for none of it, 1 for all. Flowing fluids count by how full each cell is; a sink (a sea) counts as full."
-  fn depth_in(f : Fluid, w : Strata.World.World, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : Float do
+  fn depth_in(f : Fluid needs capture, w : Strata.World.World needs capture2, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : Float do
     let vol = (x1 -. x0) *. (y1 -. y0) *. (z1 -. z0)
     if vol <= 0.0 do 0.0
     else
@@ -1591,7 +1591,7 @@ mod Strata.Fluid do
   end
 
   doc "The height, in voxels, of the liquid surface over the cell (x, y, z): the top of the column of liquid the cell is in, looking up at most 64 cells. Far below zero (-1000000) when the cell holds no liquid."
-  fn surface(f : Fluid, w : Strata.World.World, x : Int, y : Int, z : Int) : Float do
+  fn surface(f : Fluid needs c, w : Strata.World.World needs capture, x : Int, y : Int, z : Int) : Float do
     if liquid(f, w, x, y, z) == 0 do -1000000.0 else surface_go(f, w, x, y, z, 64) end
   end
 
@@ -1646,7 +1646,7 @@ mod Strata.Fluid do
   end
 
   doc "The eighths of fluid in the box with inclusive corners (x0, y0, z0) and (x1, y1, z1)."
-  fn amount(w : Strata.World.World, r : Strata.Blocks.Registry, x0 : Int, y0 : Int, z0 : Int, x1 : Int, y1 : Int, z1 : Int) : Int do
+  fn amount(w : Strata.World.World needs capture, r : Strata.Blocks.Registry, x0 : Int, y0 : Int, z0 : Int, x1 : Int, y1 : Int, z1 : Int) : Int do
     amount_go(w, r, x0, z0, x1, y1, z1, x0, y0, z0, 0)
   end
 end

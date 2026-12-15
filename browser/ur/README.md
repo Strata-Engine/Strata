@@ -31,8 +31,9 @@ into `dist/`. It fetches the pinned Strata source automatically. Set
 To build directly from Strata, run `browser/ur/build.sh` with
 `STRATA_UR_HOME` pointing at Ur. Use a March compiler with browser C FFI
 linking and `--wasm-tracing-heap` on PATH, or set `STRATA_UR_MARCH_HOME`
-to a built March checkout. The compiler needs LLVM Clang with the wasm32
-target and `wasm-ld`. Set `MARCH_WASM_CLANG` to select Clang explicitly.
+to the built [March-main checkout](../../README.md#toolchain). The compiler
+needs LLVM Clang with the wasm32 target and `wasm-ld`. Set
+`MARCH_WASM_CLANG` to select Clang explicitly.
 
 Ur uses the 3D region on desktop and phones. It uses WebGPU for the desktop
 lighting and falls back to a simpler 3D renderer on browsers with WebGL 2.

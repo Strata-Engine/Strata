@@ -60,8 +60,7 @@ static Array *allocate(int64_t length, int64_t kind, size_t width) {
         return a;                                                             \
     }
 
-ARRAY_OPS(int, int64_t, int64_t, 0)
-ARRAY_OPS(float, double, double, 1)
+/* March's Wasm runtime provides the Int and Float array operations. */
 ARRAY_OPS(i32, int32_t, int64_t, 3)
 ARRAY_OPS(u8, uint8_t, int64_t, 4)
 ARRAY_OPS(f32, float, double, 2)
@@ -71,42 +70,4 @@ int64_t native_int_arr_sum(const Array *a) {
     int64_t total = 0;
     for (int64_t i = 0; i < a->length; i++) total += data[i];
     return total;
-}
-
-_Noreturn void march_panic_user(void *message) {
-    (void)message;
-    __builtin_trap();
-}
-
-/* Clang lowers March's checked i64 multiplication to a widened multiply.
- * Build the result from 32-bit limbs so this freestanding helper does not
- * itself depend on compiler-rt. */
-__uint128_t __multi3(__uint128_t a, __uint128_t b) {
-    uint64_t x = (uint64_t)a, y = (uint64_t)b;
-    uint64_t x0 = (uint32_t)x, x1 = x >> 32;
-    uint64_t y0 = (uint32_t)y, y1 = y >> 32;
-    uint64_t lo = x0 * y0;
-    uint64_t mid = x1 * y0 + (lo >> 32);
-    uint64_t carry = (uint32_t)mid + x0 * y1;
-    uint64_t hi = x1 * y1 + (mid >> 32) + (carry >> 32);
-    hi += x * (uint64_t)(b >> 64) + y * (uint64_t)(a >> 64);
-    return ((__uint128_t)hi << 64) | ((carry << 32) | (uint32_t)lo);
-}
-
-/* March's erased Float slots carry a pointer to a boxed binary64 value. */
-typedef struct {
-    int64_t refs;
-    int32_t tag;
-    int32_t pad;
-    double value;
-} FloatBox;
-
-void *march_alloc_float(double value) {
-    FloatBox *box = allocate_scalar(sizeof(*box));
-    *box = (FloatBox){ .refs = 1, .tag = -3, .value = value };
-    return box;
-}
-
-double march_unbox_float(const void *box) {
-    return ((const FloatBox *)box)->value;
 }
