@@ -9,8 +9,8 @@
 --           around sites, and all, any and not of other zones;
 --   shapes  the things placed: block ids, or templates, a variant each;
 --   layers  what is placed, by which placer (cover, scatter, site, hang on
---           ceilings, and attach on a scatter layer's instances), under
---           which rule.
+--           ceilings, attach on a scatter layer's instances, and climb up
+--           walls), under which rule.
 --
 -- A rule is data: a base density per square metre times a curve of each of
 -- some fields, passing only inside some zones and outside others.
@@ -39,13 +39,16 @@ mod Strata.Population do
   opaque type PopWeightsDecl = PdWeights(String, String, List(Float))
   opaque type PopLayerDecl = PdLayerCover(String, String, PopRule, Int) | PdLayerScatter(String, String, PopRule, Float, Float, Int) | PdLayerSite(String, String, List(PopSite), Float, Int) | PdLayerGrow(String, String, PopRule, Int, PopGrowth)
   -- how a growth layer grows. hang: the shape set of the tips (empty for none), the shortest and longest run in voxels (both 0 for templates)
+  -- what a climbing walk is drawn to: up, light, wander, and the chance of a branch at each step
+  opaque type PopClimb = PopClimb(Float, Float, Float, Float)
+  -- climb: the start cell in metres, the most blocks of a walk, what draws it
   -- attach: the host layer, where on it (0 side, 1 top, 2 under), the fewest and most guests of a host, the lowest and highest share of the host's height
-  opaque type PopGrowth = PdHang(String, Int, Int) | PdAttach(String, Int, Int, Int, Float, Float)
+  opaque type PopGrowth = PdHang(String, Int, Int) | PdAttach(String, Int, Int, Int, Float, Float) | PdClimb(Float, Int, PopClimb)
 
   -- each list newest first; freeze reverses them
-  -- pp_props: (layer, shape set) from props; pp_ceilings: from ground_ceilings
+  -- pp_props: (layer, shape set) from props; pp_ceilings: from ground_ceilings; pp_solid: from ground_solid
   -- pp_seen: (layer, level) from seen_to; pp_ranks: (shape set, rank) from ranks; pp_on: (layer, block ids) from cover_on; pp_between: (layer, lo, hi) from cover_between
-  ptype PopData = { pp_fields : List(PopFieldDecl), pp_zones : List(PopZoneDecl), pp_shapes : List(PopShapesDecl), pp_weights : List(PopWeightsDecl), pp_layers : List(PopLayerDecl), pp_seen : List((String, Int)), pp_ranks : List((String, NativeIntArr)), pp_on : List((String, List(Int))), pp_between : List((String, Float, Float)), pp_props : List((String, String)), pp_ceilings : Bool }
+  ptype PopData = { pp_fields : List(PopFieldDecl), pp_zones : List(PopZoneDecl), pp_shapes : List(PopShapesDecl), pp_weights : List(PopWeightsDecl), pp_layers : List(PopLayerDecl), pp_seen : List((String, Int)), pp_ranks : List((String, NativeIntArr)), pp_on : List((String, List(Int))), pp_between : List((String, Float, Float)), pp_props : List((String, String)), pp_ceilings : Bool, pp_solid : Bool }
   opaque type Pop = Pop(PopData)
   pfn popd(p : Pop) : PopData do match p do Pop(d) -> d end end
 
@@ -60,7 +63,7 @@ mod Strata.Population do
   -- shape set first; cover: rule, salt; scatter: rule, cell (m), jitter, salt; site: sites, margin (m), salt
   opaque type PopLayer = PfLayerCover(Int, PopFrozenRule, Int) | PfLayerScatter(Int, PopFrozenRule, Float, Float, Int) | PfLayerSite(Int, List(PopSite), Float, Int) | PfLayerGrow(Int, PopFrozenRule, Int, PopGrown)
   -- PopGrowth with its names as indices, -1 for none
-  opaque type PopGrown = PfHang(Int, Int, Int) | PfAttach(Int, Int, Int, Int, Float, Float)
+  opaque type PopGrown = PfHang(Int, Int, Int) | PfAttach(Int, Int, Int, Int, Float, Float) | PfClimb(Float, Int, PopClimb)
 
   -- fz_seen: each layer's declared seen_to level (run order), -1 for the default; fz_ranks: each shape set's rank array, empty for the default; fz_on: each layer's cover_on block ids (run order), empty for any block; fz_between: each layer's cover_between heights, (-inf, inf) for any
   ptype FrozenData = { fz_field_names : List(String), fz_fields : List(PopField), fz_zone_names : List(String), fz_zones : List(PopZone), fz_shape_names : List(String), fz_shapes : List(PopShapes), fz_layer_names : List(String), fz_layers : List(PopLayer), fz_ground : List(Int), fz_seen : List(Int), fz_ranks : List(NativeIntArr), fz_on : List(List(Int)), fz_between : List((Float, Float)), fz_props : List(Int) }
@@ -126,7 +129,7 @@ mod Strata.Population do
   -- Building
 
   doc "A population with nothing declared."
-  fn new() : Pop do Pop({ pp_fields: Nil, pp_zones: Nil, pp_shapes: Nil, pp_weights: Nil, pp_layers: Nil, pp_seen: Nil, pp_ranks: Nil, pp_on: Nil, pp_between: Nil, pp_props: Nil, pp_ceilings: false }) end
+  fn new() : Pop do Pop({ pp_fields: Nil, pp_zones: Nil, pp_shapes: Nil, pp_weights: Nil, pp_layers: Nil, pp_seen: Nil, pp_ranks: Nil, pp_on: Nil, pp_between: Nil, pp_props: Nil, pp_ceilings: false, pp_solid: false }) end
 
   pfn add_field(p : Pop, d : PopFieldDecl) : Pop do
     let q = popd(p)
@@ -233,6 +236,17 @@ mod Strata.Population do
     let q = popd(p)
     Pop({ q with pp_ceilings: true })
   end
+
+  doc "The game's Ground answers which voxels are solid (`Strata.Populate.with_density`). freeze refuses a climb layer without this."
+  fn ground_solid(p : Pop) : Pop do
+    let q = popd(p)
+    Pop({ q with pp_solid: true })
+  end
+
+  doc "What draws a climbing walk from each block to the next, as weights: up (a step up counts 1, down -1), light (a block with open air above and outside it counts 1), wander (a hashed number in 0..1); and the chance at each step, 0..1, that a second walk of half the length left starts there. The best-weighted step is taken."
+  fn climb(up : Float, light : Float, wander : Float, branch : Float) : PopClimb do PopClimb(up, light, wander, branch) end
+  doc "A climb layer: in each cell of a grid of cell metres, the rule's density times the cell's area is the chance of a walk (at most 1), which starts at the foot of a wall two voxels high or more, on a column of the cell whose density is above 0, and goes from block to block over the faces of the ground, round its corners in and out, drawn by w, until it has laid length blocks (1..32) or has no way on that it has not been. The shape set holds growth blocks: each id the first of six (Strata.Blocks.register_growth), a block's state the face it is on. Only air is written over."
+  fn layer_climb(p : Pop, name : String, blocks : String, r : PopRule, cell : Float, length : Int, w : PopClimb, salt : Int) : Pop do add_layer(p, PdLayerGrow(name, blocks, r, salt, PdClimb(cell, length, w))) end
 
   doc "A hang layer: per ceiling, the rule's density (per square metre of ceiling) picks whether a run of the shape set's blocks hangs from it, lo..hi voxels long (1..32), hashed with salt. The last voxel of a run of its full length is a block of the shape set tip (its variant numbered as the run's, wrapped round), or the run's own block where tip is empty. A run stops at the first floor under it, without a tip."
   fn layer_hang(p : Pop, name : String, blocks : String, tip : String, r : PopRule, lo : Int, hi : Int, salt : Int) : Pop do add_layer(p, PdLayerGrow(name, blocks, r, salt, PdHang(tip, lo, hi))) end
@@ -525,7 +539,7 @@ mod Strata.Population do
   -- what hangs is at most this many voxels long: it is how far above a chunk its Ground must list ceilings
   pfn longest() : Int do 32 end
 
-  pfn check_grow(who : String, s : String, ss : List(PopShapesDecl), snames : List(String), sname : String, ceilings : Bool, w : PopGrowth) : Option(String) do
+  pfn check_grow(who : String, s : String, ss : List(PopShapesDecl), snames : List(String), sname : String, ceilings : Bool, solids : Bool, w : PopGrowth) : Option(String) do
     let stamps = templates_named(ss, sname)
     match w do
       PdHang(tip, lo, hi) ->
@@ -540,6 +554,16 @@ mod Strata.Population do
           if tip == "" do None else undeclared(who, s, "shape set", Cons(tip, Nil), snames) end,
           fail_if(templates_named(ss, tip), s, who ++ " has tips of shape set " ++ q(tip) ++ ", which holds templates; a tip is a block")])
       PdAttach(_, _, _, _, _, _) -> fail_if(!six_fit(ss, sname), s, who ++ " attaches blocks of shape set " ++ q(sname) ++ ", one of whose six ids (Strata.Blocks.register_growth) would be above 65535")
+      PdClimb(cell, length, PopClimb(up, light, wander, branch)) ->
+        let finite = fn v -> v > float_neg_infinity() && v < float_infinity()
+        first_of([
+          fail_if(!solids, s, who ++ " climbs the ground, and the game says nothing of its Ground telling what is solid (Strata.Population.ground_solid)"),
+          fail_if(stamps, s, who ++ " climbs with shape set " ++ q(sname) ++ ", which holds templates; it lays blocks"),
+          fail_if(!six_fit(ss, sname), s, who ++ " climbs with shape set " ++ q(sname) ++ ", one of whose six ids (Strata.Blocks.register_growth) would be above 65535"),
+          fail_if(!cell_ok(cell), s, who ++ " has a cell of " ++ float_to_string(cell) ++ " m; it must be a finite number of metres, at least 1/64"),
+          fail_if(length < 1 || length > longest(), s, who ++ " has a length of " ++ int_to_string(length) ++ "; it must be within 1..32"),
+          fail_if(!(finite(up) && finite(light) && finite(wander)), s, who ++ " has a weight that is not a finite number"),
+          fail_if(!(branch >= 0.0 && branch <= 1.0), s, who ++ " has a branch chance of " ++ float_to_string(branch) ++ ", outside 0..1")])
     end
   end
 
@@ -601,7 +625,7 @@ mod Strata.Population do
     end
   end
 
-  pfn check_layer(fnames : List(String), znames : List(String), ss : List(PopShapesDecl), snames : List(String), ceilings : Bool, d : PopLayerDecl) : Option(String) do
+  pfn check_layer(fnames : List(String), znames : List(String), ss : List(PopShapesDecl), snames : List(String), ceilings : Bool, solids : Bool, d : PopLayerDecl) : Option(String) do
     let who = "layer " ++ q(layer_name(d))
     let s = about1("layer", layer_name(d))
     let shapes = undeclared(who, s, "shape set", Cons(layer_shapes(d), Nil), snames)
@@ -610,7 +634,7 @@ mod Strata.Population do
       PdLayerScatter(_, _, r, cell, jitter, _) ->
         first_of([shapes, check_rule(who, s, fnames, znames, r), fail_if(!cell_ok(cell), s, who ++ " has a cell of " ++ float_to_string(cell) ++ " m; it must be a finite number of metres, at least 1/64"), fail_if(if jitter < 0.0 do true else jitter > 0.6 end, s, who ++ " has a jitter of " ++ float_to_string(jitter) ++ ", outside 0..0.6")])
       PdLayerSite(_, _, sites, margin, _) -> first_of([shapes, fail_if(!metres_ok(margin), s, who ++ " has a margin of " ++ float_to_string(margin) ++ "; it must be a number of metres, 0 or more and finite"), check_sites(who, s, sites), first_some(sites, fn st -> fail_if(index_far(site_index(st)), s, who ++ " has a site index of " ++ int_to_string(site_index(st)) ++ "; it must be within -2^40..2^40"))])
-      PdLayerGrow(_, sname, r, _, w) -> first_of([shapes, check_rule(who, s, fnames, znames, r), check_grow(who, s, ss, snames, sname, ceilings, w)])
+      PdLayerGrow(_, sname, r, _, w) -> first_of([shapes, check_rule(who, s, fnames, znames, r), check_grow(who, s, ss, snames, sname, ceilings, solids, w)])
     end
   end
 
@@ -939,6 +963,7 @@ mod Strata.Population do
     match w do
       PdHang(tip, lo, hi) -> PfHang(index_of(snames, tip), lo, hi)
       PdAttach(host, where, lo, hi, h0, h1) -> PfAttach(index_of(lorder, host), where, lo, hi, h0, h1)
+      PdClimb(cell, length, c) -> PfClimb(cell, length, c)
     end
   end
 
@@ -1033,7 +1058,7 @@ mod Strata.Population do
       first_some(ss, check_shapes),
       duplicate_weights(ws),
       first_some(ws, fn w -> check_weights(ss, znames, w)),
-      first_some(ls, fn d -> check_layer(fnames, znames, ss, snames, q.pp_ceilings, d)),
+      first_some(ls, fn d -> check_layer(fnames, znames, ss, snames, q.pp_ceilings, q.pp_solid, d)),
       first_some(fs, fn d -> check_cover_norm(ls, d)),
       duplicate("seen_to of a layer", "seen_to", List.map(seens, seen_name)),
       first_some(seens, fn e -> check_seen(ls, ss, e)),
@@ -1341,7 +1366,9 @@ mod Strata.Population do
   fn is_hang(f : Frozen, i : Int) : Bool do layer_kind(f, i) == 3 end
   doc "Whether layer i (run order) is an attach layer (layer_attach); false for no such layer."
   fn is_attach(f : Frozen, i : Int) : Bool do layer_kind(f, i) == 4 end
-  -- layer i's kind: 0 cover, 1 scatter, 2 site, 3 hang, 4 attach; -1 for no such layer
+  doc "Whether layer i (run order) is a climb layer (layer_climb); false for no such layer."
+  fn is_climb(f : Frozen, i : Int) : Bool do layer_kind(f, i) == 5 end
+  -- layer i's kind: 0 cover, 1 scatter, 2 site, 3 hang, 4 attach, 5 climb; -1 for no such layer
   pfn layer_kind(f : Frozen, i : Int) : Int do
     match fz_layer(f, i) do
       Some(PfLayerCover(_, _, _)) -> 0
@@ -1349,6 +1376,7 @@ mod Strata.Population do
       Some(PfLayerSite(_, _, _, _)) -> 2
       Some(PfLayerGrow(_, _, _, PfHang(_, _, _))) -> 3
       Some(PfLayerGrow(_, _, _, PfAttach(_, _, _, _, _, _))) -> 4
+      Some(PfLayerGrow(_, _, _, PfClimb(_, _, _))) -> 5
       None -> -1
     end
   end
@@ -1400,10 +1428,11 @@ mod Strata.Population do
       None -> Nil
     end
   end
-  doc "A scatter layer's cell side in metres."
+  doc "A scatter or climb layer's cell side in metres."
   fn layer_cell(f : Frozen, i : Int) : Float do
     match fz_layer(f, i) do
       Some(PfLayerScatter(_, _, v, _, _)) -> v
+      Some(PfLayerGrow(_, _, _, PfClimb(v, _, _))) -> v
       _ -> 0.0
     end
   end
@@ -1444,6 +1473,20 @@ mod Strata.Population do
     end
   end
 
+  doc "The most blocks a climb layer's walk lays; 0 for another kind."
+  fn layer_walk(f : Frozen, i : Int) : Int do
+    match fz_layer(f, i) do
+      Some(PfLayerGrow(_, _, _, PfClimb(_, v, _))) -> v
+      _ -> 0
+    end
+  end
+  doc "What draws a climb layer's walk: (up, light, wander, branch); zeros for another kind."
+  fn layer_draws(f : Frozen, i : Int) : (Float, Float, Float, Float) do
+    match fz_layer(f, i) do
+      Some(PfLayerGrow(_, _, _, PfClimb(_, _, PopClimb(up, light, wander, branch)))) -> (up, light, wander, branch)
+      _ -> (0.0, 0.0, 0.0, 0.0)
+    end
+  end
   doc "The run-order index of the layer an attach layer attaches to, or -1."
   fn layer_host(f : Frozen, i : Int) : Int do
     match fz_layer(f, i) do
@@ -1532,7 +1575,7 @@ mod Strata.Population do
   end
   doc "The default seen_to level of a stamp layer whose widest variant is `wide` metres, in a world of `scale` metres a voxel: the coarsest level L (0..16) at which wide is at least two voxels of scale * 2^L; 0 when it is under two voxels at level 1, or the scale is not above 0 (NaN included). Public only because Strata.Populate reads it (March has no package-private visibility): a game asks seen_level_at."
   fn default_seen(wide : Float, scale : Float) : Int do if scale > 0.0 do default_go(wide, scale, 0) else 0 end end
-  doc "The coarsest level layer i (run order) is placed at in a world of `scale` metres a voxel: 0 for a block layer (a cover layer, or a shape set of blocks) and for a layer that grows on a surface (hang, attach); else its declared seen_to, or default_seen of its shape set's widest variant; -1 for no such layer."
+  doc "The coarsest level layer i (run order) is placed at in a world of `scale` metres a voxel: 0 for a block layer (a cover layer, or a shape set of blocks) and for a layer that grows on a surface (hang, attach, climb); else its declared seen_to, or default_seen of its shape set's widest variant; -1 for no such layer."
   fn seen_level_at(f : Frozen, i : Int, scale : Float) : Int do
     let kind = layer_kind(f, i)
     let s = layer_shape_set(f, i)
@@ -1650,6 +1693,13 @@ mod Strata.Population do
     fail_if(high > longest(), about1("layer", n), "layer " ++ q(n) ++ " hangs a template " ++ int_to_string(high) ++ " voxels high in this world; at most 32")
   end
 
+  -- a climb layer's cell is a grid of whole voxels, and the Ground is a cell wider than the walk
+  pfn climb_fits(f : Frozen, l : Int, scale : Float) : Option(String) do
+    let side = if layer_kind(f, l) == 5 do layer_cell(f, l) /. scale else 1.0 end
+    let n = name_at(fz_layer_names_of(f), l)
+    fail_if(!(side >= 0.5 && side <= 64.0), about1("layer", n), "layer " ++ q(n) ++ " climbs from cells of " ++ float_to_string(layer_cell(f, l)) ++ " m in a world of " ++ float_to_string(scale) ++ " m a voxel; a cell must be 1 to 64 voxels wide")
+  end
+
   -- a prop layer's detail scale must be the world's voxel divided by 2, 4 or 8 (what Strata.Physics takes for a fine body) wherever it is finer than the world's
   pfn detail_fits(f : Frozen, l : Int, scale : Float) : Option(String) do
     if !layer_is_prop(f, l, scale) do None
@@ -1662,14 +1712,14 @@ mod Strata.Population do
     end
   end
 
-  doc "f with every template of every shape set put through Strata.Template.fit at a world of `scale` metres a voxel, so each is as many metres across as it was authored; or Err naming the first shape set holding a template that cannot be fitted (a voxel size that is not a whole number of the world's, or a world coarser than the template). Block sets pass through. Also Err naming the first scatter layer whose candidate walk for one chunk at its seen level (seen_level_at at this scale) is more than 2048 cells a side (walk_side), or the first hang layer with a template over 32 voxels high at this scale. Strata.Populate.place refuses a population whose scatter or site templates are not at its Ground's voxel size: fit it first."
+  doc "f with every template of every shape set put through Strata.Template.fit at a world of `scale` metres a voxel, so each is as many metres across as it was authored; or Err naming the first shape set holding a template that cannot be fitted (a voxel size that is not a whole number of the world's, or a world coarser than the template). Block sets pass through. Also Err naming the first scatter layer whose candidate walk for one chunk at its seen level (seen_level_at at this scale) is more than 2048 cells a side (walk_side), or the first hang layer with a template over 32 voxels high at this scale, or a climb layer whose cell is not 1 to 64 voxels wide. Strata.Populate.place refuses a population whose scatter or site templates are not at its Ground's voxel size: fit it first."
   fn fit_all(f : Frozen, scale : Float) : Result(Frozen, String) do
     let fine = List.filter(fz_props_of(f), fn x -> x >= 0)
     match fit_sets(fz_shape_names_of(f), fz_shapes_of(f), scale, 0, fine) do
       Ok(sets) ->
         let d = fd(f)
         let f2 = Frozen({ d with fz_shapes: sets })
-        match first_some(List.range(0, layer_count(f2)), fn l -> first_of([detail_fits(f2, l, scale), hang_fits(f2, l)])) do
+        match first_some(List.range(0, layer_count(f2)), fn l -> first_of([detail_fits(f2, l, scale), hang_fits(f2, l), climb_fits(f2, l, scale)])) do
           Some(e) -> Err(e)
           None ->
             match walks_go(f2, scale, 0) do

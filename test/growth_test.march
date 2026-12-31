@@ -462,4 +462,136 @@ mod Strata.Test.Growth do
       Test.assert_eq_int(count_ids(c, 7, 61), 0, "no tree and no bracket among the blocks")
     end
   end
+  -- ── climb ──────────────────────────────────────────────────────────────
+
+  -- blocks of high and low ground 9 by 11, their walls crossing y 32, with a slot cut through at y 27 and 28 on some columns
+  pfn wall_top(x : Int, z : Int) : Int do if emod((x + 900) / 9 + (z + 1100) / 11, 2) == 0 do 40 else 19 end end
+  pfn walled(x : Int, y : Int, z : Int) : Bool do
+    if y > wall_top(x, z) do false else if y == 27 || y == 28 do emod(x, 9) > 2 else true end end
+  end
+  pfn wall_go(c : Strata.Chunk.Chunk, qx : Int, qy : Int, qz : Int, i : Int) : Strata.Chunk.Chunk do
+    if i >= 32768 do c
+    else wall_go(if walled(qx + i % 32, qy + i / 1024, qz + (i / 32) % 32) do Strata.Chunk.set_idx(c, Strata.Chunk.index(i), 1) else c end, qx, qy, qz, i + 1) end
+  end
+  pfn walls(k : Strata.Coord.Key) : Strata.Chunk.Chunk do wall_go(Strata.Chunk.uniform(0), 32 * Strata.Coord.kx(k), 32 * Strata.Coord.ky(k), 32 * Strata.Coord.kz(k), 0) end
+  pfn wall_ground(k : Strata.Coord.Key, m : Int) : Strata.Populate.Ground do
+    let n = 32 + 2 * m
+    let x0 = 32 * Strata.Coord.kx(k) - m
+    let z0 = 32 * Strata.Coord.kz(k) - m
+    Pq.ground(x0, z0, n, 1.0, 0, NativeArray.from_list_int(List.map(List.range(0, n * n), fn i -> wall_top(x0 + i % n, z0 + i / n))), NativeArray.make_int(n * n, -100))
+  end
+  pfn ivied(p : Strata.Populate.PopPlan, k : Strata.Coord.Key, m : Int) : Strata.Chunk.Chunk do
+    let g = Pq.with_density(wall_ground(k, m), fn (x, y, z) -> walled(x, y, z))
+    Pq.place_with(p, 9, k, walls(k), g, Pq.fields_with(p, 9, g))
+  end
+  pfn ivy_set() : Strata.Population.Pop do Pn.shapes_blocks(Pn.ground_solid(Pn.new()), "ivy", [50]) end
+  pfn ivy(d : Float, branch : Float) : Strata.Population.Pop do Pn.layer_climb(ivy_set(), "ivy", "ivy", always(d), 8.0, 24, Pn.climb(0.6, 0.2, 0.4, branch), 31) end
+  -- growth in the inner cells of eight chunks: (blocks, blocks with nothing behind their face)
+  pfn clinging(cs : List(Strata.Chunk.Chunk)) : (Int, Int) do
+    List.fold_left(List.range(0, 62 * 62 * 62), (0, 0), fn (acc, i) ->
+      let x = 1 + i % 62
+      let y = 1 + i / 3844
+      let z = 1 + (i / 62) % 62
+      let id = in_eight(cs, x, y, z)
+      if id < 50 do acc
+      else match acc do (n, bad) -> if behind(cs, x, y, z, id - 50) == 1 do (n + 1, bad) else (n + 1, bad + 1) end end end)
+  end
+
+  describe "Growth: climb" do
+    test "walks cling to the ground from chunk to chunk, round corners and into slots" do
+      let p = Pq.plan(fit_of(ivy(0.012, 0.1)))
+      let m = Pq.plan_pad(p, 1.0)
+      Test.assert_eq_int(m, 32, "a walk and a start cell past the chunk")
+      let cs = List.map(eight(), fn k -> ivied(p, k, m))
+      match clinging(cs) do
+        (n, bad) ->
+          Test.assert_true(n > 300, "ivy grows: " ++ int_to_string(n))
+          Test.assert_eq_int(bad, 0, "blocks with nothing behind them")
+      end
+      Test.assert_true(List.all([52, 53, 54, 55], fn id -> total(cs, id, id) > 0), "on all four sides of the walls")
+      Test.assert_true(total(cs, 50, 50) > 0, "and over their tops or onto the ground")
+      let crossing = List.length(List.filter(List.range(0, 4096), fn i -> in_eight(cs, i % 64, 31, i / 64) >= 50 && in_eight(cs, i % 64, 32, i / 64) >= 50))
+      Test.assert_true(crossing > 3, "walks cross the border at y 32: " ++ int_to_string(crossing))
+      Test.assert_true(List.all(List.zip(eight(), cs), fn e -> match e do (k, c) -> same(c, ivied(p, k, m + 7)) end), "over larger Grounds")
+      Test.assert_true(List.all(List.zip(eight(), cs), fn e -> match e do (k, c) ->
+        let b = walls(k)
+        List.all(List.range(0, 32768), fn i -> Strata.Chunk.get_idx(b, Strata.Chunk.index(i)) == 0 || Strata.Chunk.get_idx(c, Strata.Chunk.index(i)) == 1) end), "no rock is written over")
+    end
+
+    test "a walk is at most its length, and branches add to it" do
+      -- one cell of 64 columns' side: one walk
+      let one = fn b -> Pq.plan(fit_of(Pn.layer_climb(ivy_set(), "ivy", "ivy", always(1.0), 64.0, 24, Pn.climb(0.6, 0.0, 0.4, b), 31)))
+      let count = fn p ->
+        let m = Pq.plan_pad(p, 1.0)
+        total(List.map(eight(), fn k -> ivied(p, k, m)), 50, 55)
+      let plain = count(one(0.0))
+      Test.assert_true(plain >= 1 && plain <= 24, "one walk of up to 24 blocks: " ++ int_to_string(plain))
+      let branched = count(one(1.0))
+      Test.assert_true(branched > plain && branched <= 97, "with branches, up to four times that: " ++ int_to_string(branched))
+    end
+
+    test "up draws the walk up the wall" do
+      let high = fn up ->
+        let p = Pq.plan(fit_of(Pn.layer_climb(ivy_set(), "ivy", "ivy", always(0.02), 8.0, 20, Pn.climb(up, 0.0, 0.1, 0.0), 31)))
+        let m = Pq.plan_pad(p, 1.0)
+        count_ids(ivied(p, Strata.Coord.key(0, 1, 0), m), 50, 55)
+      Test.assert_true(high(1.0) > 20, "blocks above y 32")
+      Test.assert_eq_int(high(-1.0), 0, "and none when it is drawn down")
+    end
+
+    test "nothing grows where no rule passes, nor where the game's answer and the chunk differ" do
+      let k = Strata.Coord.key(0, 0, 0)
+      let p = Pq.plan(fit_of(ivy(0.012, 0.1)))
+      let m = Pq.plan_pad(p, 1.0)
+      let bare = Pq.plan(fit_of(ivy(0.0, 0.1)))
+      Test.assert_true(same(ivied(bare, k, m), walls(k)), "density 0")
+      -- the game says a wall stands where the chunk has air
+      let g = Pq.with_density(wall_ground(k, m), fn (x, y, z) -> walled(x, y, z) || emod(x, 9) == 1)
+      let c = Pq.place_with(p, 9, k, walls(k), g, Pq.fields_with(p, 9, g))
+      let loose = List.length(List.filter(List.range(0, 32768), fn i ->
+        let id = Strata.Chunk.get_idx(c, Strata.Chunk.index(i))
+        if id < 50 do false
+        else
+          match Strata.Growth.beside(i % 32, i / 1024, (i / 32) % 32, int_xor(id - 50, 1)) do
+            (x, y, z) -> if x >= 0 && x < 32 && y >= 0 && y < 32 && z >= 0 && z < 32 do at(c, x, y, z) == 0 else false end
+          end
+        end))
+      Test.assert_eq_int(loose, 0, "blocks in the air")
+      let g2 = wall_ground(k, m)
+      Test.assert_true(List.any(Pq.place_problems(p, 9, k, g2, Pq.fields_with(p, 9, g2)), fn e -> has(e, "with_density")), "a Ground that does not say what is solid")
+      Test.assert_true(same(Pq.place_with(p, 9, k, walls(k), g2, Pq.fields_with(p, 9, g2)), walls(k)), "grows nothing")
+    end
+
+    test "freeze and fit_all refuse a climb layer they cannot grow, and a file says kind = climb" do
+      Test.assert_eq_str(freeze_err(ivy(0.1, 0.1)), "", "the fixture freezes")
+      let err = fn (p, set, cell, len, b) -> freeze_err(Pn.layer_climb(p, "a", set, always(0.1), cell, len, Pn.climb(0.6, 0.2, 0.4, b), 31))
+      Test.assert_true(has(err(Pn.shapes_blocks(Pn.new(), "ivy", [50]), "ivy", 8.0, 24, 0.0), "ground_solid"), "a game that does not say what is solid")
+      Test.assert_true(has(err(ivy_set(), "ivy", 8.0, 33, 0.0), "a length of 33"), "over 32")
+      Test.assert_true(has(err(ivy_set(), "ivy", 8.0, 0, 0.0), "a length of 0"), "none")
+      Test.assert_true(has(err(ivy_set(), "ivy", 0.0, 24, 0.0), "a cell of"), "no cell")
+      Test.assert_true(has(err(ivy_set(), "ivy", 8.0, 24, 1.5), "a branch chance"), "a chance over 1")
+      Test.assert_true(has(err(Pn.shapes_templates(ivy_set(), "nest", [cap(70)]), "nest", 8.0, 24, 0.0), "holds templates"), "templates")
+      match Pn.freeze(Pn.layer_climb(ivy_set(), "a", "ivy", always(0.1), 65.0, 24, Pn.climb(0.6, 0.2, 0.4, 0.0), 31)) do
+        Ok(f) ->
+          match Pn.fit_all(f, 1.0) do
+            Ok(_) -> Test.assert_true(false, "65 voxels were fitted")
+            Err(m) -> Test.assert_true(has(m, "1 to 64 voxels"), m)
+          end
+        Err(m) -> Test.assert_true(false, m)
+      end
+      let read = fn text -> Pfl.read_into(Pn.ground_solid(Pn.new()), text, Pfl.named(Nil, Nil))
+      match read("[shapes ivy] kind = blocks ids = 50\n[layer ivy] kind = climb blocks = ivy base = 0.012 cell = 8 length = 24 up = 0.6 light = 0.2 wander = 0.4 branch = 0.1 salt = 31\n") do
+        Ok(q) ->
+          let k = Strata.Coord.key(0, 0, 0)
+          let a = Pq.plan(fit_of(q))
+          let b = Pq.plan(fit_of(ivy(0.012, 0.1)))
+          Test.assert_true(same(ivied(a, k, 32), ivied(b, k, 32)), "the same walks as the builder's")
+        Err(m) -> Test.assert_true(false, m)
+      end
+      match read("[shapes ivy] kind = blocks ids = 50\n[layer ivy] kind = climb blocks = ivy base = 0.012 cell = 8 up = 0.6 light = 0.2 wander = 0.4 salt = 31\n") do
+        Ok(_) -> Test.assert_true(false, "read without a length")
+        Err(m) -> Test.assert_true(has(m, "has no 'length'"), m)
+      end
+    end
+  end
 end
