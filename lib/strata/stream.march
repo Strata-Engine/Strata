@@ -128,29 +128,36 @@ mod Strata.Stream do
   --   clock  the last stamp issued
   type Meshing = Meshing(Strata.Store.Store(Int), Strata.Store.Store(Int), Strata.Store.Store(Strata.Mesh.Meshed), List(Strata.Coord.Key), Int)
 
-  -- What has happened to the loaded chunks, kept for two readers that take it
-  -- apart: unloads not yet taken by `take_unloads` (the renderer's), and the
-  -- chunks loaded or edited and the chunks unloaded not yet taken by
-  -- `take_changed` (the entity kernel's). The two sets keep each key once: a
-  -- chunk loaded after it was unloaded leaves the unloaded set, and the
-  -- other way about. They are kept only once `take_changed` has been called
-  -- (sl_on), so a stream nobody takes from (the viewer's) holds nothing in
-  -- them. (Fields carry `sl_` so no other record shares them, GAPS S18, S19.)
+  -- One reader's changes: its name, the chunks loaded or edited and the
+  -- chunks unloaded that it has not taken. The two sets keep each key once: a
+  -- chunk loaded after it was unloaded leaves the unloaded set, and the other
+  -- way about.
+  type Reader = SlReader(String, Strata.Store.Store(Bool), Strata.Store.Store(Bool))
+
+  -- What has happened to the loaded chunks: unloads not yet taken by
+  -- `take_unloads` (the renderer's), and the changes each reader of
+  -- `take_changed_for` has not taken (the entity kernel's, the shapes', the
+  -- game's). A reader is kept from its first take, so a stream nobody takes
+  -- from holds nothing here. (Fields carry `sl_` so no other record shares
+  -- them, GAPS S18, S19.)
   --
   -- The record also carries what a store (Strata.Save) gives and takes:
   -- the saved regions generation consults (sl_source; None, as a stream
   -- starts, and nothing is read), and the region files generation tasks
   -- have read, kept until the store takes them (`take_regions`).
-  type ChunkLog = { sl_unloads : List(Strata.Coord.Key), sl_on : Bool, sl_changed : Strata.Store.Store(Bool), sl_dropped : Strata.Store.Store(Bool),
+  type ChunkLog = { sl_unloads : List(Strata.Coord.Key), sl_readers : List(Reader),
                     sl_source : Option(Strata.Regions.RegionSource), sl_regions : List(Strata.Regions.Loaded) }
 
-  pfn no_log() : ChunkLog do { sl_unloads: Nil, sl_on: false, sl_changed: So.empty(false), sl_dropped: So.empty(false), sl_source: None, sl_regions: Nil } end
+  pfn no_log() : ChunkLog do { sl_unloads: Nil, sl_readers: Nil, sl_source: None, sl_regions: Nil } end
   pfn log_unload(lg : ChunkLog, k : Strata.Coord.Key) : ChunkLog do
-    if lg.sl_on do { lg with sl_unloads: Cons(k, lg.sl_unloads), sl_changed: So.remove(lg.sl_changed, k), sl_dropped: So.put(lg.sl_dropped, k, true) }
-    else { lg with sl_unloads: Cons(k, lg.sl_unloads) } end
+    { lg with sl_unloads: Cons(k, lg.sl_unloads), sl_readers: List.map(lg.sl_readers, fn r ->
+      match r do SlReader(n, ch, gone) -> SlReader(n, So.remove(ch, k), So.put(gone, k, true)) end) }
   end
   pfn log_loaded(lg : ChunkLog, k : Strata.Coord.Key) : ChunkLog do
-    if lg.sl_on do { lg with sl_changed: So.put(lg.sl_changed, k, true), sl_dropped: So.remove(lg.sl_dropped, k) } else lg end
+    match lg.sl_readers do
+      Nil -> lg
+      rs -> { lg with sl_readers: List.map(rs, fn r -> match r do SlReader(n, ch, gone) -> SlReader(n, So.put(ch, k, true), So.remove(gone, k)) end) }
+    end
   end
   -- the loaded keys of [ks] as changed (an edit's dirty chunks)
   pfn log_edited(lg : ChunkLog, w : Strata.World.World, ks : List(Strata.Coord.Key)) : ChunkLog do
@@ -1098,20 +1105,36 @@ mod Strata.Stream do
     end
   end
 
-  doc "Chunks loaded or edited, and chunks unloaded, since the last take: each chunk once, in one list or the other. Apart from `take_meshes` and `take_unloads`, which the renderer empties; Strata.Entities reads this to keep its copy of the blocks. Nothing is recorded until the first take, which lists every chunk loaded then (and nothing unloaded); from then on each take lists what happened since the one before. A stream nobody takes from records nothing; once taken from, the log stays on for the stream's life, so a game that stops calling this (it closed its entities) keeps growing the unloaded set: go on calling it, or drop the stream."
-  fn take_changed(s : Stream needs capture) : ((Stream, List(Strata.Coord.Key), List(Strata.Coord.Key)) needs capture) do
+  doc "Chunks loaded or edited, and chunks unloaded, since the last take: each chunk once, in one list or the other. The game's own reader: `take_changed_for` with the name \"\". `Strata.Entities.blocks` and `Strata.Shapes.sync` have readers of their own, so none of them takes another's changes."
+  fn take_changed(s : Stream needs capture) : ((Stream, List(Strata.Coord.Key), List(Strata.Coord.Key)) needs capture) do take_changed_for(s, "") end
+
+  doc "Chunks loaded or edited, and chunks unloaded, since the last take by the reader called [name]: each chunk once, in one list or the other. Each reader is told of every change, whoever else takes; `take_meshes` and `take_unloads`, which the renderer empties, are apart from this. \"entities\" is Strata.Entities' reader and \"shapes\" Strata.Shapes'; a system of the game's takes a name of its own. A reader's first take lists every chunk loaded then (and nothing unloaded); from then on each take lists what happened since the one before. A stream nobody takes from records nothing. A reader that stops taking keeps growing its unloaded set: end it with `drop_reader`."
+  fn take_changed_for(s : Stream needs capture, name : String) : ((Stream, List(Strata.Coord.Key), List(Strata.Coord.Key)) needs capture) do
     match s do
       Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) ->
-        let lg = { gone with sl_on: true, sl_changed: So.empty(false), sl_dropped: So.empty(false) }
-        let changed = if gone.sl_on do So.keys(gone.sl_changed) else So.keys(Wo.chunks(w)) end
-        (Stream(w, c, fs, q, got, gts, mts, m, lg, gts2, mts2, rd), changed, So.keys(gone.sl_dropped))
+        let (changed, dropped) = match reader_of(gone.sl_readers, name) do
+          Some(SlReader(_, ch, dr)) -> (So.keys(ch), So.keys(dr))
+          None -> (So.keys(Wo.chunks(w)), Nil)
+        end
+        let lg = { gone with sl_readers: Cons(SlReader(name, So.empty(false), So.empty(false)), readers_but(gone.sl_readers, name)) }
+        (Stream(w, c, fs, q, got, gts, mts, m, lg, gts2, mts2, rd), changed, dropped)
+    end
+  end
+  pfn reader_of(rs : List(Reader), name : String) : Option(Reader) do List.find(rs, fn r -> match r do SlReader(n, _, _) -> n == name end) end
+  pfn readers_but(rs : List(Reader), name : String) : List(Reader) do List.filter(rs, fn r -> match r do SlReader(n, _, _) -> n != name end) end
+
+  doc "The stream with no reader called [name]: nothing more is recorded for it, and its next take is a first one, listing every loaded chunk."
+  fn drop_reader(s : Stream needs capture, name : String) : (Stream needs capture) do
+    match s do
+      Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) ->
+        Stream(w, c, fs, q, got, gts, mts, m, { gone with sl_readers: readers_but(gone.sl_readers, name) }, gts2, mts2, rd)
     end
   end
 
-  doc "How many chunk keys `take_changed` holds for its next take, loaded or edited and unloaded together; 0 before the first take. For tests."
+  doc "How many chunk keys are held for readers' next takes, loaded or edited and unloaded together, over every reader; 0 before any first take. For tests."
   fn changed_pending(s : Stream needs capture) : Int do
     match s do
-      Stream(_, _, _, _, _, _, _, _, gone, _, _, _) -> So.size(gone.sl_changed) + So.size(gone.sl_dropped)
+      Stream(_, _, _, _, _, _, _, _, gone, _, _, _) -> List.fold_left(gone.sl_readers, 0, fn (acc, r) -> match r do SlReader(_, ch, dr) -> acc + So.size(ch) + So.size(dr) end)
     end
   end
 

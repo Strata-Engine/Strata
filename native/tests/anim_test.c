@@ -1458,6 +1458,102 @@ static void test_cull_answers(void) {
     an_close(w[0]); an_close(w[1]);
 }
 
+/* ---- hits pose only what they could reach ---- */
+
+static float rnd(uint32_t *x) { *x = *x * 1664525u + 1013904223u; return (float)(*x >> 8) / 16777216.0f; }   /* 0..1 */
+
+/* the same script in two worlds: a crowd out of view, some hanging in chains, with moves (plain and
+ * additive), drops, overrides and reaches, placed about between updates */
+#define RC_FIGS 48
+static AnWorld *reach_crowd(int fig[RC_FIGS], int *sock) {
+    AnWorld *w = an_open(64);
+    int rig = chain(w, 20);
+    shape_chain(w, rig);
+    float sp[3] = {0.2f, 0.9f, -0.1f};
+    *sock = an_socket_def(w, rig, 2, sp, an_qid);
+    int32_t ki[12] = {0, 1, 1, 0, 1, 1, 2, 1, 2, 2, 1, 2};
+    float kf[20] = {0, 0, 0, 0, 0, 1, 2.5f, 0, -1, 0, 0, 1, 0, 0, 0, 1, -1, 1.5f, 0.5f, 0};
+    int lunge = an_clip(w, rig, 1, 1, 1, 4, ki, kf, 0, NULL, NULL);
+    TK sw[2] = {{1, 1, 0, -80}, {1, 1, 1, 100}};
+    int swing = turns(w, rig, 1, 1, 2, sw, 0, NULL, NULL);
+    CHECK(lunge >= 0 && swing >= 0, "the crowd's clips are made");
+    far_view(w);
+    uint32_t x = 7;
+    for (int i = 0; i < RC_FIGS; i++) {
+        fig[i] = an_spawn(w, rig);
+        an_play(w, fig[i], 0, i % 2 ? lunge : swing, 0, 0.5f + rnd(&x), 1, -1, 0);
+        if (i % 3 == 0) an_play(w, fig[i], 1, lunge, 0, 1.1f, 0.8f, -1, 1);
+        if (i % 5 == 0) { float mv[3] = {0, 3 * rnd(&x), 1}, q[4]; qz(40, q); an_override(w, fig[i], 1, q, mv, 0.7f); }
+        if (i % 7 == 0) an_drop(w, fig[i], 2 * rnd(&x) - 1);
+        if (i % 6 == 0) { int32_t ch[3] = {0, 1, 2}; float t[3] = {5, 5, 5}, pole[3] = {0, 9, 0}; an_reach_to(w, fig[i], 0, ch, t, pole, 1, 0); }
+        if (i % 4 == 1 || i % 4 == 2) { float off[3] = {0.3f, 0.2f, 0}, q[4]; qz(70 * rnd(&x), q); an_attach(w, fig[i], fig[i - 1], *sock, off, q); }
+    }
+    return w;
+}
+static void crowd_step(AnWorld *w, const int fig[RC_FIGS], int k) {
+    uint32_t x = 1000u + (uint32_t)k * 77u;
+    an_update(w, 1.0f / 30);
+    for (int i = 0; i < RC_FIGS; i++) {
+        float at[3] = {60 * rnd(&x) - 30, 8 * rnd(&x), 60 * rnd(&x) - 30}, q[4];
+        qz(360 * rnd(&x), q);
+        if (rnd(&x) < 0.4f || k == 0) an_place(w, fig[i], at, q);
+    }
+}
+/* a long drop, a long override move: a stale figure is met far from its placement */
+static void test_hits_far_part(void) {
+    for (int m = 0; m < 2; m++) {
+        AnWorld *w = an_open(2);
+        int rig = chain(w, 0);
+        shape_chain(w, rig);
+        int f = an_spawn(w, rig);
+        an_update(w, 1.0f / 60);
+        float mv[3] = {0, 30, 0};
+        if (m) an_override(w, f, 0, an_qid, mv, 1); else an_drop(w, f, -30);
+        float o[3] = {0, 30.5f, 5}, d[3] = {0, 0, -1};
+        AnHit h;
+        CHECK(an_hit_ray(w, o, d, 100, -1, &h) == 1 && h.part == 0, m ? "a part moved 30 m by an override is hit" : "a figure raised 30 m by its drop is hit");
+        an_close(w);
+    }
+}
+static void test_hits_pose_near(void) {
+    int fa[RC_FIGS], fb[RC_FIGS], sa, sb, agree = 1, hits = 0, touched = 0;
+    AnWorld *a = reach_crowd(fa, &sa), *b = reach_crowd(fb, &sb);
+    double left = 0, asked = 0;
+    uint32_t x = 99;
+    for (int k = 0; k < 400; k++) {
+        crowd_step(a, fa, k); crowd_step(b, fb, k);
+        float pos[3], q[4];
+        for (int i = 0; i < RC_FIGS; i++) an_socket(b, fb[i], sb, pos, q);   /* b: every figure posed first */
+        CHECK(k > 0 || (an_stat(b, 2) == 0 && an_stat(a, 2) > 0), "one world all posed, the other stale");
+        asked += an_stat(a, 2);
+        for (int r = 0; r < 3; r++) {
+            float o[3] = {70 * rnd(&x) - 35, 10 * rnd(&x), 70 * rnd(&x) - 35}, d[3] = {rnd(&x) - 0.5f, 0.3f * (rnd(&x) - 0.5f), rnd(&x) - 0.5f};
+            float max = r == 2 ? INFINITY : 60 * rnd(&x);
+            int ign = r == 1 ? fa[k % RC_FIGS] : -1;
+            float tip[3];
+            an_part_origin(b, fb[(k * 5 + r * 11) % RC_FIGS], 2, tip);   /* at a hand, from a few metres off to far */
+            for (int i = 0; i < 3; i++) { float v = tip[i] - o[i]; if (k % 2) o[i] = tip[i] - v * 0.2f; d[i] = v; }
+            AnHit ha, hb;
+            memset(&ha, 0, sizeof ha); memset(&hb, 0, sizeof hb);
+            int ra = an_hit_ray(a, o, d, max, ign, &ha), rb = an_hit_ray(b, o, d, max, ign, &hb);
+            if (ra != rb || !same_bits(&ha, &hb, sizeof ha)) agree = 0;
+            hits += rb;
+            if (r == 0) left += an_stat(a, 2);
+        }
+        float c[3] = {60 * rnd(&x) - 30, 8 * rnd(&x), 60 * rnd(&x) - 30}, half[3] = {4 * rnd(&x), 3, 4 * rnd(&x)}, bq[4];
+        qz(90 * rnd(&x), bq);
+        int32_t pa[64], pb[64];
+        int na = an_hit_box(a, c, half, bq, -1, 32, pa), nb = an_hit_box(b, c, half, bq, -1, 32, pb);
+        if (na != nb || !same_bits(pa, pb, (size_t)(na < 32 ? na : 32) * 2 * sizeof(int32_t))) agree = 0;
+        touched += nb;
+    }
+    printf("  a ray left %.0f of 100 stale figures unposed (%d hits, %d box parts)\n", 100 * left / asked, hits, touched);
+    CHECK(hits > 100 && touched > 100, "the script hits figures");
+    CHECK(agree, "rays and boxes answer as if every stale figure had been posed first, bit for bit");
+    CHECK(left > 0.33 * asked, "and leave at least a third of the stale figures unposed");
+    an_close(a); an_close(b);
+}
+
 /* the culled script, with (or without) queries between its updates: the hash after the last update */
 static uint64_t cull_query_script(int query, int carry, int n) {
     int f, c, s;
@@ -1854,6 +1950,8 @@ int main(void) {
     test_shape_refusals();
     test_cull_marks();
     test_cull_answers();
+    test_hits_pose_near();
+    test_hits_far_part();
     test_cull_hash();
     test_skipped_place_hash();
     test_reopen();

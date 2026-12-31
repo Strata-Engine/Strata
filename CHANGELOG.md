@@ -19,6 +19,25 @@ writes most of it.
 **Linux.** `native/strata_vox.cpp` compiles with libstdc++, and the gate's C
 tests link the maths library.
 
+**Chunk changes have named readers.** `Strata.Stream.take_changed_for(s, name)`
+answers what changed since the reader called `name` last asked, so several
+systems can follow one stream. `Strata.Entities` and `Strata.Shapes` each have
+their own, and a game may run both. `take_changed(s)` is the reader named `""`:
+a game that shared its lists between the two by hand still works.
+`drop_reader(s, name)` stops keeping changes for a reader.
+
+**The save lock is atomic.** `store.lock` is now a symbolic link whose text is
+the owner's token. Making a link fails when the name is taken, so of several
+games opening one folder at the same moment, one gets it and the rest are
+refused. A lock file left by 0.3 or older is still honoured. 0.3 and older do
+not see the new lock, so do not open one folder with both.
+
+**Hit tests pose only what they could reach.** After an update that skipped
+figures out of view, `hit_ray` and `hit_box` posed every skipped figure. They
+now pose the ones whose bounds the ray or box could meet. With 500 skipped
+figures of 16 parts, a ray went from 0.287 ms to 0.038 ms. Two hits at exactly
+the same distance now always go to the lower figure id.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,

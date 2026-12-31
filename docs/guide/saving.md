@@ -36,8 +36,9 @@ was first written with, so a game can find where the two meet. What `open`
 refuses, each with its reason: a store from another block registry (its
 fingerprint covers every field that changes what a block is, not its
 textures), another seed or voxel scale, a newer format, a damaged header
-(set aside as `store.bin.bad`), and a folder another game holds (a lock
-file). A damaged region or player file costs that region or that player,
+(set aside as `store.bin.bad`), and a folder another game holds. The lock is
+a symbolic link, `store.lock`, so the folder must be on a disk that can hold
+one: exFAT, for example, cannot. A damaged region or player file costs that region or that player,
 not the world: it is renamed `.bad`, counted, and its chunks generate.
 Every file is written whole to `<name>.tmp` and renamed, so a crash of the
 game leaves each file old or new, never half. Power loss is not covered:

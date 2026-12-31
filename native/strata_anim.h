@@ -21,7 +21,8 @@
  * Attachments: a figure may hang from another's socket, up to AN_DEPTH links
  * deep; an update poses parents before children. Sockets and hit tests read
  * the pose before springs, and pose a stale figure (placed, played or changed
- * since its last pose, or hanging from one) before they answer; posing for a
+ * since its last pose, or hanging from one) before they answer; a hit test
+ * poses only the stale ones its ray or box could reach. Posing for a
  * query changes nothing an update carries forward. Hits find figures through
  * a coarse grid of their bounds (cells AN_CELL metres), rebuilt each update.
  *
@@ -178,6 +179,7 @@ typedef struct {
     int nparts;
     int8_t parent[AN_PARTS];
     float pivot[AN_PARTS][3], rest[AN_PARTS][4], box[AN_PARTS][6];
+    float far;                   /* metres from the root's placement that no part's box or origin passes, however the parts turn (no moves) */
 } AnRig;
 typedef struct { int rig; uint64_t parts; } AnMask;
 typedef struct { float t, v[4]; } AnKey;   /* v: xyzw for a turn, xyz for a move; interpolation kept beside, in key_interp */
@@ -187,6 +189,7 @@ typedef struct {
     int32_t key_base;                                  /* the clip's keys in the pool start here */
     uint16_t first[AN_PARTS][2], count[AN_PARTS][2];   /* each part's track per channel, from key_base */
     int32_t mark_first, nmarks;
+    float far;                   /* metres its moves can add to a part's distance: each part's longest, summed */
 } AnClip;
 
 /* one clip or one blend playing in a layer. A layer holds up to AN_FADES of
@@ -422,6 +425,13 @@ static inline void an_rig_write(AnRig *r, int nparts, const int32_t *parent, con
         an_qnorm(r->rest[i]);
         memcpy(r->box[i], box + i * 6, sizeof r->box[i]);
     }
+    float at[AN_PARTS];                        /* the bones' lengths from the root to each part */
+    for (int i = 0; i < nparts; i++) {
+        float c[3];
+        for (int k = 0; k < 3; k++) c[k] = fmaxf(fabsf(r->box[i][k]), fabsf(r->box[i][3 + k]));
+        at[i] = (i ? at[r->parent[i]] : 0) + an_len(r->pivot[i]);
+        r->far = fmaxf(r->far, at[i] + an_len(c));
+    }
 }
 static inline int an_rig(AnWorld *w, int nparts, const int32_t *parent, const float *pivot,
                          const float *rest_q, const float *box) {
@@ -497,6 +507,11 @@ static inline int an_clip(AnWorld *w, int rig, float duration, int loops, float 
         w->keys[j] = k; w->key_interp[j] = (uint8_t)key_ints[i * 3 + 2];
     }
     w->nkeys += at;
+    for (int p = 0; p < AN_PARTS; p++) {
+        float most = 0;
+        for (int i = 0; i < c->count[p][1]; i++) most = fmaxf(most, an_len(w->keys[c->key_base + c->first[p][1] + i].v));
+        c->far += most;
+    }
     /* marks in time order; on a loop a mark at the duration is the mark at 0 */
     c->mark_first = w->nmarks_pool; c->nmarks = nmarks;
     for (int i = 0; i < nmarks; i++) {
@@ -1825,8 +1840,38 @@ static inline void an_freshen_one(AnWorld *w, AnFig *f) {
     if (top >= 0) w->scans += 1;
     for (int i = top; i >= 0; i--) an_pose_now(w, chain[i]);
 }
-/* every stale figure, and every figure hanging from one, posed; the grid rebuilt if anything moved */
-static inline void an_freshen_all(AnWorld *w) {
+/* metres from f's placement that none of it passes in any pose its layers and
+ * overrides can give it: the parts only turn about their pivots, so the bones'
+ * lengths, the moves and the drop add up */
+static inline float an_far(const AnWorld *w, const AnFig *f) {
+    float far = w->rigs[f->rig].far + fabsf(f->drop);
+    for (int l = 0; l < AN_LAYERS; l++)
+        for (int i = 0; i < f->layer[l].nsrc; i++) {
+            const AnSource *s = &f->layer[l].src[i];
+            for (int k = 0; k < s->n; k++) far += w->clips[s->clip[k]].far * (s->additive ? 2 : 1);   /* additive: from the first key */
+        }
+    for (int i = f->proc; i >= 0; i = w->procs[i].next)
+        if (w->procs[i].kind == AN_K_OVERRIDE && w->procs[i].n) far += an_len(w->procs[i].v + 4);
+    return far;
+}
+/* a box that holds f's bounds as posing it now would find them, without posing
+ * it: about the free figure at the top of its chain, whose placement is known */
+static inline void an_far_box(const AnWorld *w, const AnFig *f, float lo[3], float hi[3]) {
+    float far = an_far(w, f);
+    for (int n = 0; f->att >= 0 && n <= AN_DEPTH; n++) {
+        const AnFig *pf = &w->figs[f->att];
+        far += an_len(f->att_pos) + an_len(w->sockets[pf->rig * AN_SOCKETS + f->att_socket].pos) + an_far(w, pf);
+        f = pf;
+    }
+    far = far * 1.001f + 1e-3f + 1e-5f * (fabsf(f->pos[0]) + fabsf(f->pos[1]) + fabsf(f->pos[2]));   /* rounding */
+    for (int k = 0; k < 3; k++) { lo[k] = f->pos[k] - far; hi[k] = f->pos[k] + far; }
+}
+static inline int an_slab(const float o[3], const float d[3], const float lo[3], const float hi[3], float *tn, float *tf, int *axis);
+/* the stale figures a query could meet posed (with the chains they hang from),
+ * and the grid rebuilt if one was: those whose far box the ray o + t u, t in
+ * [0, max], crosses (u given), or that touch the box qlo..qhi (u NULL). The
+ * rest stay stale, marked dirty, and the query must pass them by. */
+static inline void an_freshen_near(AnWorld *w, const float *o, const float *u, float max, const float *qlo, const float *qhi) {
     if (w->nstale == 0) { if (w->grid_dirty) an_grid_build(w); return; }
     w->scans += 1;
     for (int d = 1; d <= w->max_depth; d++)
@@ -1834,13 +1879,23 @@ static inline void an_freshen_all(AnWorld *w) {
             AnFig *f = &w->figs[s];
             if (f->id >= 0 && f->depth == d && w->figs[f->att].dirty) an_mark(w, f);
         }
-    for (int d = 0; d <= w->max_depth; d++)
-        for (int s = 0; s < w->capacity; s++) {
-            AnFig *f = &w->figs[s];
-            if (f->id < 0 || f->depth != d || !f->dirty) continue;
-            if (f->att >= 0) an_attach_place(w, f);
-            an_pose(w, f, 0);
+    for (int s = 0; s < w->capacity; s++) {
+        AnFig *f = &w->figs[s];
+        if (f->id < 0 || !f->dirty) continue;
+        float lo[3], hi[3], tn, tf;
+        int ax;
+        an_far_box(w, f, lo, hi);
+        if (u) { if (!an_slab(o, u, lo, hi, &tn, &tf, &ax) || tf < 0 || tn > max) continue; }
+        else if (lo[0] > qhi[0] || lo[1] > qhi[1] || lo[2] > qhi[2] || hi[0] < qlo[0] || hi[1] < qlo[1] || hi[2] < qlo[2]) continue;
+        AnFig *chain[AN_DEPTH + 2];
+        int n = 0;
+        for (AnFig *g = f; n < AN_DEPTH + 2; g = &w->figs[g->att]) { chain[n++] = g; if (g->att < 0) break; }
+        for (int i = n - 1; i >= 0; i--) {     /* what hangs from a stale figure is marked stale above, so nothing below needs it here */
+            if (!chain[i]->dirty) continue;
+            if (chain[i]->att >= 0) an_attach_place(w, chain[i]);
+            an_pose(w, chain[i], 0);
         }
+    }
     if (w->grid_dirty) an_grid_build(w);
 }
 
@@ -1927,7 +1982,8 @@ static inline void an_ray_part(const AnWorld *w, AnRay *R, int fig, int part, co
         if (c && an_slab(g0, dg, vlo, vhi, &vn, &vf, &va) && vf >= 0) {
             /* the first filled voxel along the ray: its exact entry */
             float d = vn > 0 ? vn : 0;
-            if (d <= R->best) {
+            /* two figures at one distance: the lower id, so the order they are met in does not show */
+            if (d < R->best || (d == R->best && (!R->found || fig <= R->hit.fig))) {
                 int a = va;
                 if (!(vn > 0) || a < 0) {                       /* starting inside it: the face against the ray's main axis */
                     a = 0;
@@ -1951,7 +2007,8 @@ static inline void an_ray_part(const AnWorld *w, AnRay *R, int fig, int part, co
 /* one figure: its bounds, then each part that has a grid */
 static inline void an_ray_fig(AnWorld *w, AnRay *R, int s) {
     const AnFig *f = &w->figs[s];
-    if (f->id < 0 || an_ignored(w, s, R->ign) || !(f->bmin[0] <= f->bmax[0])) return;
+    if (f->id < 0 || f->dirty || an_ignored(w, s, R->ign) ||   /* still stale: out of the ray's reach */
+        !(f->bmin[0] <= f->bmax[0])) return;
     float tn, tf;
     int ax;
     if (!an_slab(R->o, R->u, f->bmin, f->bmax, &tn, &tf, &ax) || tf < 0 || tn > R->best) return;
@@ -1979,7 +2036,7 @@ static inline int an_hit_ray(AnWorld *w, const float o[3], const float d[3], flo
     memset(&R, 0, sizeof R);
     for (int k = 0; k < 3; k++) { R.o[k] = o[k]; R.u[k] = d[k] / dl; }
     R.best = max; R.ign = ignore >= 0 ? an_slot(w, ignore) : -1;
-    an_freshen_all(w);
+    an_freshen_near(w, R.o, R.u, max, NULL, NULL);
     an_stamp_next(w);
     for (int i = 0; i < w->nbig; i++) an_ray_visit(w, &R, w->big[i]);
     float tn, tf;
@@ -2053,7 +2110,7 @@ static inline int an_hit_box(AnWorld *w, const float c[3], const float half[3], 
         lo[i] = c[i] - e; hi[i] = c[i] + e;
     }
     int ign = ignore >= 0 ? an_slot(w, ignore) : -1;
-    an_freshen_all(w);
+    an_freshen_near(w, NULL, NULL, 0, lo, hi);
     an_stamp_next(w);
     /* the candidates: the big list and the figures in the cells the box's bounds touch, in slot order */
     int nc = 0;
@@ -2083,7 +2140,7 @@ static inline int an_hit_box(AnWorld *w, const float c[3], const float half[3], 
     for (int ci = 0; ci < nc; ci++) {
         int s = w->cand[ci];
         const AnFig *f = &w->figs[s];
-        if (f->id < 0 || an_ignored(w, s, ign)) continue;
+        if (f->id < 0 || f->dirty || an_ignored(w, s, ign)) continue;   /* still stale: out of the box's reach */
         if (!(f->bmin[0] <= f->bmax[0]) || f->bmin[0] > hi[0] || f->bmin[1] > hi[1] || f->bmin[2] > hi[2] ||
             f->bmax[0] < lo[0] || f->bmax[1] < lo[1] || f->bmax[2] < lo[2]) continue;
         const AnRig *r = &w->rigs[f->rig];

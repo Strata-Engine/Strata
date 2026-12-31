@@ -3,7 +3,8 @@
 -- A store is a folder:
 --
 --   <dir>/store.bin                   the header (Strata.Savefile.encode_header)
---   <dir>/store.lock                  a token (process id and clock) while a game has it open
+--   <dir>/store.lock                  while a game has it open: a symbolic link whose text is a token (process id and
+--                                     clock) and leads nowhere, since making a link is the one step that fails if the name is taken
 --   <dir>/players/<id>.bin            one file per player record
 --   <dir>/regions/r.<x>.<y>.<z>.bin   one file per region that holds anything
 --
@@ -164,15 +165,16 @@ mod Strata.Save do
     remove_tmps_in(players_dir(d), names_in(players_dir(d)))
   end
 
-  -- names other than the two folders and leftover .tmp files
+  -- names other than the two folders, the lock and leftover .tmp files
   pfn others(ns : List(String)) : Int do
     match ns do
       Nil -> 0
       Cons(n, t) ->
         if n == "regions" do others(t)
         else if n == "players" do others(t)
+        else if n == "store.lock" do others(t)
         else if string_ends_with(n, ".tmp") do others(t)
-        else 1 + others(t) end end end
+        else 1 + others(t) end end end end
     end
   end
   -- nothing in the folder but empty regions/ and players/ and leftover
@@ -181,6 +183,15 @@ mod Strata.Save do
     if others(names_in(d)) != 0 do false
     else if List.length(names_in(regions_dir(d))) != 0 do false
     else List.length(names_in(players_dir(d))) == 0 end end
+  end
+
+  -- holding files but no header: not a store, and not to be made one. The
+  -- header is looked for again last: another game may be making the store
+  -- while this one lists the folder.
+  pfn foreign(d : String) : Bool do
+    if exists_at(header_path(d)) do false
+    else if is_empty(d) do false
+    else !exists_at(header_path(d)) end end
   end
 
   -- ── Identity ─────────────────────────────────────────────────────────────
@@ -216,9 +227,25 @@ mod Strata.Save do
     if write_atomic(header_path(d), Svf.encode_header(h2)) do Some(h2) else None end
   end
 
+  -- the lock's token: a link's text, or the contents of a file (the lock of
+  -- Strata 0.3 and older); None when there is no lock
+  pfn lock_token(d : String) : Option(String) do
+    match Authority.must(File.read_link(lock_path(d))) do
+      Ok(t) -> Some(t)
+      Err(_) ->
+        if !exists_at(lock_path(d)) do None
+        else
+          match read_file(lock_path(d)) do
+            Some(b) -> Some(Bytes.to_string(b))
+            None -> Some("")
+          end
+        end
+    end
+  end
+  pfn locked(d : String) : Bool do Option.is_some(lock_token(d)) end
   pfn lock_holds(d : String, token : String) : Bool do
-    match read_file(lock_path(d)) do
-      Some(b) -> Bytes.to_string(b) == token
+    match lock_token(d) do
+      Some(t) -> t == token
       None -> false
     end
   end
@@ -259,7 +286,7 @@ mod Strata.Save do
   pfn header_of(d : String, w : Strata.World.World, gv : Int) : Result(Strata.Savefile.SaveHeader, String) do
     let have = exists_at(header_path(d))
     if !have do
-      if !is_empty(d) do Err("no header")
+      if foreign(d) do Err("no header")
       else if !prepared(d) do Err("cannot make the store's folders")
       else
         match write_header(d, header_for(w, gv)) do
@@ -279,44 +306,78 @@ mod Strata.Save do
     if lock_holds(d, t) do t ++ "+" else t end
   end
 
+  -- The lock made, in one step that fails if there is one: of two games
+  -- opening at the same moment one gets it.
   pfn take_lock(d : String, token : String) : Result(Unit, String) do
-    if write_atomic(lock_path(d), Bytes.from_string(token)) do
-      if lock_holds(d, token) do Ok(()) else Err("open in another game") end
-    else Err("cannot write the lock") end
+    match Authority.must(File.symlink(token, lock_path(d))) do
+      Ok(_) -> Ok(())
+      Err(_) -> Err(if locked(d) do "open in another game" else "cannot write the lock" end)
+    end
+  end
+
+  -- the lock put in place of whatever lock is there
+  pfn seize_lock(d : String, token : String) : Result(Unit, String) do
+    let tmp = lock_path(d) ++ "." ++ token ++ ".tmp"
+    match Authority.must(File.symlink(token, tmp)) do
+      Err(_) -> Err("cannot write the lock")
+      Ok(_) ->
+        match Authority.must(File.rename(tmp, lock_path(d))) do
+          Ok(_) -> if lock_holds(d, token) do Ok(()) else Err("open in another game") end
+          Err(_) ->
+            let _gone = delete_file(tmp)
+            Err("cannot write the lock")
+        end
+    end
+  end
+
+  -- the lock and the header to open with. The lock comes first, so nothing
+  -- in the folder is read or changed by two games at once; a header refused
+  -- gives it back. A folder that is no store is refused before it is locked.
+  -- Forcing, the header comes first: a refusal leaves the other game's lock.
+  pfn enter(d : String, w : Strata.World.World, gv : Int, token : String, forcing : Bool) : Result(Strata.Savefile.SaveHeader, String) do
+    if forcing do
+      match header_of(d, w, gv) do
+        Err(e) -> Err(e)
+        Ok(h) -> match seize_lock(d, token) do
+            Ok(_) -> Ok(h)
+            Err(e) -> Err(e)
+          end
+      end
+    else if locked(d) do Err("open in another game")
+    else if foreign(d) do Err(if locked(d) do "open in another game" else "no header" end)
+    else if !make_dir(d) do Err("cannot make the store's folders")
+    else
+      match take_lock(d, token) do
+        Err(e) -> Err(e)
+        Ok(_) ->
+          match header_of(d, w, gv) do
+            Ok(h) -> Ok(h)
+            Err(e) ->
+              let _unlocked = if lock_holds(d, token) do delete_file(lock_path(d)) else false end
+              Err(e)
+          end
+      end
+    end end end end
   end
 
   pfn open_with(dir : String, w : Strata.World.World, generator_version : Int, forcing : Bool) : Result((SaveStore, Strata.World.World), String) do
     let gv = combined(generator_version)
-    let held = if forcing do false else exists_at(lock_path(dir)) end
-    if held do Err("open in another game")
-    else
-      match header_of(dir, w, gv) do
-        Err(e) -> Err(e)
-        Ok(h) ->
-          -- asked again just before the write, so a game that took the
-          -- lock while this one read the header is met here
-          let taken = if forcing do false else exists_at(lock_path(dir)) end
-          if taken do Err("open in another game")
-          else
-            let token = fresh_token(dir)
-            match take_lock(dir, token) do
-              Err(e) -> Err(e)
-              Ok(_) ->
-                let (players, bad) = load_players(players_dir(dir), names_in(players_dir(dir)), Nil, 0)
-                Ok(({ sv_dir: dir, sv_token: token, sv_header: h, sv_generator: gv,
-                      sv_failed: 0, sv_aside: bad, sv_reason: if bad > 0 do "damaged player record" else "" end,
-                      sv_time: 0.0, sv_sections: h.sh_sections, sv_entities: h.sh_entities,
-                      sv_head_dirty: h.sh_generator != gv, sv_slow_last: 0.0, sv_players: players,
-                      sv_dirty: Sto.empty(SvDirty(0.0, Sto.empty(false), Nil)), sv_cache: Sto.empty(Rgn.no_region()), sv_used: Sto.empty(0), sv_clock: 0,
-                      sv_present: present_in(names_in(regions_dir(dir)), Sto.empty(false)),
-                      sv_writes: Nil, sv_heads: Nil, sv_player_writes: Nil, sv_owed: Nil, sv_forget: Nil, sv_reads: 0, sv_epoch: 0, sv_epochs: Sto.empty(0) }, Strata.World.log_changes(w, true)))
-            end
-          end
-      end
+    let token = fresh_token(dir)
+    match enter(dir, w, gv, token, forcing) do
+      Err(e) -> Err(e)
+      Ok(h) ->
+        let (players, bad) = load_players(players_dir(dir), names_in(players_dir(dir)), Nil, 0)
+        Ok(({ sv_dir: dir, sv_token: token, sv_header: h, sv_generator: gv,
+              sv_failed: 0, sv_aside: bad, sv_reason: if bad > 0 do "damaged player record" else "" end,
+              sv_time: 0.0, sv_sections: h.sh_sections, sv_entities: h.sh_entities,
+              sv_head_dirty: h.sh_generator != gv, sv_slow_last: 0.0, sv_players: players,
+              sv_dirty: Sto.empty(SvDirty(0.0, Sto.empty(false), Nil)), sv_cache: Sto.empty(Rgn.no_region()), sv_used: Sto.empty(0), sv_clock: 0,
+              sv_present: present_in(names_in(regions_dir(dir)), Sto.empty(false)),
+              sv_writes: Nil, sv_heads: Nil, sv_player_writes: Nil, sv_owed: Nil, sv_forget: Nil, sv_reads: 0, sv_epoch: 0, sv_epochs: Sto.empty(0) }, Strata.World.log_changes(w, true)))
     end
   end
 
-  doc "Open the store in [dir] for world [w], whose generator is at the game's [generator_version]. A missing or empty folder becomes a new store: its folders and a header from the world (seed, scale, registry fingerprint, the generator version) are written. An existing store is refused, with the reason, when its header is damaged (\"damaged header\"; the file is set aside as store.bin.bad), unreadable (\"unreadable header\"), of a newer format (\"newer format\"), or names another registry (\"different block registry\"), seed (\"different seed\") or voxel scale (\"different voxel scale\"); a folder holding other files but no header is refused (\"no header\") and left untouched. A store another game holds is refused (\"open in another game\"), before anything in the folder is touched. A different generator version opens: the new one is recorded at the next header write. On opening, leftover .tmp files are deleted and a lock with a fresh token (the process id and the clock's microseconds) is written; the lock is looked for again just before that write. The world is handed back with its change log on (`Strata.World.log_changes`), so the store learns what changes."
+  doc "Open the store in [dir] for world [w], whose generator is at the game's [generator_version]. A missing or empty folder becomes a new store: its folders and a header from the world (seed, scale, registry fingerprint, the generator version) are written. An existing store is refused, with the reason, when its header is damaged (\"damaged header\"; the file is set aside as store.bin.bad), unreadable (\"unreadable header\"), of a newer format (\"newer format\"), or names another registry (\"different block registry\"), seed (\"different seed\") or voxel scale (\"different voxel scale\"); a folder holding other files but no header is refused (\"no header\") and left untouched. A store another game holds is refused (\"open in another game\"), before anything in the folder is touched. A different generator version opens: the new one is recorded at the next header write. On opening, leftover .tmp files are deleted. The lock is a symbolic link holding a fresh token (the process id and the clock's microseconds), made before anything else is read or written; making it fails if there is one, so of two games opening at the same moment one is refused. The world is handed back with its change log on (`Strata.World.log_changes`), so the store learns what changes."
   fn open(dir : String, w : Strata.World.World needs capture, generator_version : Int) : Result((SaveStore, (Strata.World.World needs capture)), String) do
     open_with(dir, w, generator_version, false)
   end

@@ -25,5 +25,6 @@ grep -q '^save: world hash .*; 0 edited chunks' "$OUT/one.log" && { echo "FAIL: 
 grep -q '^save: store .* open; 0 edited chunks' "$OUT/two.log" && { echo "FAIL: the second run found no edited chunk"; exit 1; }
 grep -q '^save: the walker is back' "$OUT/two.log" || { echo "FAIL: the walker's place was not restored"; exit 1; }
 grep -q 'writes failed 0, files set aside 0' "$OUT/two.log" || { echo "FAIL: a write failed or a file was set aside"; exit 1; }
-[ -f "$OUT/store/store.lock" ] && { echo "FAIL: the lock was left"; exit 1; }
+# (the lock is a link that leads nowhere: -L, as -e and -f follow it)
+[ -L "$OUT/store/store.lock" ] && { echo "FAIL: the lock was left"; exit 1; }
 echo "save_check: PASS"
