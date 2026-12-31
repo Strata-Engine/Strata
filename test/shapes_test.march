@@ -224,6 +224,77 @@ mod Strata.Test.Shapes do
     end
   end
 
+  -- prototype 1: a pad 2 wide, 4 high and 1 deep. The first post has one on its foot, one where `cut` cuts it and one on its top, all on its +z side
+  pfn mossy(props : List(Strata.Terrain.PropAt)) : Strata.Shapes.Shapes do
+    match Shs.add_proto(fresh(), filled(Bg.grid(2, 4, 1), 2, 4, 1, 0), 0.25) do
+      (s, pad) ->
+        let on = fn (h, y) -> Shs.guest(pad, h, (0, y + 1, 1), (0, y, 2))
+        Shs.add_chunk(Shs.with_guests(s, fn (pr, h) -> if pr == 0 && h == 111 do [on(901, 0), on(902, 4), on(903, 9)] else Nil end), Cd.key(0, 0, 0), props)
+    end
+  end
+  pfn again(s : Strata.Shapes.Shapes) : Strata.Shapes.Shapes do Shs.add_chunk(Shs.drop_chunk(s, Cd.key(0, 0, 0)), Cd.key(0, 0, 0), two_posts()) end
+  -- how many shapes stand as unedited pads
+  pfn pads(s : Strata.Shapes.Shapes) : Int do List.length(List.filter(Shs.ids_in(s, Cd.key(0, 0, 0)), fn id -> Shs.proto_of(s, id) == 1)) end
+
+  describe "Shapes with guests on them" do
+    test "a prop's guests stand on it and leave with its chunk" do
+      let s = mossy(two_posts())
+      Test.assert_eq_int(Shs.count(s), 5, "two posts and three pads")
+      Test.assert_eq_int(pads(s), 3, "the pads are instances of their prototype")
+      match Shs.raycast(s, 4.25, 0.1, 9.0, 0.0, 0.0, -1.0, 50.0, fn id -> any(id)) do
+        (h, id) -> Test.assert_true(Shs.proto_of(s, id) == 1 && near(Qy.hit_dist(h), 4.25, 0.0001), "the lowest is met on the post's side")
+      end
+      Test.assert_eq_int(Shs.count(Shs.drop_chunk(s, Cd.key(0, 0, 0))), 0, "gone with the chunk")
+    end
+    test "when the host is cut a guest stays, falls or leaves with the part it sits on" do
+      match cut(mossy(two_posts())) do
+        (s2, loose_, taken, crumbs_) ->
+          Test.assert_eq_int(taken, 8, "the post alone is cut")
+          Test.assert_eq_int(crumbs_, 0, "no crumbs")
+          Test.assert_eq_int(pads(s2), 1, "the pad on the foot stays")
+          Test.assert_eq_int(Shs.count(s2), 3, "with two posts")
+          Test.assert_eq_int(Shs.remembered(s2), 1, "only the host is remembered")
+          match loose_ do
+            Cons(top, Cons(pad, Nil)) ->
+              Test.assert_eq_int(Shp.voxel_count(Shp.grid(top)), 48, "the top has its pad's voxels")
+              Test.assert_true(Bg.size_z(Shp.grid(top)) == 3 && Bg.grid_get(Shp.grid(top), 0, 3, 2) == 1 && Bg.grid_get(Shp.grid(top), 0, 2, 2) == 0 && near(Shp.corner_y(top), 1.5, 0.000001), "where the pad was")
+              Test.assert_eq_int(Shp.voxel_count(Shp.grid(pad)), 8, "the pad whose support was cut falls")
+              Test.assert_true(Shp.mode(pad) == Shp.dynamic() && near(Shp.corner_y(pad), 1.0, 0.000001), "from where it was")
+            _ -> Test.assert_true(false, "two loose shapes, not " ++ int_to_string(List.length(loose_)))
+          end
+          let back = again(s2)
+          Test.assert_eq_int(Shs.count(back) * 10 + pads(back), 31, "the chunk returns as it was left")
+      end
+    end
+    test "a guest that is cut comes off, and only then is remembered" do
+      match Shs.carve_sphere(mossy(two_posts()), ground(), 4.25, 0.1, 4.9, 0.31) do
+        (s2, loose_, taken, crumbs_) ->
+          Test.assert_true(taken == 2 && List.is_empty(loose_) && crumbs_ == 1, "two of its eight voxels cut, the rest a crumb")
+          Test.assert_eq_int(Shs.count(s2) * 10 + pads(s2), 42, "the posts and the other two stand")
+          Test.assert_eq_int(Shs.remembered(s2), 1, "it is remembered")
+          Test.assert_eq_int(pads(again(s2)), 2, "and does not come back")
+      end
+    end
+    test "a host dug out takes its guests, and none is held by the ground" do
+      let s = mossy(two_posts())
+      let o = Ed.set_block(ground(), 4, -1, 4, 0)
+      match Shs.unrooted(s, Ed.world(o), o) do
+        (s2, loose_) ->
+          Test.assert_eq_int(Shs.count(s2), 1, "the other post stands")
+          Test.assert_eq_int(Shs.remembered(s2), 1, "one record")
+          match loose_ do
+            Cons(sp, Nil) -> Test.assert_eq_int(Shp.voxel_count(Shp.grid(sp)), 88, "the post and its three pads, in one grid")
+            _ -> Test.assert_true(false, "one loose shape, not " ++ int_to_string(List.length(loose_)))
+          end
+          Test.assert_eq_int(Shs.count(again(s2)), 1, "the chunk returns without them")
+      end
+      let beside = Ed.set_block(ground(), 5, -1, 4, 0)
+      match Shs.unrooted(s, Ed.world(beside), beside) do
+        (s3, l3) -> Test.assert_true(List.is_empty(l3) && Shs.count(s3) == 5, "dug beside the post, nothing falls")
+      end
+    end
+  end
+
   describe "Shapes remembered" do
     test "the memory's bytes, taken in by fresh shapes, stand the same shapes" do
       match cut(stood()) do
