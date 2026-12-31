@@ -9,7 +9,9 @@
 -- and hands back what the carving left loose, as dynamic shapes for
 -- `Strata.Physics.add_shape`. What has happened to a chunk's props is kept
 -- by their hashes (the memory), survives the chunk unloading, and is what a
--- save writes.
+-- save writes. A loose part that has come to rest is taken back from physics
+-- (`settle`): it stands where it lies, turned as it lies, and the memory
+-- keeps it like a carved prop.
 --
 -- A shape's id is given when its chunk's props arrive and is good until
 -- they leave.
@@ -22,16 +24,16 @@ mod Strata.Shapes do
   alias Strata.Store as So
   alias Strata.Math.Quat as Qt
 
-  -- id, hash, prototype (-1: a grid of its own), the shape
+  -- id, hash, prototype (-1: a grid of its own; -2: a settled shape, whose hash is its record's id), the shape
   type ShStanding = ShStanding(Int, Int, Int, Strata.Shape.Shape)
-  -- what happened to the prop of a hash: it left, or it stands carved as this grid of this voxel size
-  type ShMemo = ShGone(Int) | ShCarved(Int, Strata.Body.Grid, Float)
+  -- what happened to the prop of a hash: it left, or it stands carved as this grid of this voxel size; or a settled shape: its id, and itself
+  type ShMemo = ShGone(Int) | ShCarved(Int, Strata.Body.Grid, Float) | ShSettled(Int, Strata.Shape.Shape)
   type ShJob = ShJob(Strata.Coord.Key, Task(List(Strata.Terrain.PropAt)))
 
   type Shapes = { sh_reg : Strata.Blocks.Registry, sh_scale : Float, sh_protos : List(Strata.Shape.Shape), sh_ptree : Strata.Tree.Tree(Strata.Shape.Shape), sh_reach : Float,
                   sh_chunks : Strata.Store.Store(List(ShStanding)), sh_props : Strata.Store.Store(List(Strata.Terrain.PropAt)), sh_where : Strata.Store.Store(Strata.Coord.Key), sh_next : Int, sh_count : Int,
                   sh_memo : Strata.Store.Store(List(ShMemo)), sh_dirty : Strata.Store.Store(Bool), sh_met : Strata.Store.Store(Bool), sh_new_regions : List((Int, Int, Int)),
-                  sh_fresh : List(Int), sh_gone : List(Int), sh_jobs : List(ShJob), sh_asked : Strata.Store.Store(Bool), sh_refused : Int }
+                  sh_fresh : List(Int), sh_gone : List(Int), sh_jobs : List(ShJob), sh_asked : Strata.Store.Store(Bool), sh_refused : Int, sh_check : List(Int) }
 
   pfn nothing() : Strata.Shape.Shape do Shp.make(Bg.grid(1, 1, 1), 1.0, 0.0, 0.0, 0.0, Qt.identity(), 0) end
 
@@ -40,7 +42,7 @@ mod Strata.Shapes do
     { sh_reg: r, sh_scale: world_scale, sh_protos: Nil, sh_ptree: Strata.Tree.from_list(Nil, nothing()), sh_reach: 0.0,
       sh_chunks: So.empty(Nil), sh_props: So.empty(Nil), sh_where: So.empty(Strata.Coord.key(0, 0, 0)), sh_next: 1, sh_count: 0,
       sh_memo: So.empty(Nil), sh_dirty: So.empty(false), sh_met: So.empty(false), sh_new_regions: Nil,
-      sh_fresh: Nil, sh_gone: Nil, sh_jobs: Nil, sh_asked: So.empty(false), sh_refused: 0 }
+      sh_fresh: Nil, sh_gone: Nil, sh_jobs: Nil, sh_asked: So.empty(false), sh_refused: 0, sh_check: Nil }
   end
 
   pfn with_index(s : Shapes, i : Int) : (Shapes, Int) do (s, i) end
@@ -94,11 +96,21 @@ mod Strata.Shapes do
     match m do
       ShGone(h) -> h
       ShCarved(h, _, _) -> h
+      ShSettled(h, _) -> h
     end
   end
-  pfn memo_of(ms : List(ShMemo), hash : Int) : Option(ShMemo) do List.find(ms, fn m -> memo_hash(m) == hash) end
+  pfn is_settled(m : ShMemo) : Bool do
+    match m do
+      ShSettled(_, _) -> true
+      _ -> false
+    end
+  end
+  -- a settled shape's id and a prop's hash are different numberings
+  pfn memo_is(m : ShMemo, settled : Bool, hash : Int) : Bool do memo_hash(m) == hash && is_settled(m) == settled end
+  pfn memo_of(ms : List(ShMemo), hash : Int) : Option(ShMemo) do List.find(ms, fn m -> memo_is(m, false, hash)) end
 
   pfn st_id(e : ShStanding) : Int do match e do ShStanding(i, _, _, _) -> i end end
+  pfn st_settled(e : ShStanding) : Bool do match e do ShStanding(_, _, pr, _) -> pr == -2 end end
   pfn st_shape(e : ShStanding) : Strata.Shape.Shape do match e do ShStanding(_, _, _, sp) -> sp end end
 
   -- one prop stood (or not, when the memory says it left): the entries so far, the next id
@@ -113,12 +125,28 @@ mod Strata.Shapes do
         let z = Strata.Terrain.placed_z(p)
         match memo_of(ms, hash) do
           Some(ShGone(_)) -> acc
+          Some(ShSettled(_, _)) -> acc
           Some(ShCarved(_, g, vs)) -> (Cons(ShStanding(next, hash, -1, Shp.make(g, vs, x, y, z, Qt.identity(), 0)), es), next + 1)
           None ->
             if pi < 0 || pi >= List.length(s.sh_protos) do acc
             else (Cons(ShStanding(next, hash, pi, Shp.make(Shp.grid(pr), Shp.voxel(pr), x, y, z, Qt.identity(), 0)), es), next + 1) end
         end
     end
+  end
+
+  -- a settled shape of the memory stood where it lies
+  pfn stand_settled(acc : (List(ShStanding), Int), m : ShMemo) : (List(ShStanding), Int) do
+    match acc do
+      (es, next) ->
+        match m do
+          ShSettled(h, sp) -> (Cons(ShStanding(next, h, -2, sp), es), next + 1)
+          _ -> acc
+        end
+    end
+  end
+  -- the longest side of sp's box in the world: how far from its chunk a shape can reach
+  pfn span(sp : Strata.Shape.Shape) : Float do
+    match Shp.bounds(sp) do (x0, y0, z0, x1, y1, z1) -> fmax(x1 -. x0, fmax(y1 -. y0, z1 -. z0)) end
   end
 
   doc "Chunk k's shapes gone: each is listed as gone for the renderer. What happened to them stays in the memory."
@@ -132,13 +160,16 @@ mod Strata.Shapes do
     end
   end
 
-  doc "Stand chunk k's props: each as an instance of its prototype, unless the memory says it left (then it is not stood) or was carved (then it stands as the carved grid). A chunk stood before is dropped first. A prop naming no prototype is not stood."
+  doc "Stand chunk k's props: each as an instance of its prototype, unless the memory says it left (then it is not stood) or was carved (then it stands as the carved grid). The shapes that settled in the chunk stand too, and are looked at by the next `woken`. A chunk stood before is dropped first. A prop naming no prototype is not stood."
   fn add_chunk(s : Shapes needs capture, k : Strata.Coord.Key, props : List(Strata.Terrain.PropAt)) : (Shapes needs capture) needs capture do
     let s0 = drop_chunk(s, k)
-    match List.fold_left(props, (Nil, s0.sh_next), fn (acc, p) -> stand_one(s0, So.get(s0.sh_memo, k), acc, p)) do
+    let ms = So.get(s0.sh_memo, k)
+    match List.fold_left(ms, List.fold_left(props, (Nil, s0.sh_next), fn (acc, p) -> stand_one(s0, ms, acc, p)), stand_settled) do
       (rev, next) ->
         let es = List.reverse(rev)
-        { s0 with sh_chunks: So.put(s0.sh_chunks, k, es), sh_props: So.put(s0.sh_props, k, props), sh_next: next, sh_count: s0.sh_count + List.length(es),
+        let laid = List.filter(es, st_settled)
+        { s0 with sh_check: List.fold_left(laid, s0.sh_check, fn (c, e) -> Cons(st_id(e), c)), sh_reach: List.fold_left(laid, s0.sh_reach, fn (r, e) -> fmax(r, span(st_shape(e)))),
+                  sh_chunks: So.put(s0.sh_chunks, k, es), sh_props: So.put(s0.sh_props, k, props), sh_next: next, sh_count: s0.sh_count + List.length(es),
                   sh_where: List.fold_left(es, s0.sh_where, fn (w, e) -> So.put(w, id_key(st_id(e)), k)),
                   sh_fresh: List.fold_left(es, s0.sh_fresh, fn (f, e) -> Cons(st_id(e), f)) }
     end
@@ -167,8 +198,15 @@ mod Strata.Shapes do
   doc "The prototype shape [id] is an unedited instance of, or -1: a shape with a grid of its own, or none."
   fn proto_of(s : Shapes needs capture, id : Int) : Int do
     match entry(s, id) do
-      Some(ShStanding(_, _, p, _)) -> p
+      Some(ShStanding(_, _, p, _)) -> if p < 0 do -1 else p end
       None -> -1
+    end
+  end
+  doc "Did shape [id] come to rest here (`settle`), and not stand as a prop?"
+  fn settled(s : Shapes needs capture, id : Int) : Bool do
+    match entry(s, id) do
+      Some(e) -> st_settled(e)
+      None -> false
     end
   end
   doc "The chunk shape [id] belongs to; chunk (0, 0, 0) for none."
@@ -236,25 +274,37 @@ mod Strata.Shapes do
   pfn mark_dirty(s : Shapes, k : Strata.Coord.Key) : Shapes do { s with sh_dirty: So.put(s.sh_dirty, region_key(k), true) } end
   -- chunk k's memory of hash set to m
   pfn remember(s : Shapes, k : Strata.Coord.Key, m : ShMemo) : Shapes do
-    let rest = List.filter(So.get(s.sh_memo, k), fn x -> memo_hash(x) != memo_hash(m))
+    let rest = List.filter(So.get(s.sh_memo, k), fn x -> !memo_is(x, is_settled(m), memo_hash(m)))
     mark_dirty({ s with sh_memo: So.put(s.sh_memo, k, Cons(m, rest)) }, k)
+  end
+  -- settled shape h of chunk k no longer remembered: it moves again, or nothing is left of it
+  pfn forget(s : Shapes, k : Strata.Coord.Key, h : Int) : Shapes do
+    mark_dirty({ s with sh_memo: So.put(s.sh_memo, k, List.filter(So.get(s.sh_memo, k), fn x -> !memo_is(x, true, h))) }, k)
   end
 
   -- what a carve or an unrooting did: the shapes, the loose parts so far, voxels taken, crumbs dropped
   type ShCut = ShCut(Shapes, List(Strata.Shape.Shape), Int, Int)
 
-  -- entry e of chunk k replaced by what `parted` left of it
-  pfn settle_entry(s : Shapes, k : Strata.Coord.Key, e : ShStanding, parted : Strata.Shape.Parted) : Shapes do
+  -- entry e of chunk k taken out, and remembered as gone (a settled one is forgotten)
+  pfn leave(s : Shapes, k : Strata.Coord.Key, e : ShStanding) : Shapes do
     match e do
-      ShStanding(id, hash, _, _) ->
+      ShStanding(id, hash, pr, _) ->
+        let s1 = { s with sh_chunks: So.put(s.sh_chunks, k, List.filter(So.get(s.sh_chunks, k), fn x -> st_id(x) != id)), sh_where: So.remove(s.sh_where, id_key(id)), sh_gone: Cons(id, s.sh_gone), sh_count: s.sh_count - 1 }
+        if pr == -2 do forget(s1, k, hash) else remember(s1, k, ShGone(hash)) end
+    end
+  end
+
+  -- entry e of chunk k replaced by what `parted` left of it
+  pfn left_as(s : Shapes, k : Strata.Coord.Key, e : ShStanding, parted : Strata.Shape.Parted) : Shapes do
+    match e do
+      ShStanding(id, hash, pr, _) ->
         let es = So.get(s.sh_chunks, k)
+        let own = if pr == -2 do -2 else -1 end
         match Shp.standing(parted) do
           Some(st) ->
-            let s1 = { s with sh_chunks: So.put(s.sh_chunks, k, List.map(es, fn x -> if st_id(x) == id do ShStanding(id, hash, -1, st) else x end)), sh_fresh: Cons(id, s.sh_fresh) }
-            remember(s1, k, ShCarved(hash, Shp.grid(st), Shp.voxel(st)))
-          None ->
-            let s1 = { s with sh_chunks: So.put(s.sh_chunks, k, List.filter(es, fn x -> st_id(x) != id)), sh_where: So.remove(s.sh_where, id_key(id)), sh_gone: Cons(id, s.sh_gone), sh_count: s.sh_count - 1 }
-            remember(s1, k, ShGone(hash))
+            let s1 = { s with sh_chunks: So.put(s.sh_chunks, k, List.map(es, fn x -> if st_id(x) == id do ShStanding(id, hash, own, st) else x end)), sh_fresh: Cons(id, s.sh_fresh) }
+            remember(s1, k, if own == -2 do ShSettled(hash, st) else ShCarved(hash, Shp.grid(st), Shp.voxel(st)) end)
+          None -> leave(s, k, e)
         end
     end
   end
@@ -268,22 +318,153 @@ mod Strata.Shapes do
             ShCut(s, loose_, n, crumbs_) ->
               let parted = Shp.parts(s.sh_reg, w, cut, s.sh_scale)
               -- a shape left whole and held is still carved: it takes the cut grid
-              let parted2 = parted
-              ShCut(settle_entry(s, k, e, parted2), List.append(loose_, Shp.loose(parted)), n + taken, crumbs_ + Shp.crumbs(parted))
+              ShCut(left_as(s, k, e, parted), List.append(loose_, Shp.loose(parted)), n + taken, crumbs_ + Shp.crumbs(parted))
           end
         end
     end
   end
 
-  doc "Take every voxel of every standing shape whose centre lies within [r] metres of (x, y, z), as a blast or a blade would. A shape that lost voxels stands on as the parts the ground of world w still holds (`Strata.Shape.parts`), in a grid of its own, and is remembered as carved; one with nothing held is gone and remembered so. Answers the shapes, the loose parts (dynamic shapes, for `Strata.Physics.add_shape`), how many voxels were taken, and how many crumbs were dropped."
+  doc "Take every voxel of every standing shape whose centre lies within [r] metres of (x, y, z), as a blast or a blade would. A shape that lost voxels stands on as the parts the ground of world w still holds (`Strata.Shape.parts`), in a grid of its own, and is remembered as carved; one with nothing held is gone and remembered so. A settled shape that lay on one of them and now lies on nothing is loose too. Answers the shapes, the loose parts (dynamic shapes, for `Strata.Physics.add_shape`), how many voxels were taken, and how many crumbs were dropped."
   fn carve_sphere(s : Shapes needs capture, w : Strata.World.World needs capture, x : Float, y : Float, z : Float, r : Float) : ((Shapes, List(Strata.Shape.Shape), Int, Int) needs capture) needs capture do
     if r <= 0.0 || s.sh_count == 0 do (s, Nil, 0, 0)
     else
       let ks = near_keys(s, x -. r, y -. r, z -. r, x +. r, y +. r, z +. r)
       match List.fold_left(ks, ShCut(s, Nil, 0, 0), fn (acc, k) -> List.fold_left(So.get(s.sh_chunks, k), acc, fn (a2, e) -> carve_one(w, k, x, y, z, r, a2, e))) do
-        ShCut(s2, loose_, n, c) -> (s2, loose_, n, c)
+        ShCut(s2, loose_, n, c) ->
+          if n == 0 do (s2, loose_, n, c)
+          else
+            let v = s.sh_scale +. s.sh_reach
+            match let_go(s2, w, x -. r -. v, y -. r -. v, z -. r -. v, x +. r +. v, y +. r +. v, z +. r +. v) do (s3, more) -> (s3, List.append(loose_, more), n, c) end
+          end
       end
     end
+  end
+
+  -- ── What holds a settled shape ───────────────────────────────────────────
+  -- is the point in a colliding voxel of a standing shape other than [me]?
+  pfn in_other(s : Shapes, near : List(ShStanding), x : Float, y : Float, z : Float) : Bool do
+    match near do
+      Nil -> false
+      Cons(e, t) -> if Shp.solid_at(s.sh_reg, st_shape(e), x, y, z) do true else in_other(s, t, x, y, z) end
+    end
+  end
+  -- the standing shapes other than [me] whose bounds meet the box
+  pfn others(s : Shapes, me : Int, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : List(ShStanding) do
+    List.flat_map(near_keys(s, x0, y0, z0, x1, y1, z1), fn k -> List.filter(So.get(s.sh_chunks, k), fn e -> if st_id(e) == me do false else boxes_meet(Shp.bounds(st_shape(e)), x0, y0, z0, x1, y1, z1) end))
+  end
+  -- does the ground of w, or a standing shape other than [me], hold sp where it lies?
+  pfn kept(s : Shapes, w : Strata.World.World, me : Int, sp : Strata.Shape.Shape) : Bool do
+    if Shp.stays(s.sh_reg, w, sp, s.sh_scale) do true
+    else
+      match Shp.bounds(sp) do
+        (x0, y0, z0, x1, y1, z1) ->
+          let near = others(s, me, x0, y0 -. Shp.voxel(sp), z0, x1, y1, z1)
+          if List.is_empty(near) do false
+          else Shp.rests_on(s.sh_reg, sp, fn p -> match p do (x, y, z) -> in_other(s, near, x, y, z) end) end
+      end
+    end
+  end
+
+  -- the settled shapes in the box that nothing holds any more, taken out one at a time until those left are held: one can lie on another
+  pfn let_go(s : Shapes, w : Strata.World.World, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : (Shapes, List(Strata.Shape.Shape)) do
+    let_go_on(s, w, List.filter(others(s, -1, x0, y0, z0, x1, y1, z1), st_settled), Nil, false, Nil)
+  end
+  pfn let_go_on(s : Shapes, w : Strata.World.World, todo : List(ShStanding), stay : List(ShStanding), any_left : Bool, acc : List(Strata.Shape.Shape)) : (Shapes, List(Strata.Shape.Shape)) do
+    match todo do
+      Nil -> if any_left do let_go_on(s, w, stay, Nil, false, acc) else (s, List.reverse(acc)) end
+      Cons(e, t) ->
+        if kept(s, w, st_id(e), st_shape(e)) do let_go_on(s, w, t, Cons(e, stay), any_left, acc)
+        else let_go_on(leave(s, chunk_of(s, st_id(e)), e), w, t, stay, true, Cons(Shp.with_mode(st_shape(e), Shp.dynamic()), acc)) end
+    end
+  end
+
+  -- can the ground and the shapes round sp be judged: every chunk its box touches stands, and no chunk whose props could reach it is still being listed
+  pfn judged(s : Shapes, sp : Strata.Shape.Shape) : Bool do
+    match Shp.bounds(sp) do
+      (x0, y0, z0, x1, y1, z1) ->
+        let side = 32.0 *. s.sh_scale
+        let c = fn v -> fl(v /. side)
+        let v = s.sh_scale
+        let all = List.all(List.range(c(x0), c(x1) + 1), fn x -> List.all(List.range(c(y0 -. v), c(y1) + 1), fn y -> List.all(List.range(c(z0), c(z1) + 1), fn z -> So.has(s.sh_chunks, Strata.Coord.key(x, y, z)))))
+        let r = s.sh_reach
+        let near = fn (a, lo, hi) -> a >= c(lo -. r) && a <= c(hi +. r)
+        if all do !List.any(s.sh_jobs, fn j -> match j do ShJob(k, _) -> near(Strata.Coord.kx(k), x0, x1) && near(Strata.Coord.ky(k), y0, y1) && near(Strata.Coord.kz(k), z0, z1) end) else false end
+    end
+  end
+
+  doc "The settled shapes stood since the last call that nothing holds, as when a body was still falling at the save or the ground was dug while they were away: each is taken out and forgotten, and answered as a dynamic shape for `Strata.Physics.add_shape`. One whose chunks have not all come yet waits. Call it after `sync`; with none new it costs nothing."
+  fn woken(s : Shapes needs capture, w : Strata.World.World needs capture) : ((Shapes, List(Strata.Shape.Shape)) needs capture) needs capture do
+    if List.is_empty(s.sh_check) do (s, Nil)
+    else
+      let mine = List.filter_map(s.sh_check, fn id -> entry(s, id))
+      let ready = List.filter(mine, fn e -> judged(s, st_shape(e)))
+      let later = List.filter(mine, fn e -> !judged(s, st_shape(e)))
+      let_go_on({ s with sh_check: List.map(later, st_id) }, w, ready, Nil, false, Nil)
+    end
+  end
+
+  -- ── Settling ─────────────────────────────────────────────────────────────
+  -- v held to whole micrometres from [base], as the memory's bytes keep it
+  pfn um(v : Float) : Int do fl(v *. 1000000.0 +. 0.5) end
+  pfn chunk_corner(s : Shapes, c : Int) : Float do int_to_float(c * 32) *. s.sh_scale end
+  pfn f32(v : Float) : Float do Strata.Savefile.float32_of(Strata.Savefile.float32_bits(v)) end
+  -- sp at a pose the memory's bytes hold exactly, so that it stands after a load where it stood before the save
+  pfn exact(s : Shapes, k : Strata.Coord.Key, sp : Strata.Shape.Shape) : Strata.Shape.Shape do
+    let q = Shp.rotation(sp)
+    let at = fn (v, c) -> chunk_corner(s, c) +. int_to_float(um(v -. chunk_corner(s, c))) /. 1000000.0
+    Shp.posed(Shp.grid(sp), Shp.voxel(sp), at(Shp.corner_x(sp), Strata.Coord.kx(k)), at(Shp.corner_y(sp), Strata.Coord.ky(k)), at(Shp.corner_z(sp), Strata.Coord.kz(k)), Strata.Math.Quat.Quat(f32(Qt.x(q)), f32(Qt.y(q)), f32(Qt.z(q)), f32(Qt.w(q))))
+  end
+  -- the largest settled id in the memory of k's region
+  pfn last_settled(s : Shapes, k : Strata.Coord.Key) : Int do
+    So.fold(s.sh_memo, 0, fn (acc, k2, ms) -> if Strata.Coord.key_eq(region_key(k2), region_key(k)) do List.fold_left(ms, acc, fn (a, m) -> if is_settled(m) do Math.max_int(a, memo_hash(m)) else a end) else acc end)
+  end
+  -- body [id] stood as a shape: nothing when its chunk does not stand, or when [w] is given and nothing would hold it
+  pfn settle_one(acc : (Shapes, Strata.Physics.Physics, List(Int)), w : Option(Strata.World.World), id : Int) : (Shapes, Strata.Physics.Physics, List(Int)) do
+    match acc do
+      (s, p, left) ->
+        match Strata.Physics.shape_of(p, id) do
+          None -> acc
+          Some(sp0) ->
+            let g = Shp.grid(sp0)
+            match Shp.point(sp0, int_to_float(Bg.size_x(g)) *. 0.5, int_to_float(Bg.size_y(g)) *. 0.5, int_to_float(Bg.size_z(g)) *. 0.5) do
+              (cx, cy, cz) ->
+                let side = 32.0 *. s.sh_scale
+                let k = Strata.Coord.key(fl(cx /. side), fl(cy /. side), fl(cz /. side))
+                let sp = exact(s, k, sp0)
+                let ok = if !So.has(s.sh_chunks, k) do false
+                  else
+                    match w do
+                      None -> true
+                      Some(wd) -> kept(s, wd, -1, sp)
+                    end
+                  end
+                if ok do (lay(s, k, sp), Strata.Physics.retire(p, id), left) else (s, p, Cons(id, left)) end
+            end
+        end
+    end
+  end
+  pfn lay(s : Shapes, k : Strata.Coord.Key, sp : Strata.Shape.Shape) : Shapes do
+    let id = s.sh_next
+    let h = last_settled(s, k) + 1
+    let s1 = { s with sh_chunks: So.put(s.sh_chunks, k, List.append(So.get(s.sh_chunks, k), Cons(ShStanding(id, h, -2, sp), Nil))), sh_where: So.put(s.sh_where, id_key(id), k), sh_next: id + 1,
+                      sh_count: s.sh_count + 1, sh_fresh: Cons(id, s.sh_fresh), sh_reach: fmax(s.sh_reach, span(sp)) }
+    remember(s1, k, ShSettled(h, sp))
+  end
+  pfn settle_on(s : Shapes, p : Strata.Physics.Physics, w : Strata.World.World, ids : List(Int)) : (Shapes, Strata.Physics.Physics) do
+    match List.fold_left(ids, (s, p, Nil), fn (acc, id) -> settle_one(acc, Some(w), id)) do
+      -- what lay on a body that has just been stood can be stood now
+      (s2, p2, left) -> if List.is_empty(left) || List.length(left) == List.length(ids) do (s2, p2) else settle_on(s2, p2, w, List.reverse(left)) end
+    end
+  end
+
+  doc "Bodies [ids] of physics p, asleep (`Strata.Physics.resting`), taken over as standing shapes: each stands turned as it lies, in the chunk that holds its centre, with the body's own grid, and is remembered, so it survives an unload and a save. It leaves physics without waking what touches it (`Strata.Physics.retire`). A body that lies neither on the ground of world w nor on a standing shape (on a crate, say) stays a body, and so does one whose chunk has no shapes yet. A settled shape can be carved, and is a body again when it loses what it lies on."
+  fn settle(s : Shapes needs capture, p : Strata.Physics.Physics, w : Strata.World.World needs capture, ids : List(Int)) : ((Shapes, Strata.Physics.Physics) needs capture) needs capture do
+    if List.is_empty(ids) do (s, p) else settle_on(s, p, w, ids) end
+  end
+
+  doc "Bodies [ids] of physics p stood as `settle` does, whatever holds them and whether or not they move: what a game does with `Strata.Physics.fine_bodies` just before its last save, so that a trunk still in the air is not lost. One that nothing holds falls on after the load (`woken`)."
+  fn settle_moving(s : Shapes needs capture, p : Strata.Physics.Physics, ids : List(Int)) : ((Shapes, Strata.Physics.Physics) needs capture) needs capture do
+    match List.fold_left(ids, (s, p, Nil), fn (acc, id) -> settle_one(acc, None, id)) do (s2, p2, _) -> (s2, p2) end
   end
 
   pfn boxes_meet(b : (Float, Float, Float, Float, Float, Float), x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : Bool do
@@ -295,12 +476,12 @@ mod Strata.Shapes do
         -- gone already (two changes of one edit can reach one shape)
         if !So.has(s.sh_where, id_key(st_id(e))) do acc
         else if !boxes_meet(Shp.bounds(st_shape(e)), x0, y0, z0, x1, y1, z1) do acc
-        else if Shp.held(s.sh_reg, w, st_shape(e), s.sh_scale) do acc
-        else ShCut(settle_entry(s, k, e, Shp.parts(s.sh_reg, w, st_shape(e), s.sh_scale)), Cons(Shp.with_mode(st_shape(e), Shp.dynamic()), loose_), n, c) end end end
+        else if (if st_settled(e) do kept(s, w, st_id(e), st_shape(e)) else Shp.held(s.sh_reg, w, st_shape(e), s.sh_scale) end) do acc
+        else ShCut(leave(s, k, e), Cons(Shp.with_mode(st_shape(e), Shp.dynamic()), loose_), n, c) end end end
     end
   end
 
-  doc "After edit o of world w (o's world): the standing shapes whose bounds meet one of the edit's changes, widened by a voxel, and that the ground no longer holds (`Strata.Shape.held`). Each is gone from the shapes, remembered as gone, and answered whole as a dynamic shape holding the grid it had, for `Strata.Physics.add_shape`."
+  doc "After edit o of world w (o's world): the standing shapes whose bounds meet one of the edit's changes, widened by a voxel, and that the ground no longer holds (`Strata.Shape.held`). Each is gone from the shapes, remembered as gone, and answered whole as a dynamic shape holding the grid it had, for `Strata.Physics.add_shape`. A settled shape is judged by what it lies on, the ground or another shape, and one that lay on a shape that left comes with it."
   fn unrooted(s : Shapes needs capture, w : Strata.World.World needs capture, o : Strata.Edit.Outcome needs capture2) : ((Shapes, List(Strata.Shape.Shape)) needs capture) needs capture do
     if s.sh_count == 0 do (s, Nil)
     else
@@ -318,8 +499,17 @@ mod Strata.Shapes do
               ShCut(sa, _, _, _) -> List.fold_left(near_keys(sa, x0, y0, z0, x1, y1, z1), acc, fn (a2, k) -> match a2 do ShCut(sb, _, _, _) -> List.fold_left(So.get(sb.sh_chunks, k), a2, fn (a3, e) -> unroot_one(w, k, x0, y0, z0, x1, y1, z1, a3, e)) end)
             end
         end) do
-        ShCut(s2, loose_, _, _) -> (s2, List.reverse(loose_))
+        ShCut(s2, loose_, _, _) -> List.fold_left(loose_, (s2, List.reverse(loose_)), fn (acc, sp) -> also(acc, w, sp))
       end
+    end
+  end
+
+  -- with shape sp gone, the settled shapes that lay on it
+  pfn also(acc : (Shapes, List(Strata.Shape.Shape)), w : Strata.World.World, sp : Strata.Shape.Shape) : (Shapes, List(Strata.Shape.Shape)) do
+    match (acc, Shp.bounds(sp)) do
+      ((s, ls), (x0, y0, z0, x1, y1, z1)) ->
+        let v = s.sh_scale
+        match let_go(s, w, x0 -. v, y0 -. v, z0 -. v, x1 +. v, y1 +. v, z1 +. v) do (s2, more) -> (s2, List.append(ls, more)) end
     end
   end
 
@@ -381,16 +571,19 @@ mod Strata.Shapes do
   doc "Every standing shape gone and nothing asked for (a regenerated world): the memory and the prototypes stay."
   fn clear(s : Shapes needs capture) : (Shapes needs capture) do
     let s1 = List.fold_left(So.keys(s.sh_chunks), s, fn (acc, k) -> drop_chunk(acc, k))
-    { s1 with sh_asked: So.empty(false), sh_jobs: Nil }
+    { s1 with sh_asked: So.empty(false), sh_jobs: Nil, sh_check: Nil }
   end
 
   -- ── The memory, for a save ───────────────────────────────────────────────
   -- A region's memory as bytes: "SHP" and a version byte; the number of
   -- chunks (4 bytes); for each its key x, y, z (4 bytes each, two's
   -- complement) and its number of records (2 bytes); for each record a kind
-  -- (0 gone, 1 carved) and its hash (8 bytes, two's complement); a carved
-  -- record then holds the voxel size in micrometres (4 bytes) and the grid
-  -- (`Strata.Shape.encode`).
+  -- (0 gone, 1 carved, 2 settled) and its hash or settled id (8 bytes, two's
+  -- complement); a carved record then holds the voxel size in micrometres
+  -- (4 bytes) and the grid (`Strata.Shape.encode`); a settled one the voxel
+  -- size, its low corner from the chunk's in micrometres (x, y, z, 4 bytes
+  -- each, two's complement), its rotation (x, y, z, w, 32-bit floats) and
+  -- the grid. Version 1 had no settled records and is still read.
   type ShOut = ShOut(NativeU8Arr, Int)
   pfn o_copy(dst : NativeU8Arr, src : NativeU8Arr, at : Int, i : Int, n : Int) : NativeU8Arr do
     if i >= n do dst else o_copy(NativeArray.set_u8(dst, at + i, NativeArray.get_u8(src, i)), src, at, i + 1, n) end
@@ -408,18 +601,24 @@ mod Strata.Shapes do
     let k = NativeArray.length_u8(b)
     match o_room(o, k) do ShOut(a, n) -> ShOut(o_copy(a, b, n, 0, k), n + k) end
   end
-  pfn o_memo(o : ShOut, m : ShMemo) : ShOut do
+  pfn o_f32(o : ShOut, v : Float) : ShOut do o4(o, Strata.Savefile.float32_bits(v)) end
+  pfn o_memo(o : ShOut, s : Shapes, k : Strata.Coord.Key, m : ShMemo) : ShOut do
     match m do
+      ShSettled(h, sp) ->
+        let q = Shp.rotation(sp)
+        let o1_ = o4(o8(o1(o, 2), h), um(Shp.voxel(sp)))
+        let o2_ = o4(o4(o4(o1_, um(Shp.corner_x(sp) -. chunk_corner(s, Strata.Coord.kx(k)))), um(Shp.corner_y(sp) -. chunk_corner(s, Strata.Coord.ky(k)))), um(Shp.corner_z(sp) -. chunk_corner(s, Strata.Coord.kz(k))))
+        o_arr(o_f32(o_f32(o_f32(o_f32(o2_, Qt.x(q)), Qt.y(q)), Qt.z(q)), Qt.w(q)), Shp.encode(Shp.grid(sp)))
       ShGone(h) -> o8(o1(o, 0), h)
       ShCarved(h, g, vs) -> o_arr(o4(o8(o1(o, 1), h), float_to_int(Math.floor(vs *. 1000000.0 +. 0.5))), Shp.encode(g))
     end
   end
-  pfn o_chunk(o : ShOut, k : Strata.Coord.Key, ms : List(ShMemo)) : ShOut do
-    List.fold_left(ms, o2(o4(o4(o4(o, Strata.Coord.kx(k)), Strata.Coord.ky(k)), Strata.Coord.kz(k)), List.length(ms)), fn (acc, m) -> o_memo(acc, m))
+  pfn o_chunk(o : ShOut, s : Shapes, k : Strata.Coord.Key, ms : List(ShMemo)) : ShOut do
+    List.fold_left(ms, o2(o4(o4(o4(o, Strata.Coord.kx(k)), Strata.Coord.ky(k)), Strata.Coord.kz(k)), List.length(ms)), fn (acc, m) -> o_memo(acc, s, k, m))
   end
   pfn region_bytes(s : Shapes, rk : Strata.Coord.Key) : NativeU8Arr do
     let ks = List.filter(So.keys(s.sh_memo), fn k -> Strata.Coord.key_eq(region_key(k), rk) && !List.is_empty(So.get(s.sh_memo, k)))
-    match List.fold_left(ks, o4(o1(o1(o1(o1(ShOut(NativeArray.make_u8(256, 0), 0), 83), 72), 80), 1), List.length(ks)), fn (acc, k) -> o_chunk(acc, k, So.get(s.sh_memo, k))) do
+    match List.fold_left(ks, o4(o1(o1(o1(o1(ShOut(NativeArray.make_u8(256, 0), 0), 83), 72), 80), 2), List.length(ks)), fn (acc, k) -> o_chunk(acc, s, k, So.get(s.sh_memo, k))) do
       ShOut(a, n) -> o_copy(NativeArray.make_u8(Strata.Size.of(n), 0), a, 0, 0, n)
     end
   end
@@ -441,14 +640,46 @@ mod Strata.Shapes do
   end
   pfn s8(b : NativeU8Arr, p : Int) : Int do s4(b, p + 4) * 4294967296 + g4(b, p) end
 
+  -- a settled record of chunk k from p (after its kind and id): the shape and where it ends
+  pfn settled_in(s : Shapes, k : Strata.Coord.Key, b : NativeU8Arr, len : Int, p : Int) : Result((Strata.Shape.Shape, Int), String) do
+    if p + 32 > len do Err("shapes: a settled record runs past the end")
+    else
+      let vs = g4(b, p)
+      let f = fn i -> Strata.Savefile.float32_of(g4(b, p + 16 + 4 * i))
+      let x = f(0)
+      let y = f(1)
+      let z = f(2)
+      let qw = f(3)
+      let n2 = x *. x +. y *. y +. z *. z +. qw *. qw
+      -- (what is not a number fails both comparisons)
+      let turned = if n2 > 0.9999 do n2 < 1.0001 else false end
+      if vs < 1 do Err("shapes: a voxel size of 0")
+      -- (bodies' voxels are never larger than the world's, and a box of kilometres would be asked about chunk by chunk)
+      else if vs > um(s.sh_scale) do Err("shapes: a settled record's voxels are larger than the world's")
+      else if !turned do Err("shapes: a settled record's rotation is none")
+      else
+        match Shp.decode(b, p + 32) do
+          Err(e) -> Err(e)
+          Ok((g, p2)) ->
+            let at = fn (o, c) -> chunk_corner(s, c) +. int_to_float(s4(b, p + o)) /. 1000000.0
+            Ok((Shp.posed(g, int_to_float(vs) /. 1000000.0, at(4, Strata.Coord.kx(k)), at(8, Strata.Coord.ky(k)), at(12, Strata.Coord.kz(k)), Strata.Math.Quat.Quat(x, y, z, qw)), p2))
+        end
+      end end end
+    end
+  end
   -- n records from p: the records and where they end
-  pfn memos_in(b : NativeU8Arr, len : Int, p : Int, n : Int, acc : List(ShMemo)) : Result((List(ShMemo), Int), String) do
+  pfn memos_in(s : Shapes, k : Strata.Coord.Key, b : NativeU8Arr, len : Int, p : Int, n : Int, acc : List(ShMemo)) : Result((List(ShMemo), Int), String) do
     if n <= 0 do Ok((List.reverse(acc), p))
     else if p + 9 > len do Err("shapes: a record runs past the end")
     else
       let kind = NativeArray.get_u8(b, p)
       let h = s8(b, p + 1)
-      if kind == 0 do memos_in(b, len, p + 9, n - 1, Cons(ShGone(h), acc))
+      if kind == 0 do memos_in(s, k, b, len, p + 9, n - 1, Cons(ShGone(h), acc))
+      else if kind == 2 do
+        match settled_in(s, k, b, len, p + 9) do
+          Ok((sp, p2)) -> memos_in(s, k, b, len, p2, n - 1, Cons(ShSettled(h, sp), acc))
+          Err(e) -> Err(e)
+        end
       else if kind != 1 do Err("shapes: record kind " ++ int_to_string(kind))
       else if p + 13 > len do Err("shapes: a carved record runs past the end")
       else
@@ -456,34 +687,34 @@ mod Strata.Shapes do
         if um < 1 do Err("shapes: a voxel size of 0")
         else
           match Shp.decode(b, p + 13) do
-            Ok((g, p2)) -> memos_in(b, len, p2, n - 1, Cons(ShCarved(h, g, int_to_float(um) /. 1000000.0), acc))
+            Ok((g, p2)) -> memos_in(s, k, b, len, p2, n - 1, Cons(ShCarved(h, g, int_to_float(um) /. 1000000.0), acc))
             Err(e) -> Err(e)
           end
         end
-      end end end
+      end end end end
     end end
   end
-  pfn chunks_in(b : NativeU8Arr, len : Int, p : Int, n : Int, acc : List((Strata.Coord.Key, List(ShMemo)))) : Result(List((Strata.Coord.Key, List(ShMemo))), String) do
+  pfn chunks_in(s : Shapes, b : NativeU8Arr, len : Int, p : Int, n : Int, acc : List((Strata.Coord.Key, List(ShMemo)))) : Result(List((Strata.Coord.Key, List(ShMemo))), String) do
     if n <= 0 do Ok(List.reverse(acc))
     else if p + 14 > len do Err("shapes: a chunk's memory runs past the end")
     else
-      match memos_in(b, len, p + 14, g2(b, p + 12), Nil) do
-        Ok((ms, p2)) -> chunks_in(b, len, p2, n - 1, Cons((Strata.Coord.key(s4(b, p), s4(b, p + 4), s4(b, p + 8)), ms), acc))
+      match memos_in(s, Strata.Coord.key(s4(b, p), s4(b, p + 4), s4(b, p + 8)), b, len, p + 14, g2(b, p + 12), Nil) do
+        Ok((ms, p2)) -> chunks_in(s, b, len, p2, n - 1, Cons((Strata.Coord.key(s4(b, p), s4(b, p + 4), s4(b, p + 8)), ms), acc))
         Err(e) -> Err(e)
       end
     end end
   end
-  pfn decode(b : NativeU8Arr) : Result(List((Strata.Coord.Key, List(ShMemo))), String) do
+  pfn decode(s : Shapes, b : NativeU8Arr) : Result(List((Strata.Coord.Key, List(ShMemo))), String) do
     let len = NativeArray.length_u8(b)
     if len < 8 do Err("shapes: too short")
     else if NativeArray.get_u8(b, 0) != 83 || NativeArray.get_u8(b, 1) != 72 || NativeArray.get_u8(b, 2) != 80 do Err("shapes: not a shapes memory")
-    else if NativeArray.get_u8(b, 3) != 1 do Err("shapes: version " ++ int_to_string(NativeArray.get_u8(b, 3)))
-    else chunks_in(b, len, 8, g4(b, 4), Nil) end end end
+    else if NativeArray.get_u8(b, 3) != 1 && NativeArray.get_u8(b, 3) != 2 do Err("shapes: version " ++ int_to_string(NativeArray.get_u8(b, 3)))
+    else chunks_in(s, b, len, 8, g4(b, 4), Nil) end end end
   end
 
   doc "Take in a region's memory as `take_dirty` wrote it: each chunk it names gets that memory unless it has some already, and a chunk whose props stand is stood again by it. Bytes that do not decode change nothing, are counted (`refused`) and answer why."
   fn adopt(s : Shapes needs capture, b : NativeU8Arr) : (Result(Shapes, String) needs capture) needs capture do
-    match decode(b) do
+    match decode(s, b) do
       Err(e) -> Err(e)
       Ok(cs) ->
         Ok(List.fold_left(cs, s, fn (acc, c) ->
@@ -505,6 +736,6 @@ mod Strata.Shapes do
     end
   end
 
-  doc "How many props the memory holds something about."
+  doc "How many props and settled shapes the memory holds something about."
   fn remembered(s : Shapes needs capture) : Int do So.fold(s.sh_memo, 0, fn (acc, _, ms) -> acc + List.length(ms)) end
 end

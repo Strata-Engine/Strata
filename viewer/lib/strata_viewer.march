@@ -1923,9 +1923,12 @@ mod StrataViewer do
 
   -- ── Shapes in the frame ──────────────────────────────────────────────────
   -- loose parts handed to physics as falling bodies
+  pfn falling(p : Strata.Physics.Physics, loose : List(Strata.Shape.Shape)) : Strata.Physics.Physics do
+    List.fold_left(loose, p, fn (q, sp) -> match Strata.Physics.add_shape(q, sp, Strata.Physics.dynamic()) do (q2, _) -> q2 end)
+  end
   pfn shapes_fall(m : Sim, loose : List(Strata.Shape.Shape)) : Sim do
     match m do
-      Sim(s, f, p) -> Sim(s, f, List.fold_left(loose, p, fn (q, sp) -> match Strata.Physics.add_shape(q, sp, Strata.Physics.dynamic()) do (q2, _) -> q2 end))
+      Sim(s, f, p) -> Sim(s, f, falling(p, loose))
     end
   end
   -- the nearest standing shape along the camera's ray, if it is nearer than the world: its id and where the ray meets it (metres)
@@ -1959,6 +1962,17 @@ mod StrataViewer do
         match Strata.Shapes.unrooted(sh2, w, Strata.Edit.outcome_of(w, Nil, Cons(Strata.Edit.box_change(vx - 7, vy - 7, vz - 7, vx + 7, vy + 7, vz + 7, 0), Nil))) do
           (sh3, loose) -> (sh3, shapes_fall(m2, loose))
         end
+    end
+  end
+  -- twice a second the fallen parts that have come to rest stand as shapes, and settled shapes that nothing holds (a save made while one fell) fall on
+  pfn shapes_rest(sh : Strata.Shapes.Shapes, p : Strata.Physics.Physics, w : Strata.World.World, frame : Int) : (Strata.Shapes.Shapes, Strata.Physics.Physics) do
+    if Strata.Shapes.proto_count(sh) == 0 do (sh, p)
+    else
+      match Strata.Shapes.woken(sh, w) do
+        (sh1, loose) ->
+          let p1 = falling(p, loose)
+          if frame % 30 == 0 do Strata.Shapes.settle(sh1, p1, w, Strata.Physics.resting(p1)) else (sh1, p1) end
+      end
     end
   end
   -- a scripted run stands every loaded chunk's props before its first frame, so its pictures do not depend on how busy the workers are
@@ -3109,14 +3123,31 @@ mod StrataViewer do
     end
   end
   -- on quit: the walker's pose as player 0, loose bodies settled into the world, everything written and waited for, the lock released
+  -- what is still falling when the game quits is stood where it is, to be saved; it falls on after the load
+  pfn store_falling(st : Strata.Save.SaveStore, rig : PhysRig) : (Strata.Save.SaveStore, Strata.Physics.Physics) do
+    match rig do
+      PhysRig(p, _, _, _, _, _, sh) ->
+        if Strata.Shapes.proto_count(sh) == 0 do (st, p)
+        else
+          match Strata.Shapes.settle_moving(sh, p, Strata.Physics.fine_bodies(p)) do
+            (sh2, p2) ->
+              match store_shapes(Some(st), sh2) do
+                (Some(st2), _) -> (st2, p2)
+                (None, _) -> (st, p2)
+              end
+          end
+        end
+    end
+  end
   pfn store_close(sv : Option(Strata.Save.SaveStore), s : Strata.Stream.Stream, rig : PhysRig, cam : Cam) : Strata.Stream.Stream do
     match sv do
       None -> s
-      Some(st) ->
+      Some(st0) ->
         match cam do
           Cam(x, y, z, yaw, pitch, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) ->
             match rig do
-              PhysRig(p, _, me, _, _, _, _) ->
+              PhysRig(_, _, me, _, _, _, _) ->
+                let (st, p) = store_falling(st0, rig)
                 let (st2, s2, _) = Strata.Save.flush(Strata.Save.set_player(st, 0, pose_bytes(x, y, z, yaw, pitch)), s, p, None, Cons(me, Nil))
                 let (dirty, _, failed, aside) = Strata.Save.stats(st2)
                 Authority.must(println("save: world hash " ++ int_to_string(Strata.Stream.world_hash(s2)) ++ "; " ++ int_to_string(List.length(Strata.Save.edited_keys(st2))) ++ " edited chunks on disk; " ++ int_to_string(Strata.Save.reads(st2)) ++ " region files read; still dirty " ++ int_to_string(dirty) ++ ", writes failed " ++ int_to_string(failed) ++ ", files set aside " ++ int_to_string(aside) ++ (if Strata.Save.reason(st2) == "" do "" else " (" ++ Strata.Save.reason(st2) ++ ")" end)))
@@ -3354,10 +3385,10 @@ mod StrataViewer do
             (sl3a, sim2, sync_ms, bodies_ms) ->
               -- only with props: a reader is kept from its first take, and without props there is nothing to keep
               let (shp2, s3) = if Strata.Shapes.proto_count(shp1) > 0 do Strata.Shapes.sync(shp1, Strata.Sim.stream(sim2)) else (shp1, Strata.Sim.stream(sim2)) end
-              let (svs, shp3) = store_shapes(sv, shp2)
+              let (shp2r, pd) = shapes_rest(shp2, Strata.Sim.physics(sim2), Strata.Stream.world(s3), frame)
+              let (svs, shp3) = store_shapes(sv, shp2r)
               let (sl3, shp4) = Strata.Render.shapes(sl3a, shp3)
-              let _props = if scripted && frame == frames - 4 && Strata.Shapes.proto_count(shp4) > 0 do Authority.must(println("shapes: " ++ int_to_string(Strata.Shapes.count(shp4)) ++ " standing, " ++ int_to_string(Strata.Shapes.pending(shp4)) ++ " chunks still listing, " ++ int_to_string(Strata.Shapes.remembered(shp4)) ++ " remembered; renderer slots " ++ int_to_string(Strata.Render.used(sl3)))) else () end
-              let pd = Strata.Sim.physics(sim2)
+              let _props = if scripted && frame == frames - 4 && Strata.Shapes.proto_count(shp4) > 0 do Authority.must(println("shapes: " ++ int_to_string(Strata.Shapes.count(shp4)) ++ " standing, " ++ int_to_string(Strata.Shapes.pending(shp4)) ++ " chunks still listing, " ++ int_to_string(Strata.Shapes.remembered(shp4)) ++ " remembered, " ++ int_to_string(List.length(Strata.Physics.fine_bodies(pd))) ++ " loose; renderer slots " ++ int_to_string(Strata.Render.used(sl3)))) else () end
               let job2 = Strata.Sim.fluid_job(sim2)
               let pjob2 = Strata.Sim.physics_job(sim2)
               let rig2 = PhysRig(pd, pjob2, me, ckey, sc, tz, shp4)

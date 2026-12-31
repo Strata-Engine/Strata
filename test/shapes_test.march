@@ -261,6 +261,169 @@ mod Strata.Test.Shapes do
     end
   end
 
+  -- the first post's top, cut loose and lying turned a quarter over and a little askew at (x, y, z), asleep in physics
+  pfn lying(x : Float, y : Float, z : Float) : (Strata.Shapes.Shapes, Strata.Physics.Physics, Int) do
+    match cut(stood()) do
+      (s2, loose_, _, _) ->
+        let g = match loose_ do
+          Cons(top, _) -> Shp.grid(top)
+          Nil -> Bg.grid(1, 1, 1)
+        end
+        let q = Strata.Math.Quat.mul(Strata.Math.Quat.from_axis_angle(0.0, 1.0, 0.0, 0.3), Strata.Math.Quat.from_axis_angle(0.0, 0.0, 1.0, 1.5707963267948966))
+        match Ph.add_shape(Ph.new(reg(), Ph.config()), Shp.make(g, 0.25, x, y, z, q, 2), Ph.dynamic()) do (p, id) -> (s2, p, id) end
+    end
+  end
+  pfn same_shape(a : Option(Strata.Shape.Shape), b : Option(Strata.Shape.Shape)) : Bool do
+    match (a, b) do
+      (Some(p), Some(q)) ->
+        let r1 = Shp.rotation(p)
+        let r2 = Shp.rotation(q)
+        Shp.corner_x(p) == Shp.corner_x(q) && Shp.corner_y(p) == Shp.corner_y(q) && Shp.corner_z(p) == Shp.corner_z(q) && Shp.voxel(p) == Shp.voxel(q)
+          && Strata.Math.Quat.x(r1) == Strata.Math.Quat.x(r2) && Strata.Math.Quat.y(r1) == Strata.Math.Quat.y(r2) && Strata.Math.Quat.z(r1) == Strata.Math.Quat.z(r2) && Strata.Math.Quat.w(r1) == Strata.Math.Quat.w(r2)
+          && Shp.voxel_count(Shp.grid(p)) == Shp.voxel_count(Shp.grid(q)) && Bg.size_y(Shp.grid(p)) == Bg.size_y(Shp.grid(q))
+      _ -> false
+    end
+  end
+  pfn last_id(s : Strata.Shapes.Shapes) : Int do List.fold_left(Shs.ids_in(s, Cd.key(0, 0, 0)), -1, fn (_, i) -> i) end
+  pfn bytes_of(s : Strata.Shapes.Shapes) : NativeU8Arr do
+    match Shs.take_dirty(s) do
+      (_, Cons((_, b), _)) -> b
+      _ -> NativeArray.make_u8(1, 0)
+    end
+  end
+  pfn patched(b : NativeU8Arr, at : Int, v : Int) : NativeU8Arr do
+    List.fold_left(List.range(0, NativeArray.length_u8(b)), NativeArray.make_u8(Strata.Size.of(NativeArray.length_u8(b)), 0), fn (a, i) -> NativeArray.set_u8(a, i, if i == at do v else NativeArray.get_u8(b, i) end))
+  end
+  pfn stepped(p : Strata.Physics.Physics, w : Strata.World.World, n : Int) : Strata.Physics.Physics do
+    if n <= 0 do p
+    else
+      match Ph.step_world(p, w, Cons((0.0, 0.0, 0.0), Nil)) do (p2, _) -> stepped(p2, w, n - 1) end
+    end
+  end
+
+  describe "Shapes settled" do
+    test "a body at rest on the ground stands as a shape where it lies, and comes back the same from the saved bytes" do
+      match lying(20.0, 0.0, 8.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do
+            (s2, p2) ->
+              Test.assert_true(!Ph.exists(p2, id), "physics has let it go")
+              Test.assert_eq_int(Shs.count(s2), 3, "the foot, the other post and the top")
+              let mine = last_id(s2)
+              Test.assert_true(Shs.settled(s2, mine) && Shs.proto_of(s2, mine) == -1 && !Shs.settled(s2, first_id(s2)), "settled, with its own grid")
+              Test.assert_eq_int(Shs.remembered(s2), 2, "the cut post and the settled top")
+              match (Ph.shape_of(p, id), Shs.shape(s2, mine)) do
+                (Some(a), Some(b)) -> Test.assert_true(near(Shp.corner_x(a), Shp.corner_x(b), 0.000001) && near(Shp.corner_z(a), Shp.corner_z(b), 0.000001) && near(Strata.Math.Quat.y(Shp.rotation(a)), Strata.Math.Quat.y(Shp.rotation(b)), 0.0000002), "where it lay")
+                _ -> Test.assert_true(false, "both shapes")
+              end
+              let b = bytes_of(s2)
+              Test.assert_eq_int(NativeArray.get_u8(b, 3), 2, "version 2")
+              match Shs.adopt(fresh(), b) do
+                Ok(f) ->
+                  let back = Shs.add_chunk(f, Cd.key(0, 0, 0), two_posts())
+                  Test.assert_eq_int(Shs.count(back), 3, "three stand after a load")
+                  Test.assert_true(same_shape(Shs.shape(back, last_id(back)), Shs.shape(s2, mine)), "the same grid at the very same pose")
+                Err(e) -> Test.assert_true(false, e)
+              end
+              let again = Shs.add_chunk(Shs.add_chunk(Shs.drop_chunk(s2, Cd.key(0, 0, 0)), Cd.key(0, 0, 0), two_posts()), Cd.key(0, -1, 0), Nil)
+              Test.assert_true(Shs.count(again) == 3 && same_shape(Shs.shape(again, last_id(again)), Shs.shape(s2, mine)), "and after the chunk left and came back")
+              match Shs.woken(again, ground()) do (_, up) -> Test.assert_eq_int(List.length(up), 0, "held, it stays") end
+          end
+      end
+    end
+    test "a body that lies on nothing stays a body; stood for a save, it falls on after the load" do
+      match lying(20.0, 6.0, 8.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do (s2, p2) -> Test.assert_true(Ph.exists(p2, id) && Shs.count(s2) == 2, "in the air: a body") end
+          match Shs.settle_moving(s, p, Ph.fine_bodies(p)) do
+            (s3, p3) ->
+              Test.assert_true(!Ph.exists(p3, id) && Shs.count(s3) == 3, "stood where it is")
+              match Shs.adopt(fresh(), bytes_of(s3)) do
+                Err(e) -> Test.assert_true(false, e)
+                Ok(f) ->
+                  let k0 = Cd.key(0, 0, 0)
+                  let alone = Shs.add_chunk(f, k0, two_posts())
+                  match Shs.woken(alone, ground()) do
+                    (s4, up) ->
+                      Test.assert_true(List.length(up) == 1 && Shs.count(s4) == 2 && Shs.remembered(s4) == 1, "it falls again and is forgotten")
+                      match Shs.woken(s4, ground()) do (_, more) -> Test.assert_eq_int(List.length(more), 0, "once") end
+                  end
+              end
+          end
+      end
+    end
+    test "a settled shape whose ground is dug away is a body again, and is not remembered" do
+      match lying(20.0, 0.0, 8.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do
+            (s2, _) ->
+              let o = Ed.fill_box(ground(), 14, -2, 4, 24, -1, 12, 0)
+              match Shs.unrooted(s2, Ed.world(o), o) do
+                (s3, loose_) ->
+                  Test.assert_eq_int(List.length(loose_), 1, "one falls")
+                  Test.assert_eq_int(Shs.remembered(s3), 1, "only the cut post is remembered")
+              end
+          end
+      end
+    end
+    test "a settled shape lying on a post comes loose when the post is cut away under it" do
+      -- askew across the second post's top, 4 m up
+      match lying(11.5, 4.0, 4.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do
+            (s2, p2) ->
+              Test.assert_true(!Ph.exists(p2, id) && Shs.count(s2) == 3, "held by the post")
+              match Shs.carve_sphere(s2, ground(), 10.25, 1.25, 4.25, 0.3) do
+                (s3, loose_, _, _) ->
+                  Test.assert_eq_int(List.length(loose_), 2, "the post's top and what lay on it")
+                  Test.assert_eq_int(Shs.count(s3), 2, "two feet stand")
+              end
+          end
+      end
+    end
+    test "a trunk that falls and comes to rest is listed as resting, and settles" do
+      match lying(20.0, 1.0, 8.0) do
+        (s, p, id) ->
+          let w = ground()
+          let p2 = stepped(p, w, 300)
+          Test.assert_true(match Ph.resting(p2) do
+            Cons(i, Nil) -> i == id
+            _ -> false
+          end, "asleep on the ground")
+          match Shs.settle(s, p2, w, Ph.resting(p2)) do (s2, p3) -> Test.assert_true(Shs.count(s2) == 3 && List.is_empty(Ph.ids(p3)), "stood, and physics holds nothing") end
+      end
+    end
+    test "a version 1 memory still reads, and hostile bytes are refused" do
+      match cut(stood()) do
+        (s1, _, _, _) ->
+          match Shs.adopt(fresh(), patched(bytes_of(s1), 3, 1)) do
+            Ok(f) -> Test.assert_eq_int(Shs.remembered(f), 1, "version 1")
+            Err(e) -> Test.assert_true(false, e)
+          end
+      end
+      match lying(20.0, 0.0, 8.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do
+            (s2, _) ->
+              let b = bytes_of(s2)
+              let n = NativeArray.length_u8(b)
+              Test.assert_true(Result.is_err(Shs.adopt(fresh(), patched(b, 3, 3))), "version 3")
+              -- no cut and no changed byte panics; a cut is always refused
+              let cuts = List.filter(List.range(0, n), fn k -> !Result.is_err(Shs.adopt(fresh(), List.fold_left(List.range(0, k), NativeArray.make_u8(Strata.Size.of(k), 0), fn (a, i) -> NativeArray.set_u8(a, i, NativeArray.get_u8(b, i))))))
+              Test.assert_eq_int(List.length(cuts), 0, "cut short anywhere")
+              -- the settled record is the newest, so the first: its rotation's bytes are 8 + 14 + 9 + 16 on
+              Test.assert_true(Result.is_err(Shs.adopt(fresh(), patched(patched(b, 50, 127), 49, 255))), "a rotation that is not a number")
+              Test.assert_true(Result.is_err(Shs.adopt(fresh(), patched(b, 34, 255))), "voxels of kilometres")
+              let stoodup = List.filter(List.range(0, n), fn k -> match Shs.adopt(fresh(), patched(b, k, 255)) do
+                Ok(f) -> (match Shs.woken(Shs.add_chunk(f, Cd.key(0, 0, 0), two_posts()), ground()) do (s9, _) -> Shs.count(s9) < 0 end)
+                Err(_) -> false
+              end)
+              Test.assert_eq_int(List.length(stoodup), 0, "any byte changed: refused or stood, never a panic")
+          end
+      end
+    end
+  end
+
   describe "Shapes in step with chunks" do
     test "a loaded chunk's props are listed by the generator and stood; an unloaded chunk's leave" do
       let w = ground()

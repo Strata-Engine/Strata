@@ -34,6 +34,9 @@ mod Strata.Shape do
     VxShape(g, vs, x, y, z, Qt.normalize(q), if mode == 1 do 1 else if mode == 2 do 2 else 0 end end)
   end
 
+  doc "A fixed shape as `make` makes it, its rotation q taken bit for bit and not made unit again: for a pose read from a file, which must stand as it stood when it was written. q must be of length 1 as near as 32-bit floats hold it."
+  fn posed(g : Strata.Body.Grid, vs : Float, x : Float, y : Float, z : Float, q : Strata.Math.Quat.Quat) : Shape do VxShape(g, vs, x, y, z, q, 0) end
+
   fn grid(s : Shape) : Strata.Body.Grid do match s do VxShape(g, _, _, _, _, _, _) -> g end end
   doc "Metres a voxel."
   fn voxel(s : Shape) : Float do match s do VxShape(_, v, _, _, _, _, _) -> v end end
@@ -337,6 +340,40 @@ mod Strata.Shape do
     if ws <= 0.0 do false else held_go(r, w, s, g, ws, Bg.size_x(g), Bg.size_y(g), Bg.size_z(g), 0, 0, 0) end
   end
 
+  -- does [hit] hold for the point one voxel straight down from the middle of any colliding voxel?
+  pfn rests_go(r : Strata.Blocks.Registry, s : Shape, a : NativeI32Arr, sx : Int, sy : Int, vs : Float, hit : (Float, Float, Float) -> Bool, i : Int, n : Int) : Bool do
+    if i >= n do false
+    else if !Strata.Blocks.collides(r, NativeArray.get_i32(a, i)) do rests_go(r, s, a, sx, sy, vs, hit, i + 1, n)
+    else
+      match point(s, int_to_float(i % sx) +. 0.5, int_to_float((i / sx) % sy) +. 0.5, int_to_float(i / (sx * sy)) +. 0.5) do
+        (x, y, z) -> if hit((x, y -. vs, z)) do true else rests_go(r, s, a, sx, sy, vs, hit, i + 1, n) end
+      end
+    end end
+  end
+  doc "Does s, however it is turned, lie on something: does [hit] hold for a world point (metres) one of its voxels straight down from the middle of a colliding voxel? A cube on its corner has its middle 0.87 of a side over the ground, so a shape that lies on the ground at any angle does."
+  fn rests_on(r : Strata.Blocks.Registry, s : Shape, hit : (Float, Float, Float) -> Bool needs capture) : Bool needs capture do
+    let g = grid(s)
+    rests_go(r, s, Bg.ids(g), Bg.size_x(g), Bg.size_y(g), voxel(s), hit, 0, Bg.size_x(g) * Bg.size_y(g) * Bg.size_z(g))
+  end
+  doc "Is the world point (x, y, z) metres in a colliding voxel of s?"
+  fn solid_at(r : Strata.Blocks.Registry, s : Shape, x : Float, y : Float, z : Float) : Bool do
+    match s do
+      VxShape(g, vs, cx, cy, cz, q, _) ->
+        let qi = Qt.conjugate(q)
+        let dx = x -. cx
+        let dy = y -. cy
+        let dz = z -. cz
+        Strata.Blocks.collides(r, Bg.grid_get(g, fl(rot_x(qi, dx, dy, dz) /. vs), fl(rot_y(qi, dx, dy, dz) /. vs), fl(rot_z(qi, dx, dy, dz) /. vs)))
+    end
+  end
+  pfn upright(q : Strata.Math.Quat.Quat) : Bool do absf(Qt.x(q)) < 0.000001 && absf(Qt.y(q)) < 0.000001 && absf(Qt.z(q)) < 0.000001 end
+  doc "Does world w (voxels of [ws] metres) keep s where it is? An upright shape by the rule of `held`; one that is turned, as a fallen trunk is, by lying on a colliding world voxel (`rests_on`), since its own bottom may face anywhere."
+  fn stays(r : Strata.Blocks.Registry, w : Strata.World.World needs capture, s : Shape, ws : Float) : Bool needs capture do
+    if ws <= 0.0 do false
+    else if upright(rotation(s)) do held(r, w, s, ws)
+    else rests_on(r, s, fn p -> match p do (x, y, z) -> Strata.Blocks.collides(r, Strata.World.get_block(w, fl(x /. ws), fl(y /. ws), fl(z /. ws))) end) end end
+  end
+
   doc "The fewest colliding voxels a loose part has: smaller parts are crumbs, counted and dropped. 8, as physics' fragments."
   fn min_part() : Int do 8 end
 
@@ -377,14 +414,14 @@ mod Strata.Shape do
   doc "How many loose parts were smaller than `min_part()` and were dropped."
   fn crumbs(p : Parted) : Int do match p do VxParted(_, _, c) -> c end end
 
-  doc "s split into what the ground of world w (voxels of [ws] metres) still holds and what it does not. The grid's face-connected parts of colliding voxels (`Strata.Body.split`) are each asked `held`: the held ones together are the standing shape, at s's pose in a grid of s's size; every other part of at least `min_part()` colliding voxels is a loose shape in dynamic mode, in its own bounding box, where it was. Voxels that do not collide belong to no part and are dropped. A shape of one part that is held comes back as it is, its grid untouched."
+  doc "s split into what the ground of world w (voxels of [ws] metres) still holds and what it does not. The grid's face-connected parts of colliding voxels (`Strata.Body.split`) are each asked `stays` (`held`, for a shape that is not turned): the held ones together are the standing shape, at s's pose in a grid of s's size; every other part of at least `min_part()` colliding voxels is a loose shape in dynamic mode, in its own bounding box, where it was. Voxels that do not collide belong to no part and are dropped. A shape of one part that is held comes back as it is, its grid untouched."
   fn parts(r : Strata.Blocks.Registry, w : Strata.World.World needs capture, s : Shape, ws : Float) : Parted needs capture do
     let g = grid(s)
     let sx = Bg.size_x(g)
     let sy = Bg.size_y(g)
     let sz = Bg.size_z(g)
     let ps = Bg.split(r, g)
-    let judged = List.map(ps, fn pc -> (pc, held(r, w, part_shape(s, pc), ws)))
+    let judged = List.map(ps, fn pc -> (pc, stays(r, w, part_shape(s, pc), ws)))
     let kept = List.filter(judged, fn j -> match j do (_, h) -> h end)
     let free = List.filter(judged, fn j -> match j do (_, h) -> !h end)
     let big = List.filter(free, fn j -> match j do ((pg, _, _, _), _) -> Bg.solid_count(r, pg) >= min_part() end)
