@@ -8,8 +8,8 @@
 --   zones   yes or no for a column: region ids, a band of a field, a ring
 --           around sites, and all, any and not of other zones;
 --   shapes  the things placed: block ids, or templates, a variant each;
---   layers  what is placed, by which placer (cover, scatter, site), under
---           which rule.
+--   layers  what is placed, by which placer (cover, scatter, site, and
+--           hang on ceilings), under which rule.
 --
 -- A rule is data: a base density per square metre times a curve of each of
 -- some fields, passing only inside some zones and outside others.
@@ -36,12 +36,14 @@ mod Strata.Population do
   opaque type PopShapesDecl = PdBlocks(String, List(Int)) | PdTemplates(String, List(Strata.Template.Template))
   -- shape set, zone, a weight per variant
   opaque type PopWeightsDecl = PdWeights(String, String, List(Float))
-  opaque type PopLayerDecl = PdLayerCover(String, String, PopRule, Int) | PdLayerScatter(String, String, PopRule, Float, Float, Int) | PdLayerSite(String, String, List(PopSite), Float, Int)
+  opaque type PopLayerDecl = PdLayerCover(String, String, PopRule, Int) | PdLayerScatter(String, String, PopRule, Float, Float, Int) | PdLayerSite(String, String, List(PopSite), Float, Int) | PdLayerGrow(String, String, PopRule, Int, PopGrowth)
+  -- how a growth layer grows. hang: the shape set of the tips (empty for none), the shortest and longest run in voxels (both 0 for templates)
+  opaque type PopGrowth = PdHang(String, Int, Int)
 
   -- each list newest first; freeze reverses them
-  -- pp_props: (layer, shape set) from props
+  -- pp_props: (layer, shape set) from props; pp_ceilings: from ground_ceilings
   -- pp_seen: (layer, level) from seen_to; pp_ranks: (shape set, rank) from ranks; pp_on: (layer, block ids) from cover_on; pp_between: (layer, lo, hi) from cover_between
-  ptype PopData = { pp_fields : List(PopFieldDecl), pp_zones : List(PopZoneDecl), pp_shapes : List(PopShapesDecl), pp_weights : List(PopWeightsDecl), pp_layers : List(PopLayerDecl), pp_seen : List((String, Int)), pp_ranks : List((String, NativeIntArr)), pp_on : List((String, List(Int))), pp_between : List((String, Float, Float)), pp_props : List((String, String)) }
+  ptype PopData = { pp_fields : List(PopFieldDecl), pp_zones : List(PopZoneDecl), pp_shapes : List(PopShapesDecl), pp_weights : List(PopWeightsDecl), pp_layers : List(PopLayerDecl), pp_seen : List((String, Int)), pp_ranks : List((String, NativeIntArr)), pp_on : List((String, List(Int))), pp_between : List((String, Float, Float)), pp_props : List((String, String)), pp_ceilings : Bool }
   opaque type Pop = Pop(PopData)
   pfn popd(p : Pop) : PopData do match p do Pop(d) -> d end end
 
@@ -54,7 +56,9 @@ mod Strata.Population do
   opaque type PopShapes = PfBlocks(List(Int), List((Int, List(Float)))) | PfTemplates(List(Strata.Template.Template), List((Int, List(Float))))
   opaque type PopFrozenRule = PfRule(Float, List((Int, PopCurve)), List(Int), List(Int))
   -- shape set first; cover: rule, salt; scatter: rule, cell (m), jitter, salt; site: sites, margin (m), salt
-  opaque type PopLayer = PfLayerCover(Int, PopFrozenRule, Int) | PfLayerScatter(Int, PopFrozenRule, Float, Float, Int) | PfLayerSite(Int, List(PopSite), Float, Int)
+  opaque type PopLayer = PfLayerCover(Int, PopFrozenRule, Int) | PfLayerScatter(Int, PopFrozenRule, Float, Float, Int) | PfLayerSite(Int, List(PopSite), Float, Int) | PfLayerGrow(Int, PopFrozenRule, Int, PopGrown)
+  -- PopGrowth with its names as indices, -1 for none
+  opaque type PopGrown = PfHang(Int, Int, Int)
 
   -- fz_seen: each layer's declared seen_to level (run order), -1 for the default; fz_ranks: each shape set's rank array, empty for the default; fz_on: each layer's cover_on block ids (run order), empty for any block; fz_between: each layer's cover_between heights, (-inf, inf) for any
   ptype FrozenData = { fz_field_names : List(String), fz_fields : List(PopField), fz_zone_names : List(String), fz_zones : List(PopZone), fz_shape_names : List(String), fz_shapes : List(PopShapes), fz_layer_names : List(String), fz_layers : List(PopLayer), fz_ground : List(Int), fz_seen : List(Int), fz_ranks : List(NativeIntArr), fz_on : List(List(Int)), fz_between : List((Float, Float)), fz_props : List(Int) }
@@ -120,7 +124,7 @@ mod Strata.Population do
   -- Building
 
   doc "A population with nothing declared."
-  fn new() : Pop do Pop({ pp_fields: Nil, pp_zones: Nil, pp_shapes: Nil, pp_weights: Nil, pp_layers: Nil, pp_seen: Nil, pp_ranks: Nil, pp_on: Nil, pp_between: Nil, pp_props: Nil }) end
+  fn new() : Pop do Pop({ pp_fields: Nil, pp_zones: Nil, pp_shapes: Nil, pp_weights: Nil, pp_layers: Nil, pp_seen: Nil, pp_ranks: Nil, pp_on: Nil, pp_between: Nil, pp_props: Nil, pp_ceilings: false }) end
 
   pfn add_field(p : Pop, d : PopFieldDecl) : Pop do
     let q = popd(p)
@@ -222,6 +226,18 @@ mod Strata.Population do
   doc "A site layer: one instance at each site, the ground drawn up to it for margin metres around; hashed with salt."
   fn layer_site(p : Pop, name : String, shapes : String, sites : List(PopSite), margin : Float, salt : Int) : Pop do add_layer(p, PdLayerSite(name, shapes, sites, margin, salt)) end
 
+  doc "The game's Ground lists its ceilings: every chunk's `Strata.Populate.with_surfaces` holds the surfaces of both kinds of the chunk's rows and of `Strata.Populate.hang_rows` rows above them. freeze refuses a hang layer without this."
+  fn ground_ceilings(p : Pop) : Pop do
+    let q = popd(p)
+    Pop({ q with pp_ceilings: true })
+  end
+
+  doc "A hang layer: per ceiling, the rule's density (per square metre of ceiling) picks whether a run of the shape set's blocks hangs from it, lo..hi voxels long (1..32), hashed with salt. The last voxel of a run of its full length is a block of the shape set tip (its variant numbered as the run's, wrapped round), or the run's own block where tip is empty. A run stops at the first floor under it, without a tip."
+  fn layer_hang(p : Pop, name : String, blocks : String, tip : String, r : PopRule, lo : Int, hi : Int, salt : Int) : Pop do add_layer(p, PdLayerGrow(name, blocks, r, salt, PdHang(tip, lo, hi))) end
+
+  doc "A hang layer of templates: as layer_hang, but what hangs is a template of the shape set, by its top row, centred on the ceiling's column and turned by the hash. It writes only into air above the first floor under it. No template may be over 32 voxels high."
+  fn layer_hang_shapes(p : Pop, name : String, shapes : String, r : PopRule, salt : Int) : Pop do add_layer(p, PdLayerGrow(name, shapes, r, salt, PdHang("", 0, 0))) end
+
   doc "The coarsest level the layer named layer is placed at, 0..16 (a level-L chunk's voxels are 2^L of level 0's). Without it a scatter or site layer of templates is placed down to the coarsest level at which its widest variant is still at least two coarse voxels across (seen_level), and a block layer (a cover layer, or any layer whose shape set holds blocks) at level 0 only; a block layer may not be given a level above 0. At most one per layer."
   fn seen_to(p : Pop, layer : String, level : Int) : Pop do
     let q = popd(p)
@@ -289,6 +305,7 @@ mod Strata.Population do
       PdLayerCover(n, _, _, _) -> n
       PdLayerScatter(n, _, _, _, _, _) -> n
       PdLayerSite(n, _, _, _, _) -> n
+      PdLayerGrow(n, _, _, _, _) -> n
     end
   end
   pfn layer_shapes(d : PopLayerDecl) : String do
@@ -296,6 +313,7 @@ mod Strata.Population do
       PdLayerCover(_, s, _, _) -> s
       PdLayerScatter(_, s, _, _, _, _) -> s
       PdLayerSite(_, s, _, _, _) -> s
+      PdLayerGrow(_, s, _, _, _) -> s
     end
   end
   pfn layer_rule(d : PopLayerDecl) : Option(PopRule) do
@@ -303,6 +321,7 @@ mod Strata.Population do
       PdLayerCover(_, _, r, _) -> Some(r)
       PdLayerScatter(_, _, r, _, _, _) -> Some(r)
       PdLayerSite(_, _, _, _, _) -> None
+      PdLayerGrow(_, _, r, _, _) -> Some(r)
     end
   end
   pfn rule_fields(r : PopRule) : List(String) do match r do PopRule(_, cs, _, _) -> List.map(cs, curve_field) end end
@@ -396,6 +415,7 @@ mod Strata.Population do
           Some(PdLayerScatter(_, _, _, cell, _, _)) ->
             let norm = Math.pi() *. r *. r /. (cell *. cell)
             fail_if(!radius_ok(norm), about1("field", n), "field " ++ q(n) ++ " counts layer " ++ q(l) ++ "'s instances within " ++ float_to_string(r) ++ " m over pi * radius^2 / cell^2 = " ++ float_to_string(norm) ++ "; that must be a number above 0 and finite, so the radius is too small or too large for a cell of " ++ float_to_string(cell) ++ " m")
+          Some(PdLayerGrow(_, _, _, _, _)) -> fail(about1("field", n), "field " ++ q(n) ++ " reads the cover of layer " ++ q(l) ++ ", which grows on a surface; only a cover, scatter or site layer has a cover")
           _ -> None
         end
       _ -> None
@@ -488,7 +508,36 @@ mod Strata.Population do
   -- a scatter cell: finite and at least 1/64 m (NaN fails), so a layer's candidate walk over a chunk stays bounded
   pfn cell_ok(c : Float) : Bool do if c >= 0.015625 do c < float_infinity() else false end end
 
-  pfn check_layer(fnames : List(String), znames : List(String), ss : List(PopShapesDecl), snames : List(String), d : PopLayerDecl) : Option(String) do
+  -- the tallest template of a shape set, in its own voxels; 0 for blocks or no such set
+  pfn tallest_named(ss : List(PopShapesDecl), n : String) : Int do
+    match List.find(ss, fn d -> shapes_name(d) == n) do
+      Some(PdTemplates(_, ts)) -> tallest(ts)
+      _ -> 0
+    end
+  end
+  pfn tallest(ts : List(Strata.Template.Template)) : Int do List.fold_left(ts, 0, fn (m, t) -> Math.max_int(m, Strata.Template.t_sy(t))) end
+
+  -- what hangs is at most this many voxels long: it is how far above a chunk its Ground must list ceilings
+  pfn longest() : Int do 32 end
+
+  pfn check_grow(who : String, s : String, ss : List(PopShapesDecl), snames : List(String), sname : String, ceilings : Bool, w : PopGrowth) : Option(String) do
+    let stamps = templates_named(ss, sname)
+    match w do
+      PdHang(tip, lo, hi) ->
+        -- layer_hang_shapes gives no length
+        let runs = lo != 0 || hi != 0
+        first_of([
+          fail_if(!ceilings, s, who ++ " hangs from ceilings, and the game says nothing of its Ground listing any (Strata.Population.ground_ceilings)"),
+          fail_if(runs && stamps, s, who ++ " hangs runs of shape set " ++ q(sname) ++ ", which holds templates; a run is of blocks"),
+          fail_if(!runs && !stamps, s, who ++ " hangs templates of shape set " ++ q(sname) ++ ", which holds blocks"),
+          fail_if(runs && (lo < 1 || hi < lo || hi > longest()), s, who ++ " has a length of " ++ int_to_string(lo) ++ ".." ++ int_to_string(hi) ++ "; it must be within 1..32, the shortest first"),
+          fail_if(tallest_named(ss, sname) > longest(), s, who ++ " hangs a template " ++ int_to_string(tallest_named(ss, sname)) ++ " voxels high; at most 32"),
+          if tip == "" do None else undeclared(who, s, "shape set", Cons(tip, Nil), snames) end,
+          fail_if(templates_named(ss, tip), s, who ++ " has tips of shape set " ++ q(tip) ++ ", which holds templates; a tip is a block")])
+    end
+  end
+
+  pfn check_layer(fnames : List(String), znames : List(String), ss : List(PopShapesDecl), snames : List(String), ceilings : Bool, d : PopLayerDecl) : Option(String) do
     let who = "layer " ++ q(layer_name(d))
     let s = about1("layer", layer_name(d))
     let shapes = undeclared(who, s, "shape set", Cons(layer_shapes(d), Nil), snames)
@@ -497,6 +546,7 @@ mod Strata.Population do
       PdLayerScatter(_, _, r, cell, jitter, _) ->
         first_of([shapes, check_rule(who, s, fnames, znames, r), fail_if(!cell_ok(cell), s, who ++ " has a cell of " ++ float_to_string(cell) ++ " m; it must be a finite number of metres, at least 1/64"), fail_if(if jitter < 0.0 do true else jitter > 0.6 end, s, who ++ " has a jitter of " ++ float_to_string(jitter) ++ ", outside 0..0.6")])
       PdLayerSite(_, _, sites, margin, _) -> first_of([shapes, fail_if(!metres_ok(margin), s, who ++ " has a margin of " ++ float_to_string(margin) ++ "; it must be a number of metres, 0 or more and finite"), check_sites(who, s, sites), first_some(sites, fn st -> fail_if(index_far(site_index(st)), s, who ++ " has a site index of " ++ int_to_string(site_index(st)) ++ "; it must be within -2^40..2^40"))])
+      PdLayerGrow(_, sname, r, _, w) -> first_of([shapes, check_rule(who, s, fnames, znames, r), check_grow(who, s, ss, snames, sname, ceilings, w)])
     end
   end
 
@@ -509,6 +559,12 @@ mod Strata.Population do
       _ -> !templates_named(ss, layer_shapes(d))
     end
   end
+  pfn grows(d : PopLayerDecl) : Bool do
+    match d do
+      PdLayerGrow(_, _, _, _, _) -> true
+      _ -> false
+    end
+  end
   pfn seen_name(e : (String, Int)) : String do match e do (n, _) -> n end end
   pfn check_seen(ls : List(PopLayerDecl), ss : List(PopShapesDecl), e : (String, Int)) : Option(String) do
     match e do
@@ -518,6 +574,7 @@ mod Strata.Population do
           None -> fail(about1("seen_to", n), "seen_to names undeclared layer " ++ q(n))
           Some(d) ->
             first_of([fail_if(if lvl < 0 do true else lvl > 16 end, about1("seen_to", n), who ++ " is level " ++ int_to_string(lvl) ++ "; it must be within 0..16"),
+                      fail_if(lvl > 0 && grows(d), about1("seen_to", n), who ++ " is level " ++ int_to_string(lvl) ++ ", but it grows on a surface, and growth is placed at level 0 only"),
                       fail_if(if lvl > 0 do block_layer(ss, d) else false end, about1("seen_to", n), who ++ " is level " ++ int_to_string(lvl) ++ ", but it places blocks of shape set " ++ q(layer_shapes(d)) ++ ", which are placed at level 0 only")])
         end
     end
@@ -806,7 +863,11 @@ mod Strata.Population do
       PdLayerCover(_, _, r, salt) -> PfLayerCover(s, compile_rule(fnames, znames, r), salt)
       PdLayerScatter(_, _, r, cell, jitter, salt) -> PfLayerScatter(s, compile_rule(fnames, znames, r), cell, jitter, salt)
       PdLayerSite(_, _, sites, margin, salt) -> PfLayerSite(s, sites, margin, salt)
+      PdLayerGrow(_, _, r, salt, w) -> PfLayerGrow(s, compile_rule(fnames, znames, r), salt, compile_grow(snames, w))
     end
+  end
+  pfn compile_grow(snames : List(String), w : PopGrowth) : PopGrown do
+    match w do PdHang(tip, lo, hi) -> PfHang(index_of(snames, tip), lo, hi) end
   end
 
   pfn band_field(d : PopZoneDecl) : List(String) do
@@ -876,7 +937,7 @@ mod Strata.Population do
     end
   end
 
-  doc "Checks the declarations and compiles them, or the first mistake found, naming the offender: a duplicate name within a kind; a field, zone, rule, weights or layer naming something undeclared; a ground slot outside 0..31; a noise period not above 0, a noise kind outside 0..3 or octaves outside 1..16; a shape set with no variants; a block id of 0 or below or above 65535; a cover layer on a shape set of templates; weights whose count is not the variant count, with a negative weight, or summing to 0; a second weights for one shape set and zone; a rule base below 0 or not a number; a curve with no points; a negative radius or margin; a cover radius not above 0, NaN or infinite; a cover field of a scatter layer whose pi * radius^2 / cell^2 is not above 0 or not finite; a site radius or site layer margin that is NaN or infinite; a site layer's site index outside -2^40..2^40; a cell that is not finite or is below 1/64 m; a jitter outside 0..0.6; a seen_to naming an undeclared layer, a level outside 0..16, a level above 0 for a block layer, or a second seen_to for a layer; ranks naming an undeclared shape set or a set of blocks, a rank below 0, or a second ranks for a set; cover_on naming an undeclared layer or one that is not a cover layer, no ids or an id outside 0..65535, or a second cover_on for a layer; cover_between naming an undeclared layer or one that is not a cover layer, lo not below hi (or NaN), or a second cover_between for a layer; curve fields or zones that refer to each other in a cycle; layers that read each other's cover in a cycle, through their rules or their shape sets' weights zones. Every message ends with a line naming the declaration at fault, which freeze_subject reads."
+  doc "Checks the declarations and compiles them, or the first mistake found, naming the offender: a duplicate name within a kind; a field, zone, rule, weights or layer naming something undeclared; a ground slot outside 0..31; a noise period not above 0, a noise kind outside 0..3 or octaves outside 1..16; a shape set with no variants; a block id of 0 or below or above 65535; a cover layer on a shape set of templates; weights whose count is not the variant count, with a negative weight, or summing to 0; a second weights for one shape set and zone; a rule base below 0 or not a number; a curve with no points; a negative radius or margin; a cover radius not above 0, NaN or infinite; a cover field of a scatter layer whose pi * radius^2 / cell^2 is not above 0 or not finite; a site radius or site layer margin that is NaN or infinite; a site layer's site index outside -2^40..2^40; a cell that is not finite or is below 1/64 m; a jitter outside 0..0.6; a seen_to naming an undeclared layer, a level outside 0..16, a level above 0 for a block layer, or a second seen_to for a layer; ranks naming an undeclared shape set or a set of blocks, a rank below 0, or a second ranks for a set; cover_on naming an undeclared layer or one that is not a cover layer, no ids or an id outside 0..65535, or a second cover_on for a layer; cover_between naming an undeclared layer or one that is not a cover layer, lo not below hi (or NaN), or a second cover_between for a layer; a hang layer without ground_ceilings, on a shape set of the other kind than it hangs, with a length outside 1..32 or a template over 32 voxels high, or with an undeclared tip or one of templates; a seen_to above 0 for a hang layer, or a cover field of one; curve fields or zones that refer to each other in a cycle; layers that read each other's cover in a cycle, through their rules or their shape sets' weights zones. Every message ends with a line naming the declaration at fault, which freeze_subject reads."
   fn freeze(p : Pop) : Result(Frozen, String) do
     let q = popd(p)
     let fs = List.reverse(q.pp_fields)
@@ -900,7 +961,7 @@ mod Strata.Population do
       first_some(ss, check_shapes),
       duplicate_weights(ws),
       first_some(ws, fn w -> check_weights(ss, znames, w)),
-      first_some(ls, fn d -> check_layer(fnames, znames, ss, snames, d)),
+      first_some(ls, fn d -> check_layer(fnames, znames, ss, snames, q.pp_ceilings, d)),
       first_some(fs, fn d -> check_cover_norm(ls, d)),
       duplicate("seen_to of a layer", "seen_to", List.map(seens, seen_name)),
       first_some(seens, fn e -> check_seen(ls, ss, e)),
@@ -1189,6 +1250,7 @@ mod Strata.Population do
     match fz_layer(f, i) do
       Some(PfLayerCover(_, r, _)) -> Some(r)
       Some(PfLayerScatter(_, r, _, _, _)) -> Some(r)
+      Some(PfLayerGrow(_, r, _, _)) -> Some(r)
       _ -> None
     end
   end
@@ -1202,12 +1264,15 @@ mod Strata.Population do
   fn is_scatter(f : Frozen, i : Int) : Bool do layer_kind(f, i) == 1 end
   doc "Whether layer i (run order) is a site layer (layer_site); false for no such layer."
   fn is_site(f : Frozen, i : Int) : Bool do layer_kind(f, i) == 2 end
-  -- layer i's kind: 0 cover, 1 scatter, 2 site; -1 for no such layer
+  doc "Whether layer i (run order) is a hang layer (layer_hang, layer_hang_shapes); false for no such layer."
+  fn is_hang(f : Frozen, i : Int) : Bool do layer_kind(f, i) == 3 end
+  -- layer i's kind: 0 cover, 1 scatter, 2 site, 3 hang; -1 for no such layer
   pfn layer_kind(f : Frozen, i : Int) : Int do
     match fz_layer(f, i) do
       Some(PfLayerCover(_, _, _)) -> 0
       Some(PfLayerScatter(_, _, _, _, _)) -> 1
       Some(PfLayerSite(_, _, _, _)) -> 2
+      Some(PfLayerGrow(_, _, _, PfHang(_, _, _))) -> 3
       None -> -1
     end
   end
@@ -1217,6 +1282,7 @@ mod Strata.Population do
       Some(PfLayerCover(s, _, _)) -> s
       Some(PfLayerScatter(s, _, _, _, _)) -> s
       Some(PfLayerSite(s, _, _, _)) -> s
+      Some(PfLayerGrow(s, _, _, _)) -> s
       None -> -1
     end
   end
@@ -1226,31 +1292,32 @@ mod Strata.Population do
       Some(PfLayerCover(_, _, v)) -> v
       Some(PfLayerScatter(_, _, _, _, v)) -> v
       Some(PfLayerSite(_, _, _, v)) -> v
+      Some(PfLayerGrow(_, _, v, _)) -> v
       None -> -1
     end
   end
-  doc "Layer i's rule base density per square metre (cover and scatter)."
+  doc "Layer i's rule base density per square metre (every kind but site)."
   fn layer_base(f : Frozen, i : Int) : Float do
     match fz_rule(f, i) do
       Some(PfRule(b, _, _, _)) -> b
       None -> 0.0
     end
   end
-  doc "Layer i's rule factors: (field index, curve) (cover and scatter)."
+  doc "Layer i's rule factors: (field index, curve) (every kind but site)."
   fn layer_curves(f : Frozen, i : Int) : List((Int, PopCurve)) do
     match fz_rule(f, i) do
       Some(PfRule(_, cs, _, _)) -> cs
       None -> Nil
     end
   end
-  doc "The zone indices layer i's rule must be inside (cover and scatter)."
+  doc "The zone indices layer i's rule must be inside (every kind but site)."
   fn layer_inside(f : Frozen, i : Int) : List(Int) do
     match fz_rule(f, i) do
       Some(PfRule(_, _, ins, _)) -> ins
       None -> Nil
     end
   end
-  doc "The zone indices layer i's rule must be outside (cover and scatter)."
+  doc "The zone indices layer i's rule must be outside (every kind but site)."
   fn layer_outside(f : Frozen, i : Int) : List(Int) do
     match fz_rule(f, i) do
       Some(PfRule(_, _, _, outs)) -> outs
@@ -1283,6 +1350,21 @@ mod Strata.Population do
     match fz_layer(f, i) do
       Some(PfLayerSite(_, _, v, _)) -> v
       _ -> 0.0
+    end
+  end
+
+  doc "A hang layer's run length (shortest, longest) in voxels; (0, 0) for one that hangs templates."
+  fn layer_lengths(f : Frozen, i : Int) : (Int, Int) do
+    match fz_layer(f, i) do
+      Some(PfLayerGrow(_, _, _, PfHang(_, lo, hi))) -> (lo, hi)
+      _ -> (0, 0)
+    end
+  end
+  doc "The shape set index of a hang layer's tips, or -1."
+  fn layer_tip(f : Frozen, i : Int) : Int do
+    match fz_layer(f, i) do
+      Some(PfLayerGrow(_, _, _, PfHang(tip, _, _))) -> tip
+      _ -> -1
     end
   end
 
@@ -1345,12 +1427,12 @@ mod Strata.Population do
   end
   doc "The default seen_to level of a stamp layer whose widest variant is `wide` metres, in a world of `scale` metres a voxel: the coarsest level L (0..16) at which wide is at least two voxels of scale * 2^L; 0 when it is under two voxels at level 1, or the scale is not above 0 (NaN included). Public only because Strata.Populate reads it (March has no package-private visibility): a game asks seen_level_at."
   fn default_seen(wide : Float, scale : Float) : Int do if scale > 0.0 do default_go(wide, scale, 0) else 0 end end
-  doc "The coarsest level layer i (run order) is placed at in a world of `scale` metres a voxel: 0 for a block layer (a cover layer, or a shape set of blocks); else its declared seen_to, or default_seen of its shape set's widest variant; -1 for no such layer."
+  doc "The coarsest level layer i (run order) is placed at in a world of `scale` metres a voxel: 0 for a block layer (a cover layer, or a shape set of blocks) and for a hang layer; else its declared seen_to, or default_seen of its shape set's widest variant; -1 for no such layer."
   fn seen_level_at(f : Frozen, i : Int, scale : Float) : Int do
     let kind = layer_kind(f, i)
     let s = layer_shape_set(f, i)
     if kind < 0 do -1
-    else if kind == 0 do 0
+    else if kind == 0 || kind > 2 do 0
     else if shape_set_kind(f, s) != 1 do 0
     else if layer_seen_to(f, i) >= 0 do layer_seen_to(f, i)
     else default_seen(shape_set_widest(f, s), scale) end end end end
@@ -1373,7 +1455,7 @@ mod Strata.Population do
   doc "How far, in metres, a template of shape set i reaches from the column it stands on: the largest half-width of its templates (half of one less than the wider side, in voxels, times the voxel size) plus half its largest voxel; 0 for a set of blocks. A template s voxels wide of size v reaches s * v / 2, whatever voxel size it is fitted to."
   fn shape_set_reach(f : Frozen, i : Int) : Float do reach_of(shape_set_templates(f, i)) end
 
-  doc "How far, in metres, anything a scatter or site layer places reaches from the column it stands on: the largest half-width of any template of any such layer plus half the largest voxel size among them; 0 when they place no templates. A shape set no scatter or site layer uses does not count. Strata.Populate.pad turns it into columns of Ground."
+  doc "How far, in metres, anything a scatter, site or hang layer places reaches from the column it stands on: the largest half-width of any template of any such layer plus half the largest voxel size among them; 0 when they place no templates. A shape set no scatter or site layer uses does not count. Strata.Populate.pad turns it into columns of Ground."
   fn reach(f : Frozen) : Float do
     reach_of(List.flat_map(List.range(0, layer_count(f)), fn l -> if layer_kind(f, l) == 0 do Nil else shape_set_templates(f, layer_shape_set(f, l)) end))
   end
@@ -1447,6 +1529,13 @@ mod Strata.Population do
     end
   end
 
+  -- a hang layer's templates, fitted to a finer world, are more voxels high
+  pfn hang_fits(f : Frozen, l : Int) : Option(String) do
+    let high = if layer_kind(f, l) == 3 do tallest(shape_set_templates(f, layer_shape_set(f, l))) else 0 end
+    let n = name_at(fz_layer_names_of(f), l)
+    fail_if(high > longest(), about1("layer", n), "layer " ++ q(n) ++ " hangs a template " ++ int_to_string(high) ++ " voxels high in this world; at most 32")
+  end
+
   -- a prop layer's detail scale must be the world's voxel divided by 2, 4 or 8 (what Strata.Physics takes for a fine body) wherever it is finer than the world's
   pfn detail_fits(f : Frozen, l : Int, scale : Float) : Option(String) do
     if !layer_is_prop(f, l, scale) do None
@@ -1459,14 +1548,14 @@ mod Strata.Population do
     end
   end
 
-  doc "f with every template of every shape set put through Strata.Template.fit at a world of `scale` metres a voxel, so each is as many metres across as it was authored; or Err naming the first shape set holding a template that cannot be fitted (a voxel size that is not a whole number of the world's, or a world coarser than the template). Block sets pass through. Also Err naming the first scatter layer whose candidate walk for one chunk at its seen level (seen_level_at at this scale) is more than 2048 cells a side (walk_side). Strata.Populate.place refuses a population whose scatter or site templates are not at its Ground's voxel size: fit it first."
+  doc "f with every template of every shape set put through Strata.Template.fit at a world of `scale` metres a voxel, so each is as many metres across as it was authored; or Err naming the first shape set holding a template that cannot be fitted (a voxel size that is not a whole number of the world's, or a world coarser than the template). Block sets pass through. Also Err naming the first scatter layer whose candidate walk for one chunk at its seen level (seen_level_at at this scale) is more than 2048 cells a side (walk_side), or the first hang layer with a template over 32 voxels high at this scale. Strata.Populate.place refuses a population whose scatter or site templates are not at its Ground's voxel size: fit it first."
   fn fit_all(f : Frozen, scale : Float) : Result(Frozen, String) do
     let fine = List.filter(fz_props_of(f), fn x -> x >= 0)
     match fit_sets(fz_shape_names_of(f), fz_shapes_of(f), scale, 0, fine) do
       Ok(sets) ->
         let d = fd(f)
         let f2 = Frozen({ d with fz_shapes: sets })
-        match first_some(List.range(0, layer_count(f2)), fn l -> detail_fits(f2, l, scale)) do
+        match first_some(List.range(0, layer_count(f2)), fn l -> first_of([detail_fits(f2, l, scale), hang_fits(f2, l)])) do
           Some(e) -> Err(e)
           None ->
             match walks_go(f2, scale, 0) do

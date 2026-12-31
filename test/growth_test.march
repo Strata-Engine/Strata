@@ -1,0 +1,268 @@
+-- Growth: the layers that grow on surfaces. What hangs from a ceiling is
+-- the same whichever chunk asks, and nothing grows into rock or water.
+mod Strata.Test.Growth do
+
+  -- this module uses no Check.all; the suite compiles as one program and
+  -- other test modules do (GAPS S3)
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias Strata.Population as Pn
+  alias Strata.Populate as Pq
+  alias Strata.PopulationFile as Pfl
+
+  pfn freeze_err(p : Strata.Population.Pop) : String do
+    match Pn.freeze(p) do
+      Ok(_) -> ""
+      Err(m) -> m
+    end
+  end
+  pfn fit_of(p : Strata.Population.Pop) : Strata.Population.Frozen do
+    match Pn.freeze(p) do
+      Ok(f) ->
+        match Pn.fit_all(f, 1.0) do
+          Ok(f2) -> f2
+          Err(m) -> panic("expected the population to fit: " ++ m)
+        end
+      Err(m) -> panic("expected the population to freeze: " ++ m)
+    end
+  end
+  pfn has(text : String, part : String) : Bool do string_contains(text, part) end
+  pfn always(d : Float) : Strata.Population.PopRule do Pn.rule(d, Nil, Nil, Nil) end
+
+  -- ── A world with caves ─────────────────────────────────────────────────
+  --
+  -- Solid up to a rolling top near y 60, with a cave whose floor and roof
+  -- both roll through the chunk border at y 32, a shelf in it on some
+  -- columns, and water lying on the cave's lowest floors.
+
+  pfn emod(a : Int, n : Int) : Int do ((a % n) + n) % n end
+  pfn top_of(x : Int, z : Int) : Int do 58 + emod(x + 2 * z, 5) end
+  pfn cave_lo(x : Int, z : Int) : Int do 20 + emod(3 * x + z, 9) end
+  pfn cave_hi(x : Int, z : Int) : Int do 30 + emod(x * 5 + z * 7, 11) end
+  pfn solid(x : Int, y : Int, z : Int) : Bool do
+    if y > top_of(x, z) do false
+    else if y > cave_hi(x, z) do true
+    else if y <= cave_lo(x, z) do true
+    else if emod(x + z, 6) == 0 do y == 29
+    else false end end end end
+  end
+  pfn wet(x : Int, y : Int, z : Int) : Bool do if y <= 22 do !solid(x, y, z) else false end end
+  pfn cell_id(x : Int, y : Int, z : Int) : Int do if solid(x, y, z) do 1 else if wet(x, y, z) do 5 else 0 end end end
+
+  pfn fill_go(c : Strata.Chunk.Chunk, qx : Int, qy : Int, qz : Int, i : Int) : Strata.Chunk.Chunk do
+    if i >= 32768 do c
+    else fill_go(Strata.Chunk.set_idx(c, Strata.Chunk.index(i), cell_id(qx + i % 32, qy + i / 1024, qz + (i / 32) % 32)), qx, qy, qz, i + 1) end
+  end
+  pfn rock(k : Strata.Coord.Key) : Strata.Chunk.Chunk do fill_go(Strata.Chunk.uniform(0), 32 * Strata.Coord.kx(k), 32 * Strata.Coord.ky(k), 32 * Strata.Coord.kz(k), 0) end
+
+  -- the surfaces of column (x, z) among rows y1 down to y0: (y, kind), a floor's kind 0, a ceiling's 1
+  pfn faces(x : Int, z : Int, y : Int, y0 : Int, acc : List((Int, Int))) : List((Int, Int)) do
+    if y < y0 do List.reverse(acc)
+    else
+      let floor = if solid(x, y, z) do !solid(x, y + 1, z) else false end
+      let roof = if solid(x, y, z) do !solid(x, y - 1, z) else false end
+      let a1 = if floor do Cons((y, 0), acc) else acc end
+      faces(x, z, y - 1, y0, if roof do Cons((y, 1), a1) else a1 end)
+    end
+  end
+  -- chunk k's Ground with m columns more a side and rows of surfaces above it
+  pfn cave_ground(k : Strata.Coord.Key, m : Int, rows : Int) : Strata.Populate.Ground do
+    let n = 32 + 2 * m
+    let x0 = 32 * Strata.Coord.kx(k) - m
+    let z0 = 32 * Strata.Coord.kz(k) - m
+    let qy = 32 * Strata.Coord.ky(k)
+    let cols = List.map(List.range(0, n * n), fn i -> faces(x0 + i % n, z0 + i / n, qy + 31 + rows, qy, Nil))
+    let all = List.flat_map(cols, fn xs -> xs)
+    let tops = NativeArray.from_list_int(List.map(List.range(0, n * n), fn i -> top_of(x0 + i % n, z0 + i / n)))
+    let g = Pq.ground(x0, z0, n, 1.0, 0, tops, NativeArray.make_int(n * n, -100))
+    Pq.with_surfaces(g, NativeArray.from_list_int(List.map(cols, List.length)), NativeArray.from_list_int(List.map(all, fst2)), NativeArray.from_list_int(List.map(all, snd2)))
+  end
+  pfn fst2(e : (Int, Int)) : Int do match e do (a, _) -> a end end
+  pfn snd2(e : (Int, Int)) : Int do match e do (_, b) -> b end end
+
+  pfn grown(p : Strata.Populate.PopPlan, k : Strata.Coord.Key, m : Int, rows : Int) : Strata.Chunk.Chunk do
+    let g = cave_ground(k, m, rows)
+    Pq.place_with(p, 9, k, rock(k), g, Pq.fields_with(p, 9, g))
+  end
+  pfn at(c : Strata.Chunk.Chunk, x : Int, y : Int, z : Int) : Int do Strata.Chunk.get_idx(c, Strata.Chunk.index(x + 32 * (z + 32 * y))) end
+  pfn count_ids(c : Strata.Chunk.Chunk, lo : Int, hi : Int) : Int do
+    List.fold_left(List.range(0, 32768), 0, fn (acc, i) ->
+      let id = Strata.Chunk.get_idx(c, Strata.Chunk.index(i))
+      if id >= lo && id <= hi do acc + 1 else acc end)
+  end
+  pfn same(a : Strata.Chunk.Chunk, b : Strata.Chunk.Chunk) : Bool do
+    List.all(List.range(0, 32768), fn i -> Strata.Chunk.get_idx(a, Strata.Chunk.index(i)) == Strata.Chunk.get_idx(b, Strata.Chunk.index(i)))
+  end
+  -- voxels that differ from the bare rock where the rock is not air
+  pfn overwritten(c : Strata.Chunk.Chunk, k : Strata.Coord.Key) : Int do
+    let b = rock(k)
+    List.fold_left(List.range(0, 32768), 0, fn (acc, i) ->
+      let was = Strata.Chunk.get_idx(b, Strata.Chunk.index(i))
+      if was != 0 && was != Strata.Chunk.get_idx(c, Strata.Chunk.index(i)) do acc + 1 else acc end)
+  end
+
+  -- ── hang ───────────────────────────────────────────────────────────────
+
+  -- roots of block 30 with tips of 31, 2 to 9 long
+  pfn roots(d : Float) : Strata.Population.Pop do
+    let p = Pn.shapes_blocks(Pn.shapes_blocks(Pn.ground_ceilings(Pn.new()), "root", [30]), "root_tip", [31])
+    Pn.layer_hang(p, "cave_roots", "root", "root_tip", always(d), 2, 9, 31)
+  end
+  -- what is wrong with the root voxel at (x, y, z) of the two chunks lo (y 0..31) and hi (y 32..63), or 0
+  pfn root_fault(lo : Strata.Chunk.Chunk, hi : Strata.Chunk.Chunk, x : Int, y : Int, z : Int) : Int do
+    let get = fn yy -> if yy >= 32 do at(hi, x, yy - 32, z) else at(lo, x, yy, z) end
+    let id = get(y)
+    if id != 30 && id != 31 do 0
+    else
+      let up = get(y + 1)
+      let down = get(y - 1)
+      -- held by a root's body or by rock
+      if up != 30 && up != 1 do 1
+      -- a tip ends its run; a body goes on, to a tip, the floor or the water
+      else if id == 31 && (down == 30 || down == 31) do 2
+      else if id == 30 && down != 30 && down != 31 && down != 1 && down != 5 do 3
+      else 0 end end end
+    end
+  end
+
+  -- a template hung by its top: 3 wide, 4 high, 5 deep, block 40, its lowest row 41
+  pfn spike() : Strata.Template.Template do
+    Strata.Template.make(3, 4, 5, List.fold_left(List.range(0, 60), NativeArray.make_i32(60, 40), fn (a, i) -> if (i / 3) % 4 == 0 do NativeArray.set_i32(a, i, 41) else a end), 1.0)
+  end
+  pfn spikes(d : Float) : Strata.Population.Pop do
+    Pn.layer_hang_shapes(Pn.shapes_templates(Pn.ground_ceilings(Pn.new()), "spike", [spike()]), "spikes", "spike", always(d), 33)
+  end
+
+  describe "Growth: hang" do
+    test "runs crossing a chunk border: every root is held from above, every run ends in a tip or at the floor, in chunks made apart" do
+      let p = Pq.plan(fit_of(roots(0.3)))
+      Test.assert_eq_int(Pq.hang_rows(p), 9, "ceilings are needed nine rows up")
+      let lo = grown(p, Strata.Coord.key(0, 0, 0), 0, 9)
+      let hi = grown(p, Strata.Coord.key(0, 1, 0), 0, 9)
+      let faults = List.fold_left(List.range(0, 1024), 0, fn (acc, i) -> List.fold_left(List.range(1, 62), acc, fn (a, y) -> if root_fault(lo, hi, i % 32, y, i / 32) != 0 do a + 1 else a end))
+      Test.assert_eq_int(faults, 0, "voxels at fault")
+      let crossing = List.length(List.filter(List.range(0, 1024), fn i -> at(hi, i % 32, 0, i / 32) == 30 && at(lo, i % 32, 31, i / 32) >= 30))
+      Test.assert_true(crossing > 20, "runs cross the border: " ++ int_to_string(crossing))
+      Test.assert_true(count_ids(lo, 31, 31) > 50, "tips in the lower chunk")
+      Test.assert_eq_int(overwritten(lo, Strata.Coord.key(0, 0, 0)) + overwritten(hi, Strata.Coord.key(0, 1, 0)), 0, "neither rock nor water is written over")
+    end
+
+    test "the same chunk over a larger Ground, or one listing more rows, is the same" do
+      let p = Pq.plan(fit_of(roots(0.3)))
+      let k = Strata.Coord.key(-1, 0, 2)
+      let a = grown(p, k, 0, 9)
+      Test.assert_true(count_ids(a, 30, 31) > 100, "roots grow")
+      Test.assert_true(same(a, grown(p, k, 5, 9)), "five columns more a side")
+      Test.assert_true(same(a, grown(p, k, 0, 20)), "eleven rows more")
+      Test.assert_true(!same(a, grown(p, k, 0, 0)), "the rows above the chunk matter")
+    end
+
+    test "nothing hangs from a floor, at density 0 or above level 0" do
+      let p = Pq.plan(fit_of(roots(1.0)))
+      -- floors only: the same Ground without its ceilings
+      let k = Strata.Coord.key(0, 0, 0)
+      let n = 32
+      let g0 = Pq.ground(0, 0, n, 1.0, 0, NativeArray.make_int(n * n, 60), NativeArray.make_int(n * n, -1))
+      let floors = Pq.with_surfaces(g0, NativeArray.make_int(n * n, 1), NativeArray.make_int(n * n, 20), NativeArray.make_int(n * n, 0))
+      Test.assert_true(same(Pq.place_with(p, 9, k, rock(k), floors, Pq.fields_with(p, 9, floors)), rock(k)), "floors hold nothing")
+      Test.assert_eq_int(List.length(Pq.place_problems(p, 9, k, floors, Pq.fields_with(p, 9, floors))), 0, "and that is no problem")
+      Test.assert_true(List.any(Pq.place_problems(p, 9, k, g0, Pq.fields_with(p, 9, g0)), fn m -> has(m, "reads ceilings")), "a Ground without surfaces is")
+      let none = Pq.plan(fit_of(roots(0.0)))
+      Test.assert_true(same(grown(none, k, 0, 9), rock(k)), "density 0")
+      let k1 = Strata.Coord.key_at(0, 0, 0, 1)
+      let g1 = Pq.ground(0, 0, n, 1.0, 1, NativeArray.make_int(n * n, 60), NativeArray.make_int(n * n, -1))
+      Test.assert_true(same(Pq.place_with(p, 9, k1, rock(k), g1, Pq.table_for(p, g1)), rock(k)), "level 1")
+    end
+
+    test "templates hang by their top row, over chunk borders on every side" do
+      let p = Pq.plan(fit_of(spikes(0.01)))
+      let m = Pq.plan_pad(p, 1.0)
+      let ks = List.flat_map([0, 1], fn y -> List.flat_map([0, 1], fn x -> List.map([0, 1], fn z -> Strata.Coord.key(x, y, z))))
+      let cs = List.map(ks, fn k -> grown(p, k, m, 4))
+      let get = fn (x, y, z) -> match List.nth_opt(cs, 4 * (y / 32) + 2 * (x / 32) + z / 32) do
+          Some(c) -> at(c, x % 32, y % 32, z % 32)
+          None -> 0
+        end
+      -- a spike's lowest row (41) that lies free has the spike's body above it, whichever chunk holds each
+      let wrong = List.fold_left(List.range(0, 4096), (0, 0), fn (acc, i) -> List.fold_left(List.range(21, 45), acc, fn (a, y) ->
+        match a do
+          (bad, n) -> if get(i % 64, y, i / 64) == 41 do (if get(i % 64, y + 1, i / 64) == 40 || get(i % 64, y + 1, i / 64) == 1 || get(i % 64, y + 1, i / 64) == 41 do (bad, n + 1) else (bad + 1, n + 1) end) else a end
+        end))
+      match wrong do
+        (bad, n) ->
+          Test.assert_eq_int(bad, 0, "rows cut off from their spike")
+          Test.assert_true(n > 60, "spikes hang: " ++ int_to_string(n))
+      end
+      Test.assert_eq_int(List.fold_left(List.zip(cs, ks), 0, fn (acc, e) -> match e do (c, k) -> acc + overwritten(c, k) end), 0, "only air is written")
+      Test.assert_true(same(grown(p, Strata.Coord.key(0, 0, 0), m + 3, 4), grown(p, Strata.Coord.key(0, 0, 0), m, 4)), "a larger Ground")
+      let small = cave_ground(Strata.Coord.key(0, 0, 0), 0, 4)
+      Test.assert_true(List.length(Pq.place_problems(p, 9, Strata.Coord.key(0, 0, 0), small, Pq.fields_with(p, 9, small))) > 0, "a Ground without the pad is refused")
+    end
+
+    test "freeze refuses a hang layer it cannot grow, naming it" do
+      Test.assert_eq_str(freeze_err(roots(0.1)), "", "the fixture freezes")
+      let blocks = Pn.shapes_templates(Pn.shapes_blocks(Pn.new(), "root", [30]), "spike", [spike()])
+      Test.assert_true(has(freeze_err(Pn.layer_hang(blocks, "r", "root", "", always(0.1), 2, 9, 31)), "ground_ceilings"), "a game that gives no ceilings")
+      let b2 = Pn.ground_ceilings(blocks)
+      let err = fn p -> freeze_err(p)
+      Test.assert_true(has(err(Pn.layer_hang(b2, "r", "root", "", always(0.1), 2, 33, 31)), "2..33"), "over 32")
+      Test.assert_true(has(err(Pn.layer_hang(b2, "r", "root", "", always(0.1), 5, 4, 31)), "5..4"), "the longest first")
+      Test.assert_true(has(err(Pn.layer_hang(b2, "r", "root", "", always(0.1), 0, 4, 31)), "0..4"), "a length of 0")
+      Test.assert_true(has(err(Pn.layer_hang(b2, "r", "spike", "", always(0.1), 1, 4, 31)), "holds templates"), "runs of templates")
+      Test.assert_true(has(err(Pn.layer_hang(b2, "r", "root", "nope", always(0.1), 1, 4, 31)), "undeclared shape set 'nope'"), "an undeclared tip")
+      Test.assert_true(has(err(Pn.layer_hang(b2, "r", "root", "spike", always(0.1), 1, 4, 31)), "a tip is a block"), "a template as a tip")
+      Test.assert_true(has(err(Pn.layer_hang_shapes(b2, "r", "root", always(0.1), 31)), "holds blocks"), "templates of blocks")
+      let tall = Pn.shapes_templates(b2, "tall", [Strata.Template.make(1, 33, 1, NativeArray.make_i32(33, 4), 1.0)])
+      Test.assert_true(has(err(Pn.layer_hang_shapes(tall, "r", "tall", always(0.1), 31)), "33 voxels high"), "too high a template")
+      Test.assert_true(has(err(Pn.seen_to(roots(0.1), "cave_roots", 1)), "level 0 only"), "seen_to")
+      Test.assert_true(has(err(Pn.field_cover(roots(0.1), "c", "cave_roots", 3.0)), "grows on a surface"), "a cover field")
+      match Pn.freeze_subject(err(Pn.layer_hang(b2, "r", "root", "", always(0.1), 2, 33, 31))) do
+        Some((kind, names)) -> Test.assert_eq_str(kind ++ ":" ++ string_join(names, ","), "layer:r", "the message is about the layer")
+        None -> Test.assert_true(false, "a subject")
+      end
+      -- 16 voxels of 1 m are 32 of 0.5 m, and 64 of 0.25 m
+      match Pn.freeze(Pn.layer_hang_shapes(Pn.shapes_templates(b2, "t16", [Strata.Template.make(1, 16, 1, NativeArray.make_i32(16, 4), 1.0)]), "r", "t16", always(0.1), 31)) do
+        Ok(f) ->
+          Test.assert_true(Result.is_ok(Pn.fit_all(f, 0.5)), "32 high in a half-metre world")
+          match Pn.fit_all(f, 0.25) do
+            Ok(_) -> Test.assert_true(false, "64 high was fitted")
+            Err(m) -> Test.assert_true(has(m, "64 voxels high"), m)
+          end
+        Err(m) -> Test.assert_true(false, m)
+      end
+    end
+
+    test "a population file says kind = hang" do
+      let head = "[shapes root] kind = blocks ids = 30\n[shapes root_tip] kind = blocks ids = 31\n"
+      let read = fn text -> Pfl.read_into(Pn.ground_ceilings(Pn.new()), text, Pfl.named([("spike", [spike()])], Nil))
+      match read(head ++ "[layer cave_roots] kind = hang blocks = root tip = root_tip base = 0.3 length = 2..9 salt = 31\n") do
+        Ok(p) ->
+          let k = Strata.Coord.key(0, 0, 0)
+          Test.assert_true(same(grown(Pq.plan(fit_of(p)), k, 0, 9), grown(Pq.plan(fit_of(roots(0.3))), k, 0, 9)), "the same roots as the builder's")
+        Err(m) -> Test.assert_true(false, m)
+      end
+      match read("[shapes spike] kind = templates from = spike\n[layer s] kind = hang shapes = spike base = 0.01 salt = 33\n") do
+        Ok(p) -> Test.assert_true(Pn.is_hang(fit_of(p), 0), "a hang layer of templates")
+        Err(m) -> Test.assert_true(false, m)
+      end
+      let bad = fn line -> match read(head ++ line) do
+          Ok(_) -> "read"
+          Err(m) -> m
+        end
+      Test.assert_true(has(bad("[layer r] kind = hang blocks = root base = 0.3 length = 4 salt = 31"), "line 3: malformed range '4'"), "one number")
+      Test.assert_true(has(bad("[layer r] kind = hang blocks = root base = 0.3 length = 4..x salt = 31"), "line 3: "), "a malformed end")
+      Test.assert_true(has(bad("[layer r] kind = hang blocks = root base = 0.3 salt = 31"), "has no 'length'"), "no length")
+      Test.assert_true(has(bad("[layer r] kind = hang shapes = root length = 2..9 base = 0.3 salt = 31"), "unknown setting 'length'"), "a length for templates")
+      -- freeze's mistake comes back on the layer's line
+      let text = head ++ "[layer r] kind = hang blocks = root base = 0.3 length = 4..40 salt = 31\n"
+      match read(text) do
+        Ok(p) -> Test.assert_true(has(Pfl.locate(text, freeze_err(p)), "line 3: "), "located")
+        Err(m) -> Test.assert_true(false, m)
+      end
+    end
+  end
+end

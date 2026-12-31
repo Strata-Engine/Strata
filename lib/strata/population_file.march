@@ -29,6 +29,7 @@
 --               kind = scatter   the same, and cell = F  jitter = F
 --               (a scatter layer may also say  props = S : its instances are props of shape set S; Strata.Population.props)
 --               kind = site      shapes = S  sites = SITELIST  margin = F  salt = I  [seen_to = I]
+--               kind = hang      blocks = S  length = I..I  [tip = S]  or  shapes = S ;  base = F  salt = I  [by = ...]  [inside = Z ...]  [outside = Z ...]
 --
 -- `by` is a list of factors `FIELD:X:Y,X:Y,...`, each a field through a
 -- curve. Settings in brackets are optional; every other one is required.
@@ -37,7 +38,8 @@
 -- an optional sign and digits (`-0.5`, `40`, `1.5e1`); `.5`, `5.`, `+1`,
 -- `nan`, `inf`, `0x10` and anything trailing are malformed, and so is a
 -- value too large to be finite. An integer I is an optional `-` and digits,
--- below 10^18 in size. Template lists and site lists are made by the game
+-- below 10^18 in size; `I..I` is a range, both ends included (`2..9`).
+-- Every S names a shape set of the file or the game. Template lists and site lists are made by the game
 -- and named in a `PopNamed`. The ten built-in ground fields are declared
 -- before the file's sections under their slot names (`ground_fields`).
 --
@@ -361,6 +363,19 @@ mod Strata.PopulationFile do
   pfn float_of(sec : PopFileSection, k : String) : Result(Float, String) do and_then(one_of(sec, k), fn v -> in_setting(sec, k, parse_float(v))) end
   pfn int_of(sec : PopFileSection, k : String) : Result(Int, String) do and_then(one_of(sec, k), fn v -> in_setting(sec, k, parse_int(v))) end
   pfn ints_of(sec : PopFileSection, k : String) : Result(List(Int), String) do and_then(need(sec, k), fn vs -> in_setting(sec, k, all_ok(vs, parse_int))) end
+  -- two numbers joined by `..`
+  pfn range_ends(sec : PopFileSection, k : String) : Result((String, String), String) do
+    and_then(one_of(sec, k), fn v ->
+      match String.split_first(v, "..") do
+        Some((a, b)) -> Ok((a, b))
+        None -> in_setting(sec, k, Err("malformed range " ++ q(v) ++ "; it is LOW..HIGH"))
+      end)
+  end
+  pfn int_range(sec : PopFileSection, k : String) : Result((Int, Int), String) do
+    and_then(range_ends(sec, k), fn e -> match e do
+      (a, b) -> and_then(in_setting(sec, k, parse_int(a)), fn lo -> and_then(in_setting(sec, k, parse_int(b)), fn hi -> Ok((lo, hi))))
+    end)
+  end
   pfn floats_of(sec : PopFileSection, k : String) : Result(List(Float), String) do and_then(need(sec, k), fn vs -> in_setting(sec, k, all_ok(vs, parse_float))) end
   pfn points_of(sec : PopFileSection, k : String) : Result(List((Float, Float)), String) do and_then(need(sec, k), fn vs -> in_setting(sec, k, all_ok(vs, point_of))) end
   -- an optional setting: Nil when it is not given
@@ -508,10 +523,22 @@ mod Strata.PopulationFile do
         end)
     else Ok(p) end
   end
+  -- `blocks` hangs runs, `shapes` templates
+  pfn build_hang(p : Strata.Population.Pop, sec : PopFileSection, name : String) : Result(Strata.Population.Pop, String) do
+    let ruled = ["base", "by", "inside", "outside", "salt"]
+    if Option.is_some(vals(sec, "shapes")) do
+      and_then(takes(sec, "a hang layer of shapes", List.append(["kind", "shapes"], ruled)), fn _ -> and_then(one_of(sec, "shapes"), fn s -> and_then(rule_of(sec), fn r -> and_then(int_of(sec, "salt"), fn salt ->
+        Ok(Strata.Population.layer_hang_shapes(p, name, s, r, salt))))))
+    else
+      and_then(takes(sec, "a hang layer of blocks", List.append(["kind", "blocks", "tip", "length"], ruled)), fn _ -> and_then(one_of(sec, "blocks"), fn s -> and_then(rule_of(sec), fn r -> and_then(int_of(sec, "salt"), fn salt ->
+        and_then(int_range(sec, "length"), fn len -> and_then(if Option.is_some(vals(sec, "tip")) do one_of(sec, "tip") else Ok("") end, fn tip ->
+          match len do (lo, hi) -> Ok(Strata.Population.layer_hang(p, name, s, tip, r, lo, hi, salt)) end))))))
+    end
+  end
   pfn build_layer(p : Strata.Population.Pop, sec : PopFileSection, nm : PopNamed) : Result(Strata.Population.Pop, String) do
     let name = first_name(sec)
     let ruled = ["kind", "shapes", "base", "by", "inside", "outside", "salt", "seen_to"]
-    and_then(kind_of(sec, ["cover", "scatter", "site"]), fn k ->
+    and_then(kind_of(sec, ["cover", "scatter", "site", "hang"]), fn k ->
       if k == "cover" do
         and_then(takes(sec, "a cover layer", List.append(ruled, ["on", "between"])), fn _ -> and_then(one_of(sec, "shapes"), fn s -> and_then(rule_of(sec), fn r -> and_then(int_of(sec, "salt"), fn salt ->
           and_then(with_seen(Strata.Population.layer_cover(p, name, s, r, salt), sec), fn p2 -> and_then(with_on(p2, sec), fn p3 -> with_between(p3, sec)))))))
@@ -519,11 +546,12 @@ mod Strata.PopulationFile do
         and_then(takes(sec, "a scatter layer", List.append(ruled, ["cell", "jitter", "props"])), fn _ -> and_then(one_of(sec, "shapes"), fn s -> and_then(rule_of(sec), fn r ->
           and_then(float_of(sec, "cell"), fn cell -> and_then(float_of(sec, "jitter"), fn jit -> and_then(int_of(sec, "salt"), fn salt ->
             and_then(with_seen(Strata.Population.layer_scatter(p, name, s, r, cell, jit, salt), sec), fn p2 -> with_props(p2, sec))))))))
+      else if k == "hang" do build_hang(p, sec, name)
       else
         and_then(takes(sec, "a site layer", ["kind", "shapes", "sites", "margin", "salt", "seen_to"]), fn _ -> and_then(one_of(sec, "shapes"), fn s ->
           and_then(sites_of(sec, "sites", nm), fn ss -> and_then(float_of(sec, "margin"), fn m -> and_then(int_of(sec, "salt"), fn salt ->
             with_seen(Strata.Population.layer_site(p, name, s, ss, m, salt), sec))))))
-      end end)
+      end end end)
   end
 
   pfn build_go(p : Strata.Population.Pop, secs : List(PopFileSection), nm : PopNamed) : Result(Strata.Population.Pop, String) do
@@ -585,7 +613,7 @@ mod Strata.PopulationFile do
     end
   end
 
-  doc "The population declared in text, its template and site lists taken from n by name: read_into of the ten built-in ground fields (ground_fields), then Strata.Population.freeze, whose message comes back through locate, on the line of the section it is about. The Pop answered freezes."
+  doc "The population declared in text, its template and site lists taken from n by name: read_into of the ten built-in ground fields (ground_fields), then Strata.Population.freeze, whose message comes back through locate, on the line of the section it is about. The Pop answered freezes. A game whose file hangs things says in its own Pop that its Ground lists ceilings (Strata.Population.ground_ceilings), and so calls read_into."
   fn read(text : String, n : PopNamed) : Result(Strata.Population.Pop, String) do
     match read_into(ground_fields(Strata.Population.new()), text, n) do
       Err(e) -> Err(e)
