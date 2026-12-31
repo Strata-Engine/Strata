@@ -52,4 +52,4 @@ cp "$OUT" strata_shaders.h
 # strata_vk.c carries a stamp of the header, so a shader-only change still
 # changes the C source forge looks at
 stamp=$(shasum strata_shaders.h | cut -c1-16)
-sed -i '' "s/^#define STRATA_SHADERS_STAMP .*/#define STRATA_SHADERS_STAMP \"$stamp\"/" strata_vk.c
+sed -i.bak "s/^#define STRATA_SHADERS_STAMP .*/#define STRATA_SHADERS_STAMP \"$stamp\"/" strata_vk.c && rm -f strata_vk.c.bak   # GNU and BSD sed both take this

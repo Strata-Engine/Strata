@@ -292,7 +292,7 @@ vec3 sky_light(vec3 at, vec3 n, ivec2 px, int frame, int rays) {
             vec3 hn = NORMALS[h.face];
             // a traced figure's voxel is in no lamp list: its light is found by these rays, aimed or not
             sum += hit_emission(h.cls) * GLOW * (h.cls >= PALETTE_HIT ? 1.0 : own) + h.glow * GLOW * own
-                 + hit_color(h.cls) * (u.sun_color.rgb * max(dot(hn, u.sun.xyz), 0.0) * 0.5 + sky_flat(hn));
+                 + tinted(hit_color(h.cls), h.tint) * (u.sun_color.rgb * max(dot(hn, u.sun.xyz), 0.0) * 0.5 + sky_flat(hn));
         }
     }
     return sum / float(max(rays, 1)) + (aimed ? lamp_light(at, n, px, frame) : vec3(0.0));

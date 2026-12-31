@@ -13,8 +13,8 @@ void main() {
     v_tex = c.duv;
     v_uv = c.duv;
     v_world = world;
-    // the palette entry (the rig's 256, then the index) in the texture field; the corner shading kept; the top byte: bit 0 moving
-    v_w1 = (pc.rig * 256u + (c.w1 & 255u)) | (c.w1 & 0x00FF0000u) | ((c.f.flags & 1u) << 24);
-    v_face = c.face;
+    // the palette entry (the rig's 256, then the index) in the texture field; the corner shading kept; the top byte: bit 0 moving, then its colour's strength
+    v_w1 = (pc.rig * 256u + (c.w1 & 255u)) | (c.w1 & 0x00FF0000u) | (c.f.flags << 24);
+    v_face = c.face | (c.f.flags & 0xFFFFFF00u);          // and its colour in the bytes above, as the instance has them
     gl_Position = to_clip(u.vp * vec4(world, 1.0));
 }

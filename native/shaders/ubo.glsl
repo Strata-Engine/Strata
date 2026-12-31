@@ -127,6 +127,17 @@ vec3 oct_dec(vec2 e) {
     n.z += n.z >= 0.0 ? -t : t;
     return normalize(n);
 }
+// A figure's colour (strata_anim.h, an_tint_word): its strength in bits 1 to
+// 7, then r, g, b in a byte each, square-root coded; no strength, none.
+float tint_strength(uint t) { return float((t >> 1) & 127u) / 127.0; }
+vec3 tinted(vec3 col, uint t) {
+    vec3 q = vec3(float((t >> 8) & 255u), float((t >> 16) & 255u), float(t >> 24)) / 255.0;
+    return mix(col, q * q, tint_strength(t));
+}
+// The least such a figure emits, so a flash reads in the dark: nothing up to half strength, FLASH_GLOW at full.
+const float FLASH_GLOW = 0.15;
+float tint_glow(uint t) { return max(tint_strength(t) - 0.5, 0.0) * 2.0 * FLASH_GLOW; }
+
 // The nearest of the six face directions to n: 0 +y, 1 -y, 2 +x, 3 -x, 4 +z, 5 -z.
 int nearest_face(vec3 n) {
     vec3 a = abs(n);
