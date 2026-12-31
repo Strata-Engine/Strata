@@ -153,6 +153,190 @@ mod Strata.Test.Waves do
         Test.assert_true(f.omega == whole.omega && f.dx == whole.dx && f.dz == whole.dz && f.w == 80 && f.h == 60, "the same swell"))
     end
   end
+  -- ── Two trains behind an island ──────────────────────────────────────────
+  pfn disc(x : Int, z : Int, cx : Float, cz : Float, r : Float) : Bool do
+    let dx = int_to_float(x) -. cx
+    let dz = int_to_float(z) -. cz
+    dx *. dx +. dz *. dz < r *. r
+  end
+  -- 120 x 120 cells: 0 a round island 40 m in radius on the row line z = 59.5; 1 the same with a second behind it, off to
+  -- one side; 2 two side by side; 3 a long wall across the swell; 4 a rock 8 m across; 5 land reaching in from the border;
+  -- 6 the island of 0 on a shelf; 7 seven islands of all sizes
+  pfn isles(kind : Int, x : Int, z : Int) : Float do
+    let home = disc(x, z, 45.0, 59.5, 20.0)
+    let land = if kind == 0 || kind == 6 do home else if kind == 1 do home || disc(x, z, 88.0, 72.0, 9.0) else if kind == 2 do disc(x, z, 40.0, 38.0, 14.0) || disc(x, z, 46.0, 80.0, 16.0)
+      else if kind == 3 do x == 40 && z >= 40 && z < 80 else if kind == 4 do disc(x, z, 45.0, 59.5, 2.0)
+      else if kind == 7 do disc(x, z, 20.0, 30.0, 9.0) || disc(x, z, 34.0, 70.0, 13.0) || disc(x, z, 52.0, 44.0, 6.0) || disc(x, z, 66.0, 66.0, 10.0) || disc(x, z, 80.0, 40.0, 12.0) || disc(x, z, 90.0, 90.0, 8.0) || disc(x, z, 50.0, 98.0, 7.0) else z < 40 && x > 30 && x < 50 end end end end end end
+    let dx = int_to_float(x) -. 45.0
+    let dz = int_to_float(z) -. 59.5
+    if land do 0.0 else if kind == 6 do beach(Math.sqrt(dx *. dx +. dz *. dz) -. 19.0) else 20.0 end end
+  end
+  pfn isle_grid(kind : Int, a : NativeF32Arr, i : Int) : NativeF32Arr do
+    if i >= 14400 do a else isle_grid(kind, NativeArray.set_f32(a, i, isles(kind, i % 120, i / 120)), i + 1) end
+  end
+  pfn crossed(kind : Int, dx : Float, dz : Float) : Strata.Waves.Swell do
+    W.solve_crossing(isle_grid(kind, NativeArray.make_f32(14400, 0.0), 0), 120, 120, 0.0, 0.0, 2.0, dx, dz, 30.0, 0.6)
+  end
+  pfn plain(kind : Int, dx : Float, dz : Float) : Strata.Waves.Swell do
+    W.solve_sea(isle_grid(kind, NativeArray.make_f32(14400, 0.0), 0), 120, 120, 0.0, 0.0, 2.0, dx, dz, 30.0, 0.6)
+  end
+  pfn both_at(f : Strata.Waves.Swell, i : Int, turn : Float) : Float do
+    NativeArray.get_f32(f.amp, i) *. Math.cos(NativeArray.get_f32(f.phase, i) -. turn) +. NativeArray.get_f32(f.amp2, i) *. Math.cos(NativeArray.get_f32(f.phase2, i) -. turn)
+  end
+  -- the largest difference between the sea at a cell and at its mirror across z = 59.5
+  pfn unlike(f : Strata.Waves.Swell, i : Int, turn : Float, worst : Float) : Float do
+    if i >= 14400 do worst else
+      let d = Math.abs(both_at(f, i, turn) -. both_at(f, i % 120 + (119 - i / 120) * 120, turn))
+      unlike(f, i + 1, turn, if d > worst do d else worst end)
+    end
+  end
+  -- the most any cell's phase differs from the next cell's (east or south), over what its wave number allows across a cell,
+  -- where the field has height in both
+  pfn steepest(phase : NativeF32Arr, amp : NativeF32Arr, depth : NativeF32Arr, omega : Float, i : Int, worst : Float) : Float do
+    if i >= 14400 do worst else
+      let e = if i % 120 < 119 do step_over(phase, amp, depth, omega, i, i + 1) else 0.0 end
+      let s = if i / 120 < 119 do step_over(phase, amp, depth, omega, i, i + 120) else 0.0 end
+      let v = if e > s do e else s end
+      steepest(phase, amp, depth, omega, i + 1, if v > worst do v else worst end)
+    end
+  end
+  pfn step_over(phase : NativeF32Arr, amp : NativeF32Arr, depth : NativeF32Arr, omega : Float, i : Int, j : Int) : Float do
+    if NativeArray.get_f32(amp, i) <= 0.0 || NativeArray.get_f32(amp, j) <= 0.0 do 0.0 else
+      let da = NativeArray.get_f32(depth, i)
+      let db = NativeArray.get_f32(depth, j)
+      let k = W.wavenumber(omega, if da < db do da else db end)
+      Math.abs(NativeArray.get_f32(phase, i) -. NativeArray.get_f32(phase, j)) /. (2.0 *. k)
+    end
+  end
+  -- the summed squares of a field's height over cells x0..x1-1, z0..z1-1
+  pfn squares(a : NativeF32Arr, x0 : Int, x1 : Int, z0 : Int, z1 : Int, x : Int, z : Int, sum : Float) : Float do
+    if z >= z1 do sum else if x >= x1 do squares(a, x0, x1, z0, z1, x0, z + 1, sum) else
+      let v = NativeArray.get_f32(a, x + z * 120)
+      squares(a, x0, x1, z0, z1, x + 1, z, sum +. v *. v)
+    end end
+  end
+  pfn direction(phase : NativeF32Arr, x : Int, z : Int) : (Float, Float) do
+    let i = x + z * 120
+    ((NativeArray.get_f32(phase, i + 1) -. NativeArray.get_f32(phase, i - 1)) /. 4.0, (NativeArray.get_f32(phase, i + 120) -. NativeArray.get_f32(phase, i - 120)) /. 4.0)
+  end
+  -- the most the sea within [r] cells of cell c, over a period in 12 parts, differs from two plane waves through c
+  pfn off_plane(f : Strata.Waves.Swell, cx : Int, cz : Int, r : Int, n : Int, worst : Float) : Float do
+    let side = 2 * r + 1
+    if n >= side * side * 12 do worst else
+      let ox = n % side - r
+      let oz = n / side % side - r
+      let turn = int_to_float(n / (side * side)) *. 0.5235988
+      let c = cx + cz * 120
+      let (ax, az) = direction(f.phase, cx, cz)
+      let (bx, bz) = direction(f.phase2, cx, cz)
+      let mx = int_to_float(ox) *. 2.0
+      let mz = int_to_float(oz) *. 2.0
+      let two = NativeArray.get_f32(f.amp, c) *. Math.cos(NativeArray.get_f32(f.phase, c) +. ax *. mx +. az *. mz -. turn)
+        +. NativeArray.get_f32(f.amp2, c) *. Math.cos(NativeArray.get_f32(f.phase2, c) +. bx *. mx +. bz *. mz -. turn)
+      let d = Math.abs(two -. both_at(f, c + ox + oz * 120, turn))
+      off_plane(f, cx, cz, r, n + 1, if d > worst do d else worst end)
+    end
+  end
+  -- how far from the line through (45, 59.5) along (ux, uz) the cells either side of a label line lie, at most, from [from] cells behind it
+  pfn astray(labels : NativeIntArr, ux : Float, uz : Float, from : Float, i : Int, worst : Float) : Float do
+    if i >= 14400 - 120 do worst else
+      let v = NativeArray.get_int(labels, i)
+      let meets = v > 0 && ((i % 120 < 119 && NativeArray.get_int(labels, i + 1) == 5 - v) || NativeArray.get_int(labels, i + 120) == 5 - v)
+      let px = int_to_float(i % 120) -. 45.0
+      let pz = int_to_float(i / 120) -. 59.5
+      let d = if meets && px *. ux +. pz *. uz > from do Math.abs(pz *. ux -. px *. uz) else 0.0 end
+      astray(labels, ux, uz, from, i + 1, if d > worst do d else worst end)
+    end
+  end
+  pfn count_label(labels : NativeIntArr, v : Int, i : Int, n : Int) : Int do
+    if i >= NativeArray.length_int(labels) do n else count_label(labels, v, i + 1, if NativeArray.get_int(labels, i) == v do n + 1 else n end) end
+  end
+
+  describe "Waves.solve_crossing" do
+    test "behind a round island the sea is the same left and right, mirrored" do
+      List.each([0, 6], fn kind ->
+        let f = crossed(kind, 1.0, 0.0)
+        Test.assert_true(NativeArray.length_f32(f.amp2) == 14400, "there is a second train")
+        List.each([0.0, 1.5707963], fn turn -> Test.assert_true(unlike(f, 0, turn, 0.0) < 0.002, "mirrored, at two parts of a wave")))
+    end
+    test "behind it two plane waves cross, at the angle the phases give" do
+      let f = crossed(0, 1.0, 0.0)
+      let c = 100 + 59 * 120
+      let (ax, az) = direction(f.phase, 100, 59)
+      let (bx, bz) = direction(f.phase2, 100, 59)
+      -- 55 cells behind the middle of an island 20 in radius: tangents 21 degrees either side of the swell, 25 on a grid this coarse
+      let one = Math.atan2(az, ax)
+      let two = Math.atan2(bz, bx)
+      Test.assert_true(near(one, 0.41, 0.06) && near(two, -0.41, 0.06), "the left train bends right and the right train left, along the island's tangents")
+      Test.assert_true(near(NativeArray.get_f32(f.amp, c), NativeArray.get_f32(f.amp2, c), 0.03) && NativeArray.get_f32(f.amp, c) > 0.2, "on the line both are as high")
+      let off = off_plane(f, 100, 59, 3, 0, 0.0)
+      Test.assert_true(off < 0.1, "the sea within 6 m of there is the sum of the two, all through a wave, but for " ++ float_to_string(off))
+    end
+    test "no field's phase jumps where it has height, whatever the islands and the swell's way" do
+      List.each([0, 1, 2, 3, 6, 7], fn kind ->
+        List.each([(1.0, 0.0), (0.94, 0.342), (0.7, -0.7), (0.2, 1.0), (-0.8, 0.6)], fn way ->
+          match way do
+            (dx, dz) ->
+              let depth = isle_grid(kind, NativeArray.make_f32(14400, 0.0), 0)
+              let f = crossed(kind, dx, dz)
+              Test.assert_true(NativeArray.length_f32(f.amp2) == 14400, "a second train, island " ++ int_to_string(kind))
+              let a = steepest(f.phase, f.amp, depth, f.omega, 0, 0.0)
+              let b = steepest(f.phase2, f.amp2, depth, f.omega, 0, 0.0)
+              Test.assert_true(a < 1.001 && b < 1.001, "island " ++ int_to_string(kind) ++ " from " ++ float_to_string(dx) ++ ", " ++ float_to_string(dz) ++ ": " ++ float_to_string(a) ++ " and " ++ float_to_string(b))
+          end))
+    end
+    test "the sea in the lee is as high as with one train, in the mean" do
+      let one = plain(0, 1.0, 0.0)
+      let two = crossed(0, 1.0, 0.0)
+      let before = squares(one.amp, 66, 112, 30, 90, 66, 30, 0.0)
+      let after = squares(two.amp, 66, 112, 30, 90, 66, 30, 0.0) +. squares(two.amp2, 66, 112, 30, 90, 66, 30, 0.0)
+      Test.assert_true(Math.abs(after /. before -. 1.0) < 0.02, "the mean square height, now over before: " ++ float_to_string(after /. before))
+    end
+    test "the line behind an island runs along the swell, not along the grid" do
+      List.each([(1.0, 0.0), (0.93969262, 0.34202014), (0.76604444, -0.64278761)], fn way ->
+        match way do
+          (dx, dz) ->
+            let labels = W.crossing_labels(isle_grid(0, NativeArray.make_f32(14400, 0.0), 0), 120, 120, 0.0, 0.0, 2.0, dx, dz, 30.0, 0.6)
+            Test.assert_true(count_label(labels, 2, 0, 0) > 400 && count_label(labels, 3, 0, 0) > 400, "a left and a right half")
+            let off = astray(labels, dx, dz, 22.0, 0, 0.0)
+            Test.assert_true(off < 5.0, "the line strays " ++ float_to_string(off) ++ " cells")
+        end)
+    end
+    test "a sea with no lee to cross in is solve_sea's, with nothing extra" do
+      -- a rock under half a wavelength, and land that reaches in from the border
+      List.each([4, 5], fn kind ->
+        let one = plain(kind, 1.0, 0.0)
+        let two = crossed(kind, 1.0, 0.0)
+        Test.assert_true(NativeArray.length_f32(two.phase2) == 0 && NativeArray.length_f32(two.amp2) == 0, "no second train")
+        Test.assert_true(same_floats(one.phase, two.phase, 0) && same_floats(one.amp, two.amp, 0), "the same first one"))
+      let one = plain(0, 1.0, 0.0)
+      Test.assert_true(NativeArray.length_f32(one.phase2) == 0 && NativeArray.length_f32(one.amp2) == 0, "and solve_sea gives one train")
+    end
+    test "a small share at a time gives exactly the same two trains" do
+      let whole = crossed(1, 0.94, 0.342)
+      List.each([61, 1000], fn budget ->
+        let work = W.begin_solve_crossing(isle_grid(1, NativeArray.make_f32(14400, 0.0), 0), 120, 120, 0.0, 0.0, 2.0, 0.94, 0.342, 30.0, 0.6)
+        let (f, _) = stepped(work, budget, 0)
+        Test.assert_true(same_floats(f.phase, whole.phase, 0) && same_floats(f.amp, whole.amp, 0), "the first")
+        Test.assert_true(same_floats(f.phase2, whole.phase2, 0) && same_floats(f.amp2, whole.amp2, 0), "the second"))
+    end
+    test "the surface is the two trains' sum, and has no step anywhere in a lee" do
+      let s = W.sea_state(1.0, 0.0, 1.0, 0.0)
+      let f = crossed(0, 1.0, 0.0)
+      let i = 95 + 64 * 120
+      let turn = f.omega *. 2.0
+      -- with no chop the shaping is the plain cosine; the waves past the swell are the plain sea's either way
+      let calm = plain(0, 1.0, 0.0)
+      let extra = W.surface(s, Some(f), 191.0, 129.0, 2.0) -. W.surface(s, Some(calm), 191.0, 129.0, 2.0)
+      let one = NativeArray.get_f32(calm.amp, i) *. Math.cos(NativeArray.get_f32(calm.phase, i) -. turn)
+      Test.assert_true(near(extra, 1.05 *. (both_at(f, i, turn) -. one), 1.0e-4), "at a cell's middle, both trains")
+      -- across the lee, and along the right flank where the main train changes fields
+      Test.assert_true(smooth_walk(s, f, 150.0, 30.0, 0.0, 0.05, 3600, 0.03), "across the lee")
+      Test.assert_true(smooth_walk(s, f, 95.0, 165.0, 0.05, 0.0, 2400, 0.03), "along the right flank")
+      Test.assert_true(smooth_walk(s, f, 96.0, 162.0, 0.0, 0.05, 1200, 0.03), "out from the right end")
+      Test.assert_true(smooth_walk(s, f, 134.0, 119.0, 0.05, 0.0, 1800, 0.03), "down the line")
+    end
+  end
   describe "Waves sea surface" do
     test "sea_state mirrors sv_set_sea's spectrum" do
       let s = W.sea_state(2.0, 0.0, 1.0, 0.0)

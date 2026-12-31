@@ -39,8 +39,8 @@
 --     assumes the height the shader's sea state pairs with the wavelength.
 mod Strata.Waves do
 
-  -- A swell refracted over a depth grid: per cell (x fastest) its phase in radians and its amplitude factor (0 on land, 1 open sea, up to 2 where it focuses); the grid's size, low corner and cell size in metres; the swell's angular frequency w, so the sea there is amp * cos(phase - w t); and its deep-water direction (dx, dz), unit. Cells the swell never reaches (land, enclosed water) carry the incoming plane wave's phase with no amplitude.
-  type Swell = { phase : NativeF32Arr, amp : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, omega : Float, dx : Float, dz : Float }
+  -- A swell refracted over a depth grid: per cell (x fastest) its phase in radians and its amplitude factor (0 on land, 1 open sea, up to 2 where it focuses); the grid's size, low corner and cell size in metres; the swell's angular frequency w, so the sea there is amp * cos(phase - w t); and its deep-water direction (dx, dz), unit. Behind an island the sea may hold a second train (`solve_crossing`), phase2 and amp2, added to the first: amp2 * cos(phase2 - w t). Both are arrays of length 0 where there is none, so a Swell made by hand gives them as NativeArray.make_f32(0, 0.0). Cells the swell never reaches (land, enclosed water) carry the incoming plane wave's phase with no amplitude.
+  type Swell = { phase : NativeF32Arr, amp : NativeF32Arr, phase2 : NativeF32Arr, amp2 : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, omega : Float, dx : Float, dz : Float }
 
   pfn gravity() : Float do 9.81 end
 
@@ -145,7 +145,7 @@ mod Strata.Waves do
   pfn known(g : SeaGrid, p : NativeF32Arr, done : NativeIntArr, x : Int, z : Int) : Float do
     if x < 0 || z < 0 || x >= g.w || z >= g.h do far() else
       let j = x + z * g.w
-      if NativeArray.get_int(done, j) == 1 do NativeArray.get_f32(p, j) else far() end
+      if NativeArray.get_int(done, j) > 0 do NativeArray.get_f32(p, j) else far() end
     end
   end
   -- the first-order eikonal update of cell i from its final neighbours
@@ -180,33 +180,34 @@ mod Strata.Waves do
   -- Pop a cell when its four neighbours have been visited. Carry the arrays
   -- directly across both parts of the loop to preserve their ownership.
   -- Stops between pops once [pops] reaches 0, with the march's whole state, so it can resume where it left off.
-  type Marched = Marched(NativeF32Arr, NativeIntArr, NativeF32Arr, Int)
-  pfn march(g : SeaGrid, p : NativeF32Arr, done : NativeIntArr, heap : NativeF32Arr, size : Int, c : Int, n : Int, pops : Int) : Marched do
+  -- [done] numbers the cells in the order they became final, from 1 ([seq] of them so far); 0 is not final yet.
+  type Marched = Marched(NativeF32Arr, NativeIntArr, NativeF32Arr, Int, Int)
+  pfn march(g : SeaGrid, p : NativeF32Arr, done : NativeIntArr, heap : NativeF32Arr, size : Int, seq : Int, c : Int, n : Int, pops : Int) : Marched do
     if n >= 4 do
-      if size <= 0 || pops <= 0 do Marched(p, done, heap, size) else
+      if size <= 0 || pops <= 0 do Marched(p, done, heap, size, seq) else
         let value = key(heap, 0)
         let cell = cell_id(heap, 0)
         let heap = drop_top(heap, size)
-        if NativeArray.get_int(done, cell) == 1 || value > NativeArray.get_f32(p, cell) do
-          march(g, p, done, heap, size - 1, cell, 4, pops - 1)
+        if NativeArray.get_int(done, cell) > 0 || value > NativeArray.get_f32(p, cell) do
+          march(g, p, done, heap, size - 1, seq, cell, 4, pops - 1)
         else
-          let done = NativeArray.set_int(done, cell, 1)
-          march(g, p, done, heap, size - 1, cell, 0, pops - 1)
+          let done = NativeArray.set_int(done, cell, seq + 1)
+          march(g, p, done, heap, size - 1, seq + 1, cell, 0, pops - 1)
         end
       end
     else
       let x = c % g.w + (if n == 0 do 1 else if n == 1 do 0 - 1 else 0 end end)
       let z = c / g.w + (if n == 2 do 1 else if n == 3 do 0 - 1 else 0 end end)
-      if x < 0 || z < 0 || x >= g.w || z >= g.h do march(g, p, done, heap, size, c, n + 1, pops) else
+      if x < 0 || z < 0 || x >= g.w || z >= g.h do march(g, p, done, heap, size, seq, c, n + 1, pops) else
         let j = x + z * g.w
-        if NativeArray.get_int(done, j) == 1 || !wet(g, j) do march(g, p, done, heap, size, c, n + 1, pops)
+        if NativeArray.get_int(done, j) > 0 || !wet(g, j) do march(g, p, done, heap, size, seq, c, n + 1, pops)
         else
           let v = update(g, p, done, j)
           if v < NativeArray.get_f32(p, j) do
             let heap = push(heap, size, v, j)
             let p = NativeArray.set_f32(p, j, v)
-            march(g, p, done, heap, size + 1, c, n + 1, pops)
-          else march(g, p, done, heap, size, c, n + 1, pops) end
+            march(g, p, done, heap, size + 1, seq, c, n + 1, pops)
+          else march(g, p, done, heap, size, seq, c, n + 1, pops) end
         end
       end
     end
@@ -283,29 +284,32 @@ mod Strata.Waves do
       end
     end
   end
-  -- pass 2: the amplitude factor, from shoaling, refraction, the shelter spread along the crests, and breaking
+  -- a reached cell's amplitude factor, from shoaling, refraction, the shelter spread along the crests, and breaking.
+  -- Its rays are read from phase [q] over grid [gq]: the swell's own ([g], [p]), or one train's where two cross.
+  pfn cell_amplitude(g : SeaGrid, p : NativeF32Arr, gq : SeaGrid, q : NativeF32Arr, sh : NativeF32Arr, omega : Float, dx : Float, dz : Float, sea : Float, r : Int, i : Int) : Float do
+    let x = i % g.w
+    let z = i / g.w
+    let d = NativeArray.get_f32(g.depth, i)
+    let shoal = Math.sqrt((0.5 *. gravity() /. omega) /. group_speed(omega, d))
+    -- rays spreading over about 25 m change the sea by exp(-spread * 25 / 2): focus on headlands, calm in bays
+    let refr = Math.exp(0.0 -. 12.5 *. spread(gq, q, x, z))
+    let refr = if refr < 0.3 do 0.3 else if refr > 1.8 do 1.8 else refr end end
+    -- in a lee the crests arrive bent round an obstacle, not as rays: there they neither focus nor fan out
+    let open = (NativeArray.get_f32(sh, i) -. 0.4) /. 0.6
+    let open = if open < 0.0 do 0.0 else if open > 1.0 do 1.0 else open end end
+    let refr = 1.0 +. (refr -. 1.0) *. open
+    -- the lee's edge is no sharp line: round an obstacle's ends the swell spreads in along the crests, over about half a wavelength
+    let lee = along_crest(g, p, sh, x, z, dx, dz, r, 0 - r, 0.0, 0)
+    let v = shoal *. refr *. lee
+    -- and no higher than the depth lets it stand before breaking
+    let cap = 0.78 *. d /. sea
+    let v = if v > cap do cap else v end
+    if v > 2.0 do 2.0 else v end
+  end
+  -- pass 2: the amplitude factors
   pfn amplitudes(g : SeaGrid, p : NativeF32Arr, sh : NativeF32Arr, omega : Float, dx : Float, dz : Float, sea : Float, r : Int, a : NativeF32Arr, i : Int, stop : Int) : NativeF32Arr do
     if i >= stop do a else
-      let value = if !reached(g, p, i) do 0.0 else
-        let x = i % g.w
-        let z = i / g.w
-        let d = NativeArray.get_f32(g.depth, i)
-        let shoal = Math.sqrt((0.5 *. gravity() /. omega) /. group_speed(omega, d))
-        -- rays spreading over about 25 m change the sea by exp(-spread * 25 / 2): focus on headlands, calm in bays
-        let refr = Math.exp(0.0 -. 12.5 *. spread(g, p, x, z))
-        let refr = if refr < 0.3 do 0.3 else if refr > 1.8 do 1.8 else refr end end
-        -- in a lee the crests arrive bent round an obstacle, not as rays: there they neither focus nor fan out
-        let open = (NativeArray.get_f32(sh, i) -. 0.4) /. 0.6
-        let open = if open < 0.0 do 0.0 else if open > 1.0 do 1.0 else open end end
-        let refr = 1.0 +. (refr -. 1.0) *. open
-        -- the lee's edge is no sharp line: round an obstacle's ends the swell spreads in along the crests, over about half a wavelength
-        let lee = along_crest(g, p, sh, x, z, dx, dz, r, 0 - r, 0.0, 0)
-        let v = shoal *. refr *. lee
-        -- and no higher than the depth lets it stand before breaking
-        let cap = 0.78 *. d /. sea
-        let v = if v > cap do cap else v end
-        if v > 2.0 do 2.0 else v end
-      end
+      let value = if !reached(g, p, i) do 0.0 else cell_amplitude(g, p, g, p, sh, omega, dx, dz, sea, r, i) end
       amplitudes(g, p, sh, omega, dx, dz, sea, r, NativeArray.set_f32(a, i, value), i + 1, stop)
     end
   end
@@ -327,29 +331,54 @@ mod Strata.Waves do
   fn solve_sea(depth : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, dx : Float, dz : Float, wavelength : Float, height : Float) : Swell do
     finish_solve(begin_solve_sea(depth, w, h, x0, z0, cell, dx, dz, wavelength, height))
   end
+  doc "Refract a sea as `solve_sea` does, and keep both halves of it where it wraps round an island: behind the island the train that came by the left and the one that came by the right cross, in the swell's phase, amp and its phase2, amp2. A sea with no island that casts a lee (wider than half a wavelength across the swell, both its flanks inside the grid) comes back with one train and empty second arrays. The mean height of the sea is `solve_sea`'s; its pattern differs in the lees."
+  fn solve_crossing(depth : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, dx : Float, dz : Float, wavelength : Float, height : Float) : Swell do
+    finish_solve(begin_solve_crossing(depth, w, h, x0, z0, cell, dx, dz, wavelength, height))
+  end
+  doc "Which way the swell came to each cell, as `solve_crossing` works it out (the same arguments), for looking at: 0 the open sea and land, 2 n and 2 n + 1 the lee of island n (from 1) reached by its left and by its right."
+  fn crossing_labels(depth : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, dx : Float, dz : Float, wavelength : Float, height : Float) : NativeIntArr do
+    labels_from(begin_solve_crossing(depth, w, h, x0, z0, cell, dx, dz, wavelength, height))
+  end
 
   -- ── A solve in steps ─────────────────────────────────────────────────────
   -- The same passes as `solve_sea`, in the same order, each able to stop
   -- part way: a caller with a frame to keep can run a bounded share at a time.
-  type SolveSetup = { ux : Float, uz : Float, k0 : Float, omega : Float, sea : Float, r : Int, wavelength : Float }
+  type SolveSetup = { ux : Float, uz : Float, k0 : Float, omega : Float, sea : Float, r : Int, wavelength : Float, cross : Bool }
   type SolveWork = Numbering(SolveSetup, SeaGrid, Int)
-    | Marching(SolveSetup, SeaGrid, NativeF32Arr, NativeIntArr, NativeF32Arr, Int)
-    | Sheltering(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, Int)
-    | Spreading(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, NativeF32Arr, Int)
+    | Marching(SolveSetup, SeaGrid, NativeF32Arr, NativeIntArr, NativeF32Arr, Int, Int)
+    | Crossing(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, CrossWork)
+    | Sheltering(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, Lees, Int)
+    | Spreading(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, NativeF32Arr, Lees, Int)
+    | Regauging(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, NativeF32Arr, LeeMap, Int)
+    | Parting(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, NativeF32Arr, NativeF32Arr, LeeMap, Int)
     | Tidying(SolveSetup, SeaGrid, NativeF32Arr, NativeF32Arr, Int)
   type SolveStep = SolvePending(SolveWork) | SolveDone(Swell)
 
   doc "Start refracting a sea, as `solve_sea`, to run a share at a time with `step_solve`."
   fn begin_solve_sea(depth : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, dx : Float, dz : Float, wavelength : Float, height : Float) : SolveWork do
+    begin(depth, w, h, x0, z0, cell, dx, dz, wavelength, height, false)
+  end
+  doc "Start refracting a sea with its crossing trains, as `solve_crossing`, to run a share at a time with `step_solve`."
+  fn begin_solve_crossing(depth : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, dx : Float, dz : Float, wavelength : Float, height : Float) : SolveWork do
+    begin(depth, w, h, x0, z0, cell, dx, dz, wavelength, height, true)
+  end
+  pfn begin(depth : NativeF32Arr, w : Int, h : Int, x0 : Float, z0 : Float, cell : Float, dx : Float, dz : Float, wavelength : Float, height : Float, cross : Bool) : SolveWork do
     let l = Math.sqrt(dx *. dx +. dz *. dz)
     let ux = if l < 1.0e-6 do 1.0 else dx /. l end
     let uz = if l < 1.0e-6 do 0.0 else dz /. l end
     let k0 = 6.283185307 /. wavelength
     let r = float_to_int(Math.floor(0.5 *. wavelength /. cell +. 0.5))
     let setup = { ux: ux, uz: uz, k0: k0, omega: Math.sqrt(gravity() *. k0), sea: if height > 0.01 do height else 0.01 end,
-      r: if r < 1 do 1 else if r > 12 do 12 else r end end, wavelength: wavelength }
+      r: if r < 1 do 1 else if r > 12 do 12 else r end end, wavelength: wavelength, cross: cross }
     let g : SeaGrid = { w: w, h: h, x0: x0, z0: z0, cell: cell, depth: depth, k: NativeArray.make_f32(w * h, 0.0) }
     Numbering(setup, g, 0)
+  end
+
+  pfn begin_shelter(setup : SolveSetup, g : SeaGrid, p : NativeF32Arr, lees : Lees) : SolveWork do
+    Sheltering(setup, g, p, NativeArray.make_f32(g.w * g.h, 1.0), lees, 0)
+  end
+  pfn swell_of(setup : SolveSetup, g : SeaGrid, p : NativeF32Arr, amp : NativeF32Arr, p2 : NativeF32Arr, amp2 : NativeF32Arr) : Swell do
+    { phase: p, amp: amp, phase2: p2, amp2: amp2, w: g.w, h: g.h, x0: g.x0, z0: g.z0, cell: g.cell, omega: setup.omega, dx: setup.ux, dz: setup.uz }
   end
 
   pfn grid_end(g : SeaGrid, i : Int, budget : Int) : Int do
@@ -357,7 +386,7 @@ mod Strata.Waves do
     if i + budget > n do n else i + budget end
   end
 
-  doc "Run about [budget] cells' worth of a solve begun with `begin_solve_sea` (a cell's wavenumber is one, a cell's march a few, its shelter some 30): the solve so far, or the swell once it is done. Any budget gives the same swell as `solve_sea`."
+  doc "Run about [budget] cells' worth of a solve begun with `begin_solve_sea` (a cell's wavenumber is one, a cell's march a few, its shelter some 30), or with `begin_solve_crossing`: the solve so far, or the swell once it is done. Any budget gives the same swell as `solve_sea` or `solve_crossing`."
   fn step_solve(work : SolveWork, budget : Int) : SolveStep do
     let budget = if budget < 1 do 1 else budget end
     match work do
@@ -369,33 +398,511 @@ mod Strata.Waves do
           -- a cell goes into the heap as a seed and each time a neighbour's finishing lowers it: five times at most
           let heap = NativeArray.make_f32(4 * (5 * n + 4), 0.0)
           let (p, heap, size) = seed(g, setup.ux, setup.uz, setup.k0, 0, NativeArray.make_f32(n, far()), heap, 0)
-          SolvePending(Marching(setup, g, p, NativeArray.make_int(n, 0), heap, size))
+          SolvePending(Marching(setup, g, p, NativeArray.make_int(n, 0), heap, size, 0))
         end
-      Marching(setup, g, p, done, heap, size) ->
-        match march(g, p, done, heap, size, 0, 4, Math.max_int(1, budget / 4)) do
-          Marched(p, done, heap, size) ->
-            if size > 0 do SolvePending(Marching(setup, g, p, done, heap, size))
-            else SolvePending(Sheltering(setup, g, p, NativeArray.make_f32(g.w * g.h, 1.0), 0)) end
+      Marching(setup, g, p, done, heap, size, seq) ->
+        match march(g, p, done, heap, size, seq, 0, 4, Math.max_int(1, budget / 4)) do
+          Marched(p, done, heap, size, seq) ->
+            if size > 0 do SolvePending(Marching(setup, g, p, done, heap, size, seq))
+            else if setup.cross do SolvePending(Crossing(setup, g, p, heap, begin_lands(g, done, seq)))
+            else SolvePending(begin_shelter(setup, g, p, Uncrossed)) end end
         end
-      Sheltering(setup, g, p, sh, i) ->
+      Crossing(setup, g, p, heap, cross) -> SolvePending(step_cross(setup, g, p, heap, cross, budget))
+      Sheltering(setup, g, p, sh, lees, i) ->
         let stop = grid_end(g, i, Math.max_int(1, budget / 32))
         let sh = shelters(g, p, setup.ux, setup.uz, setup.sea, sh, i, stop)
-        if stop < g.w * g.h do SolvePending(Sheltering(setup, g, p, sh, stop))
-        else SolvePending(Spreading(setup, g, p, sh, NativeArray.make_f32(g.w * g.h, 0.0), 0)) end
-      Spreading(setup, g, p, sh, amp, i) ->
+        if stop < g.w * g.h do SolvePending(Sheltering(setup, g, p, sh, lees, stop))
+        else SolvePending(Spreading(setup, g, p, sh, NativeArray.make_f32(g.w * g.h, 0.0), lees, 0)) end
+      Spreading(setup, g, p, sh, amp, lees, i) ->
         let stop = grid_end(g, i, Math.max_int(1, budget / 16))
         let amp = amplitudes(g, p, sh, setup.omega, setup.ux, setup.uz, setup.sea, setup.r, amp, i, stop)
-        if stop < g.w * g.h do SolvePending(Spreading(setup, g, p, sh, amp, stop))
-        else SolvePending(Tidying(setup, g, p, amp, 0)) end
+        if stop < g.w * g.h do SolvePending(Spreading(setup, g, p, sh, amp, lees, stop))
+        else
+          match lees do
+            Uncrossed -> SolvePending(Tidying(setup, g, p, amp, 0))
+            Crossed(m) -> SolvePending(Regauging(setup, g, p, sh, amp, m, 0))
+          end
+        end
+      Regauging(setup, g, p, sh, amp, m, i) ->
+        let n = g.w * g.h
+        let stop = grid_end(g, i, budget)
+        let amp = regauge(setup, g, p, sh, m, amp, i, stop)
+        if stop < n do SolvePending(Regauging(setup, g, p, sh, amp, m, stop))
+        else SolvePending(Parting(setup, g, p, amp, NativeArray.make_f32(n, 0.0), NativeArray.make_f32(n, 0.0), m, 0)) end
+      Parting(setup, g, p, amp, p2, amp2, m, i) ->
+        let stop = grid_end(g, i, budget)
+        match part(setup, g, m, p, amp, p2, amp2, i, stop) do
+          Trains(p, amp, p2, amp2) ->
+            if stop < g.w * g.h do SolvePending(Parting(setup, g, p, amp, p2, amp2, m, stop))
+            else SolveDone(swell_of(setup, g, p, amp, p2, amp2)) end
+        end
       Tidying(setup, g, p, amp, i) ->
         let stop = grid_end(g, i, budget)
         let p = tidy(g, p, setup.k0, setup.ux, setup.uz, i, stop)
         if stop < g.w * g.h do SolvePending(Tidying(setup, g, p, amp, stop))
-        else SolveDone({ phase: p, amp: amp, w: g.w, h: g.h, x0: g.x0, z0: g.z0, cell: g.cell, omega: setup.omega, dx: setup.ux, dz: setup.uz }) end
+        else SolveDone(swell_of(setup, g, p, amp, NativeArray.make_f32(0, 0.0), NativeArray.make_f32(0, 0.0))) end
     end
   end
 
-  doc "Run a solve begun with `begin_solve_sea` to the end."
+  -- ── Two trains behind an island ──────────────────────────────────────────
+  -- A swell wraps round both flanks of an island and its halves cross behind.
+  -- The march above keeps the first to arrive at each cell, so down the
+  -- middle of the lee runs a line where the left half meets the right. Here
+  -- each half is marched on past the line, and the two are stored by side.
+  --
+  --   Lands      each connected piece of land, its ends across the swell and
+  --              how far along the swell each end stands. One wider than half a
+  --              wavelength with both ends inside the grid is an island.
+  --   Ordering, Labelling   cells in the order they were reached. Water
+  --              beside an island, past the end on its side and out of the
+  --              swell's way, takes the side's label; every other cell takes the labels of the cells its
+  --              phase came from, weighed as the phase was (so the line runs
+  --              along the rays, not along the grid).
+  --   Lining     where an island's left meets its right is its line.
+  --   Measuring  each cell's distance to the nearest line, and the line's
+  --              island and side: the cells near enough, and past that
+  --              side's end, are the island's lee.
+  --   Edging, Bounding   how far each lee cell is from the lee's outer edge
+  --              (or from another island's lee).
+  --   Masking, Rounding   for each side in turn: hold its cells as they are,
+  --              and march on into the other side's. The six cells next to
+  --              the line on its own side are marched again too, as the first
+  --              march let the other half in there a little.
+  --   Regauging  the heights beside the line, whose rays the first march
+  --              read across it.
+  --   Parting    the heights shared out and the two fields filled.
+  --
+  -- The first field holds the left train and the second the right, so each
+  -- is smooth across the line. Everywhere but in the right half of a lee the
+  -- first field holds the only train, or the main one. At the right half's
+  -- outer edge the main train so has to change fields. Both fields hold its
+  -- phase there, and its height passes from one to the other: their sum
+  -- does not change. Further in, the first field's height is 0 for four
+  -- cells, and in the middle of those its phase becomes the left train's.
+  type OneLand = { ol_id : Int, ol_lo : Float, ol_lo_at : Float, ol_lo_n : Int, ol_hi : Float, ol_hi_at : Float, ol_hi_n : Int, ol_cut : Bool }
+  type CrossWork = Lands(NativeIntArr, Int, NativeIntArr, NativeIntArr, Int, Int, OneLand, List(OneLand))
+    | Ordering(NativeIntArr, Int, NativeIntArr, NativeF32Arr, NativeIntArr, Int)
+    | Labelling(NativeIntArr, Int, NativeIntArr, NativeF32Arr, NativeIntArr, LeeLabels, Int)
+    | Lining(NativeIntArr, LeeLabels, NativeF32Arr, NativeIntArr, NativeF32Arr, Int, Int)
+    | Measuring(NativeIntArr, NativeF32Arr, NativeIntArr, NativeF32Arr, Int)
+    | Bounding(NativeIntArr, NativeF32Arr, NativeIntArr, NativeF32Arr, Int)
+    | Edging(NativeIntArr, NativeF32Arr, NativeIntArr, NativeF32Arr, NativeF32Arr, Int)
+    | Masking(NativeIntArr, LeeMap, NativeF32Arr, NativeF32Arr, Int, Int)
+    | Rounding(LeeMap, NativeF32Arr, NativeF32Arr, NativeIntArr, Int, Int)
+  -- per cell its island (0 none) and how much of it came by the left and by the right, 0..1
+  type LeeLabels = LeeLabels(NativeIntArr, NativeF32Arr, NativeF32Arr)
+  -- the lees: per cell 2 n + side of the lee it is in (side 0 left, 1 right; 0 no lee), its distance to the line and to
+  -- the lee's edge in cells, each train's grid (depth 0 outside where it was marched) and phase; per land its five numbers (`land_table`)
+  type LeeMap = { lm_own : NativeIntArr, lm_dist : NativeF32Arr, lm_edge : NativeF32Arr, lm_land : NativeF32Arr,
+    lm_left_at : NativeF32Arr, lm_left : NativeF32Arr, lm_right_at : NativeF32Arr, lm_right : NativeF32Arr }
+  type Lees = Uncrossed | Crossed(LeeMap)
+  type Trains = Trains(NativeF32Arr, NativeF32Arr, NativeF32Arr, NativeF32Arr)
+
+  pfn begin_lands(g : SeaGrid, done : NativeIntArr, seq : Int) : CrossWork do
+    let n = g.w * g.h
+    Lands(done, seq, NativeArray.make_int(n, 0), NativeArray.make_int(n, 0), 0, 0, no_land(0), Nil)
+  end
+  pfn no_land(id : Int) : OneLand do { ol_id: id, ol_lo: 1.0e30, ol_lo_at: 0.0, ol_lo_n: 0, ol_hi: -1.0e30, ol_hi_at: 0.0, ol_hi_n: 0, ol_cut: false } end
+  -- how far cell i lies across the swell (more is further right, looking along it) and along it, in cells
+  pfn across(g : SeaGrid, setup : SolveSetup, i : Int) : Float do int_to_float(i / g.w) *. setup.ux -. int_to_float(i % g.w) *. setup.uz end
+  pfn along(g : SeaGrid, setup : SolveSetup, i : Int) : Float do int_to_float(i % g.w) *. setup.ux +. int_to_float(i / g.w) *. setup.uz end
+
+  -- a land with one more cell: its two ends across the swell, the sum and count of how far along they stand (cells level
+  -- with an end share it), and whether an end is on the grid's border, where the land may go on
+  pfn grown(o : OneLand, g : SeaGrid, setup : SolveSetup, i : Int) : OneLand do
+    let s = across(g, setup, i)
+    let a = along(g, setup, i)
+    let x = i % g.w
+    let z = i / g.w
+    let rim = x == 0 || z == 0 || x == g.w - 1 || z == g.h - 1
+    let o = if s < o.ol_lo -. 0.001 do { o with ol_lo: s, ol_lo_at: a, ol_lo_n: 1 }
+      else if s <= o.ol_lo +. 0.001 do { o with ol_lo_at: o.ol_lo_at +. a, ol_lo_n: o.ol_lo_n + 1 } else o end end
+    let o = if s > o.ol_hi +. 0.001 do { o with ol_hi: s, ol_hi_at: a, ol_hi_n: 1 }
+      else if s >= o.ol_hi -. 0.001 do { o with ol_hi_at: o.ol_hi_at +. a, ol_hi_n: o.ol_hi_n + 1 } else o end end
+    if rim do { o with ol_cut: true } else o end
+  end
+  -- the eight neighbours, the four beside first; -1 off the grid
+  pfn neighbour(g : SeaGrid, i : Int, n : Int) : Int do
+    let x = i % g.w + (if n == 0 || n == 4 || n == 6 do 1 else if n == 1 || n == 5 || n == 7 do 0 - 1 else 0 end end)
+    let z = i / g.w + (if n == 2 || n == 4 || n == 5 do 1 else if n == 3 || n == 6 || n == 7 do 0 - 1 else 0 end end)
+    if x < 0 || z < 0 || x >= g.w || z >= g.h do 0 - 1 else x + z * g.w end
+  end
+  type Flooded = Flooded(NativeIntArr, NativeIntArr, Int, Int, OneLand, List(OneLand))
+  pfn flood_round(g : SeaGrid, land : NativeIntArr, stack : NativeIntArr, sp : Int, id : Int, i : Int, n : Int) : (NativeIntArr, NativeIntArr, Int) do
+    if n >= 8 do (land, stack, sp) else
+      let j = neighbour(g, i, n)
+      if j < 0 do flood_round(g, land, stack, sp, id, i, n + 1)
+      else if wet(g, j) || NativeArray.get_int(land, j) > 0 do flood_round(g, land, stack, sp, id, i, n + 1)
+      else flood_round(g, NativeArray.set_int(land, j, id), NativeArray.set_int(stack, sp, j), sp + 1, id, i, n + 1) end end
+    end
+  end
+  -- number the lands: [stack] holds the cells of land [o] still to look round, [i] the next cell to look for a land at
+  pfn flood(g : SeaGrid, setup : SolveSetup, land : NativeIntArr, stack : NativeIntArr, sp : Int, i : Int, o : OneLand, found : List(OneLand), left : Int) : Flooded do
+    if left <= 0 do Flooded(land, stack, sp, i, o, found)
+    else if sp > 0 do
+      let c = NativeArray.get_int(stack, sp - 1)
+      let (land, stack, sp) = flood_round(g, land, stack, sp - 1, o.ol_id, c, 0)
+      flood(g, setup, land, stack, sp, i, grown(o, g, setup, c), found, left - 1)
+    else if i >= g.w * g.h do Flooded(land, stack, sp, i, o, found)
+    else if wet(g, i) || NativeArray.get_int(land, i) > 0 do flood(g, setup, land, stack, sp, i + 1, o, found, left - 1)
+    else
+      let id = o.ol_id + 1
+      let found = if o.ol_id > 0 do Cons(o, found) else found end
+      flood(g, setup, NativeArray.set_int(land, i, id), NativeArray.set_int(stack, 0, i), 1, i + 1, no_land(id), found, left - 1)
+    end end end end
+  end
+  -- Five numbers a land, from 5 * its number: 1 if it is an island that casts a lee; its middle across the swell; how far
+  -- along its left and its right end stand; and how far past its line a train is followed, in cells: as far as the island is
+  -- wide, kept to one to three wavelengths.
+  pfn land_table(setup : SolveSetup, cell : Float, found : List(OneLand), t : NativeF32Arr) : NativeF32Arr do
+    match found do
+      Nil -> t
+      Cons(o, rest) ->
+        let at = 5 * o.ol_id
+        let wide = o.ol_hi -. o.ol_lo +. 1.0
+        let wave = setup.wavelength /. cell
+        let isle = !o.ol_cut && wide > 0.5 *. wave
+        let t = NativeArray.set_f32(t, at, if isle do 1.0 else 0.0 end)
+        let t = NativeArray.set_f32(t, at + 1, 0.5 *. (o.ol_lo +. o.ol_hi))
+        let t = NativeArray.set_f32(t, at + 2, o.ol_lo_at /. int_to_float(o.ol_lo_n))
+        let t = NativeArray.set_f32(t, at + 3, o.ol_hi_at /. int_to_float(o.ol_hi_n))
+        land_table(setup, cell, rest, NativeArray.set_f32(t, at + 4, if wide < wave do wave else if wide > 3.0 *. wave do 3.0 *. wave else wide end end))
+    end
+  end
+  pfn any_isle(t : NativeF32Arr, k : Int) : Bool do
+    if 5 * k >= NativeArray.length_f32(t) do false else if NativeArray.get_f32(t, 5 * k) > 0.5 do true else any_isle(t, k + 1) end end
+  end
+
+  pfn put_in_order(done : NativeIntArr, order : NativeIntArr, i : Int, stop : Int) : NativeIntArr do
+    if i >= stop do order else
+      let q = NativeArray.get_int(done, i)
+      put_in_order(done, if q > 0 do NativeArray.set_int(order, q - 1, i) else order end, i + 1, stop)
+    end
+  end
+  -- the neighbour at a or b (cells, or off the grid) reached first, before the [q]th; -1 if neither was
+  pfn sooner(p : NativeF32Arr, done : NativeIntArr, a : Int, b : Int, q : Int) : Int do
+    let a_ok = before_cell(done, a, q)
+    let b_ok = before_cell(done, b, q)
+    if a_ok && b_ok do (if NativeArray.get_f32(p, a) <= NativeArray.get_f32(p, b) do a else b end)
+    else if a_ok do a else if b_ok do b else 0 - 1 end end end
+  end
+  pfn before_cell(done : NativeIntArr, j : Int, q : Int) : Bool do
+    if j < 0 do false else
+      let s = NativeArray.get_int(done, j)
+      s > 0 && s < q
+    end
+  end
+  -- the island whose land cell i touches; 0 none
+  pfn isle_beside(g : SeaGrid, land : NativeIntArr, table : NativeF32Arr, i : Int, n : Int) : Int do
+    if n >= 8 do 0 else
+      let j = neighbour(g, i, n)
+      let id = if j < 0 do 0 else NativeArray.get_int(land, j) end
+      if id > 0 do (if NativeArray.get_f32(table, 5 * id) > 0.5 do id else isle_beside(g, land, table, i, n + 1) end)
+      else isle_beside(g, land, table, i, n + 1) end
+    end
+  end
+  -- how far ahead along the swell the island's cells touching cell i stand, summed: 0 or less where the shore faces away from
+  -- the swell (the face of a wall set aslant may lie past the end it starts from, but it is no lee)
+  pfn land_ahead(setup : SolveSetup, g : SeaGrid, land : NativeIntArr, id : Int, i : Int, n : Int, sum : Float) : Float do
+    if n >= 8 do sum else
+      let j = neighbour(g, i, n)
+      let there = if j < 0 do false else NativeArray.get_int(land, j) == id end
+      land_ahead(setup, g, land, id, i, n + 1, if there do sum +. along(g, setup, j) -. along(g, setup, i) else sum end)
+    end
+  end
+  pfn past_end(setup : SolveSetup, g : SeaGrid, table : NativeF32Arr, id : Int, side : Int, i : Int) : Bool do
+    along(g, setup, i) > NativeArray.get_f32(table, 5 * id + 2 + side)
+  end
+  -- how much of a cell's water must have come round an island for it to be in the lee; the weighing blurs the lee's outer edge
+  pfn in_lee() : Float do 0.1 end
+  pfn label(setup : SolveSetup, g : SeaGrid, p : NativeF32Arr, done : NativeIntArr, order : NativeIntArr, land : NativeIntArr, table : NativeF32Arr, labels : LeeLabels, k : Int, stop : Int) : LeeLabels do
+    if k >= stop do labels else
+      match labels do
+        LeeLabels(isle, lefts, rights) ->
+          let i = NativeArray.get_int(order, k)
+          let here = NativeArray.get_f32(p, i)
+          let a = sooner(p, done, neighbour(g, i, 0), neighbour(g, i, 1), k + 1)
+          let b = sooner(p, done, neighbour(g, i, 2), neighbour(g, i, 3), k + 1)
+          let wa = if a < 0 do 0.0 else here -. NativeArray.get_f32(p, a) end
+          let wb = if b < 0 do 0.0 else here -. NativeArray.get_f32(p, b) end
+          let sum = if wa +. wb > 1.0e-9 do wa +. wb else 1.0 end
+          let ia = if a < 0 do 0 else NativeArray.get_int(isle, a) end
+          let ib = if b < 0 do 0 else NativeArray.get_int(isle, b) end
+          let pa = if ia == 0 do 0.0 else wa *. (NativeArray.get_f32(lefts, a) +. NativeArray.get_f32(rights, a)) end
+          let pb = if ib == 0 do 0.0 else wb *. (NativeArray.get_f32(lefts, b) +. NativeArray.get_f32(rights, b)) end
+          let id = if pa >= pb do ia else ib end
+          let from_a = id > 0 && ia == id
+          let from_b = id > 0 && ib == id
+          let l = ((if from_a do wa *. NativeArray.get_f32(lefts, a) else 0.0 end) +. (if from_b do wb *. NativeArray.get_f32(lefts, b) else 0.0 end)) /. sum
+          let r = ((if from_a do wa *. NativeArray.get_f32(rights, a) else 0.0 end) +. (if from_b do wb *. NativeArray.get_f32(rights, b) else 0.0 end)) /. sum
+          -- beside an island and not yet its lee's: past the end on this side of its middle, the lee starts
+          let shore = isle_beside(g, land, table, i, 0)
+          let side = if shore > 0 do (if across(g, setup, i) > NativeArray.get_f32(table, 5 * shore + 1) do 1 else 0 end) else 0 end
+          let inside = shore == id && l +. r >= in_lee()
+          let starts = if shore > 0 && !inside do past_end(setup, g, table, shore, side, i) && land_ahead(setup, g, land, shore, i, 0, 0.0) < 0.2 else false end
+          let id = if starts do shore else if l +. r < 0.02 do 0 else id end end
+          -- along its shore the lee keeps its whole label: rays leave the shore fanning out, and would spread any loss there wide
+          let whole = if shore > 0 && inside do 1.0 /. (l +. r) else 1.0 end
+          let l = if starts do (if side == 0 do 1.0 else 0.0 end) else whole *. l end
+          let r = if starts do (if side == 1 do 1.0 else 0.0 end) else whole *. r end
+          label(setup, g, p, done, order, land, table, LeeLabels(NativeArray.set_int(isle, i, id), NativeArray.set_f32(lefts, i, l), NativeArray.set_f32(rights, i, r)), k + 1, stop)
+      end
+    end
+  end
+  -- 2 n + side of the lee a cell's label says it is in, 0 for none
+  pfn label_of(labels : LeeLabels, i : Int) : Int do
+    match labels do
+      LeeLabels(isle, lefts, rights) ->
+        let l = NativeArray.get_f32(lefts, i)
+        let r = NativeArray.get_f32(rights, i)
+        if NativeArray.get_int(isle, i) == 0 || l +. r < in_lee() do 0 else 2 * NativeArray.get_int(isle, i) + (if r > l do 1 else 0 end) end
+    end
+  end
+  pfn other_side(own : Int) : Int do if own % 2 == 0 do own + 1 else own - 1 end end
+  pfn meets(g : SeaGrid, labels : LeeLabels, i : Int, other : Int, n : Int) : Bool do
+    if n >= 4 do false else
+      let j = neighbour(g, i, n)
+      if j < 0 do meets(g, labels, i, other, n + 1)
+      else if label_of(labels, j) == other do true else meets(g, labels, i, other, n + 1) end end
+    end
+  end
+  -- the cells either side of each line, half a cell from it; how many there are
+  pfn lines(g : SeaGrid, labels : LeeLabels, own : NativeIntArr, dist : NativeF32Arr, count : Int, i : Int, stop : Int) : (NativeIntArr, NativeF32Arr, Int) do
+    if i >= stop do (own, dist, count) else
+      let v = label_of(labels, i)
+      if v == 0 do lines(g, labels, own, dist, count, i + 1, stop)
+      else if meets(g, labels, i, other_side(v), 0) do lines(g, labels, NativeArray.set_int(own, i, v), NativeArray.set_f32(dist, i, 0.5), count + 1, i + 1, stop)
+      else lines(g, labels, own, dist, count, i + 1, stop) end end
+    end
+  end
+
+  -- Distances by two passes over the grid, down and then up, each cell from the four neighbours the pass has done: a step
+  -- beside is 0.955, one across a corner 1.369 (within 5% of the true distance any way). [k] runs over both passes.
+  pfn measured(g : SeaGrid, k : Int) : Int do if k < g.w * g.h do k else 2 * g.w * g.h - 1 - k end end
+  pfn measure_from(g : SeaGrid, i : Int, n : Int, back : Bool) : Int do
+    let j = if back do (if n == 0 do 0 else if n == 1 do 2 else if n == 2 do 4 else 5 end end end)
+      else (if n == 0 do 1 else if n == 1 do 3 else if n == 2 do 6 else 7 end end end) end
+    neighbour(g, i, j)
+  end
+  pfn stride(n : Int) : Float do if n < 2 do 0.955 else 1.369 end end
+  pfn nearest(g : SeaGrid, dist : NativeF32Arr, i : Int, back : Bool, n : Int, best : Float, at : Int) : (Float, Int) do
+    if n >= 4 do (best, at) else
+      let j = measure_from(g, i, n, back)
+      let d = if j < 0 do far() else NativeArray.get_f32(dist, j) +. stride(n) end
+      if d < best do nearest(g, dist, i, back, n + 1, d, j) else nearest(g, dist, i, back, n + 1, best, at) end
+    end
+  end
+  pfn measure_lines(g : SeaGrid, own : NativeIntArr, dist : NativeF32Arr, k : Int, stop : Int) : (NativeIntArr, NativeF32Arr) do
+    if k >= stop do (own, dist) else
+      let i = measured(g, k)
+      let (d, at) = nearest(g, dist, i, k >= g.w * g.h, 0, NativeArray.get_f32(dist, i), 0 - 1)
+      if at < 0 do measure_lines(g, own, dist, k + 1, stop)
+      else measure_lines(g, NativeArray.set_int(own, i, NativeArray.get_int(own, at)), NativeArray.set_f32(dist, i, d), k + 1, stop) end
+    end
+  end
+  pfn measure_edges(g : SeaGrid, edge : NativeF32Arr, k : Int, stop : Int) : NativeF32Arr do
+    if k >= stop do edge else
+      let i = measured(g, k)
+      let (d, at) = nearest(g, edge, i, k >= g.w * g.h, 0, NativeArray.get_f32(edge, i), 0 - 1)
+      measure_edges(g, if at < 0 do edge else NativeArray.set_f32(edge, i, d) end, k + 1, stop)
+    end
+  end
+  -- the seam at a lee's outer edge, in cells from it: the main train changes fields over the first four, the second
+  -- train's phase starts at six and its height at eight
+  pfn seam_swap() : Float do 4.0 end
+  pfn seam_phase() : Float do 6.0 end
+  pfn seam_height() : Float do 8.0 end
+  -- keep a cell in the lee its nearest line is in only if the swell reaches it, near enough and past the end on its side
+  pfn bound(setup : SolveSetup, g : SeaGrid, p : NativeF32Arr, table : NativeF32Arr, dist : NativeF32Arr, own : NativeIntArr, i : Int, stop : Int) : NativeIntArr do
+    if i >= stop do own else
+      let v = NativeArray.get_int(own, i)
+      let keep = if v == 0 || !reached(g, p, i) do false
+        else if NativeArray.get_f32(dist, i) > NativeArray.get_f32(table, 5 * (v / 2) + 4) +. seam_height() do false
+        else past_end(setup, g, table, v / 2, v % 2, i) end end
+      bound(setup, g, p, table, dist, if keep do own else NativeArray.set_int(own, i, 0) end, i + 1, stop)
+    end
+  end
+  -- does lee cell i touch water of no lee, of another island's, or of the other half anywhere but over the line?
+  pfn on_edge(g : SeaGrid, p : NativeF32Arr, own : NativeIntArr, dist : NativeF32Arr, i : Int, n : Int) : Bool do
+    if n >= 8 do false else
+      let j = neighbour(g, i, n)
+      let v = NativeArray.get_int(own, i)
+      let same = if j < 0 do true else if !reached(g, p, j) do true else if NativeArray.get_int(own, j) == v do true
+        else if NativeArray.get_int(own, j) != other_side(v) do false
+        else NativeArray.get_f32(dist, i) < 2.0 && NativeArray.get_f32(dist, j) < 2.0 end end end end
+      if same do on_edge(g, p, own, dist, i, n + 1) else true end
+    end
+  end
+  pfn edges(g : SeaGrid, p : NativeF32Arr, own : NativeIntArr, dist : NativeF32Arr, edge : NativeF32Arr, i : Int, stop : Int) : NativeF32Arr do
+    if i >= stop do edge else
+      let at = if NativeArray.get_int(own, i) == 0 do false else on_edge(g, p, own, dist, i, 0) end
+      edges(g, p, own, dist, if at do NativeArray.set_f32(edge, i, 0.5) else edge end, i + 1, stop)
+    end
+  end
+
+  -- Where side [side]'s train is marched on: the other half of its lee and the last six cells of its own. The two cells
+  -- of its own next to those, and those next to the lee's edge, start it with the phase they have. The edge cells
+  -- themselves stay out, so no train runs from one lee into another.
+  pfn strip() : Float do 6.0 end
+  pfn mask(g : SeaGrid, p : NativeF32Arr, m : LeeMap, side : Int, depth : NativeF32Arr, q : NativeF32Arr, heap : NativeF32Arr, size : Int, i : Int, stop : Int) : (NativeF32Arr, NativeF32Arr, NativeF32Arr, Int) do
+    if i >= stop do (depth, q, heap, size) else
+      let v = NativeArray.get_int(m.lm_own, i)
+      let d = NativeArray.get_f32(m.lm_dist, i)
+      let e = NativeArray.get_f32(m.lm_edge, i)
+      let here = if v == 0 do false else if e < 1.0 do false else v % 2 != side || d < strip() +. 2.0 end end
+      let starts = v % 2 == side && (d >= strip() || e < 3.0)
+      if !here do mask(g, p, m, side, depth, q, heap, size, i + 1, stop)
+      else
+        let depth = NativeArray.set_f32(depth, i, NativeArray.get_f32(g.depth, i))
+        if starts do
+          let start = NativeArray.get_f32(p, i)
+          mask(g, p, m, side, depth, NativeArray.set_f32(q, i, start), push(heap, size, start, i), size + 1, i + 1, stop)
+        else mask(g, p, m, side, depth, q, heap, size, i + 1, stop) end
+      end
+    end
+  end
+
+  pfn step_cross(setup : SolveSetup, g : SeaGrid, p : NativeF32Arr, heap : NativeF32Arr, cross : CrossWork, budget : Int) : SolveWork do
+    let n = g.w * g.h
+    match cross do
+      Lands(done, seq, land, stack, sp, i, o, found) ->
+        match flood(g, setup, land, stack, sp, i, o, found, budget) do
+          Flooded(land, stack, sp, i, o, found) ->
+            if sp > 0 || i < n do Crossing(setup, g, p, heap, Lands(done, seq, land, stack, sp, i, o, found))
+            else
+              let table = land_table(setup, g.cell, if o.ol_id > 0 do Cons(o, found) else found end, NativeArray.make_f32(5 * (o.ol_id + 1), 0.0))
+              if any_isle(table, 1) do Crossing(setup, g, p, heap, Ordering(done, seq, land, table, stack, 0))
+              else begin_shelter(setup, g, p, Uncrossed) end
+            end
+        end
+      Ordering(done, seq, land, table, order, i) ->
+        let stop = grid_end(g, i, budget)
+        let order = put_in_order(done, order, i, stop)
+        if stop < n do Crossing(setup, g, p, heap, Ordering(done, seq, land, table, order, stop))
+        else Crossing(setup, g, p, heap, Labelling(done, seq, land, table, order, LeeLabels(NativeArray.make_int(n, 0), NativeArray.make_f32(n, 0.0), NativeArray.make_f32(n, 0.0)), 0)) end
+      Labelling(done, seq, land, table, order, labels, k) ->
+        let stop = if k + budget / 4 + 1 > seq do seq else k + budget / 4 + 1 end
+        let labels = label(setup, g, p, done, order, land, table, labels, k, stop)
+        if stop < seq do Crossing(setup, g, p, heap, Labelling(done, seq, land, table, order, labels, stop))
+        else Crossing(setup, g, p, heap, Lining(done, labels, table, NativeArray.make_int(n, 0), NativeArray.make_f32(n, far()), 0, 0)) end
+      Lining(done, labels, table, own, dist, count, i) ->
+        let stop = grid_end(g, i, budget)
+        let (own, dist, count) = lines(g, labels, own, dist, count, i, stop)
+        if stop < n do Crossing(setup, g, p, heap, Lining(done, labels, table, own, dist, count, stop))
+        else if count == 0 do begin_shelter(setup, g, p, Uncrossed)
+        else Crossing(setup, g, p, heap, Measuring(done, table, own, dist, 0)) end end
+      Measuring(done, table, own, dist, k) ->
+        let stop = if k + budget > 2 * n do 2 * n else k + budget end
+        let (own, dist) = measure_lines(g, own, dist, k, stop)
+        Crossing(setup, g, p, heap, if stop < 2 * n do Measuring(done, table, own, dist, stop) else Bounding(done, table, own, dist, 0) end)
+      Bounding(done, table, own, dist, i) ->
+        let stop = grid_end(g, i, budget)
+        let own = bound(setup, g, p, table, dist, own, i, stop)
+        Crossing(setup, g, p, heap, if stop < n do Bounding(done, table, own, dist, stop) else Edging(done, table, own, dist, NativeArray.make_f32(n, far()), 0) end)
+      Edging(done, table, own, dist, edge, k) ->
+        -- the edges, then the distances to them
+        if k < n do
+          let stop = grid_end(g, k, budget)
+          Crossing(setup, g, p, heap, Edging(done, table, own, dist, edges(g, p, own, dist, edge, k, stop), stop))
+        else
+          let stop = if k + budget > 3 * n do 3 * n else k + budget end
+          let edge = measure_edges(g, edge, k - n, stop - n)
+          if stop < 3 * n do Crossing(setup, g, p, heap, Edging(done, table, own, dist, edge, stop))
+          else
+            let none = NativeArray.make_f32(0, 0.0)
+            let m : LeeMap = { lm_own: own, lm_dist: dist, lm_edge: edge, lm_land: table, lm_left_at: none, lm_left: none, lm_right_at: none, lm_right: none }
+            Crossing(setup, g, p, heap, Masking(NativeArray.make_int(n, 0), m, NativeArray.make_f32(n, 0.0), NativeArray.make_f32(n, far()), 0, 0))
+          end
+        end
+      Masking(done, m, depth, q, size, i) ->
+        let side = if NativeArray.length_f32(m.lm_left) == 0 do 0 else 1 end
+        let stop = grid_end(g, i, budget)
+        let (depth, q, heap, size) = mask(g, p, m, side, depth, q, heap, size, i, stop)
+        Crossing(setup, g, p, heap, if stop < n do Masking(done, m, depth, q, size, stop) else Rounding(m, depth, q, done, size, 0) end)
+      Rounding(m, depth, q, done, size, seq) ->
+        match march({ g with depth: depth }, q, done, heap, size, seq, 0, 4, Math.max_int(1, budget / 4)) do
+          Marched(q, done, heap, size, seq) ->
+            if size > 0 do Crossing(setup, g, p, heap, Rounding(m, depth, q, done, size, seq))
+            else if NativeArray.length_f32(m.lm_left) == 0 do
+              Crossing(setup, g, p, heap, Masking(NativeArray.make_int(n, 0), { m with lm_left_at: depth, lm_left: q }, NativeArray.make_f32(n, 0.0), NativeArray.make_f32(n, far()), 0, 0))
+            else begin_shelter(setup, g, p, Crossed({ m with lm_right_at: depth, lm_right: q })) end end
+        end
+    end
+  end
+
+  -- the first march's phase bends sharply over a line, and the rays read across it seem to focus there: beside the line, read them from the train itself
+  pfn regauge(setup : SolveSetup, g : SeaGrid, p : NativeF32Arr, sh : NativeF32Arr, m : LeeMap, amp : NativeF32Arr, i : Int, stop : Int) : NativeF32Arr do
+    if i >= stop do amp else
+      let v = NativeArray.get_int(m.lm_own, i)
+      let near = if v == 0 do false else NativeArray.get_f32(m.lm_dist, i) < 3.5 end
+      if !near do regauge(setup, g, p, sh, m, amp, i + 1, stop)
+      else
+        let q = if v % 2 == 0 do m.lm_left else m.lm_right end
+        let at = if v % 2 == 0 do m.lm_left_at else m.lm_right_at end
+        let amp = if NativeArray.get_f32(q, i) >= far() do amp
+          else NativeArray.set_f32(amp, i, cell_amplitude(g, p, { g with depth: at }, q, sh, setup.omega, setup.ux, setup.uz, setup.sea, setup.r, i)) end
+        regauge(setup, g, p, sh, m, amp, i + 1, stop)
+      end
+    end
+  end
+  -- Fill the two fields. In a lee the train that has crossed the line, d past it, has height exp(-d / wavelength) of what
+  -- each has on the line, the sea's own over root 2, and fades out toward the lee's edge; the other has what is left of the
+  -- sea's energy. Together they stand no higher than the depth lets them.
+  pfn part(setup : SolveSetup, g : SeaGrid, m : LeeMap, p : NativeF32Arr, amp : NativeF32Arr, p2 : NativeF32Arr, amp2 : NativeF32Arr, i : Int, stop : Int) : Trains do
+    if i >= stop do Trains(p, amp, p2, amp2) else
+      let first = NativeArray.get_f32(p, i)
+      let v = NativeArray.get_int(m.lm_own, i)
+      if first >= far() do
+        let plane = setup.k0 *. (cx(g, i) *. setup.ux +. cz(g, i) *. setup.uz)
+        part(setup, g, m, NativeArray.set_f32(p, i, plane), amp, NativeArray.set_f32(p2, i, plane), amp2, i + 1, stop)
+      else if v == 0 do part(setup, g, m, p, amp, NativeArray.set_f32(p2, i, first), amp2, i + 1, stop)
+      else
+        let right = v % 2 == 1
+        let d = NativeArray.get_f32(m.lm_dist, i)
+        let e = NativeArray.get_f32(m.lm_edge, i)
+        let reach = NativeArray.get_f32(m.lm_land, 5 * (v / 2) + 4)
+        let again = NativeArray.get_f32(if right do m.lm_right else m.lm_left end, i)
+        let main = if d < strip() && again < far() do again else first end
+        let past = NativeArray.get_f32(if right do m.lm_left else m.lm_right end, i)
+        let both = past < far() && e >= seam_phase()
+        let sea = NativeArray.get_f32(amp, i)
+        let fade = smoothstep(seam_height(), seam_height() +. (if reach < 16.0 do 8.0 else 0.5 *. reach end), e)
+        let b = if both do sea *. 0.70710678 *. fade *. Math.exp(0.0 -. d *. g.cell /. setup.wavelength) else 0.0 end
+        let a = Math.sqrt(sea *. sea -. b *. b)
+        let cap = 0.78 *. NativeArray.get_f32(g.depth, i) /. setup.sea
+        let k = if a +. b > cap do cap /. (a +. b) else 1.0 end
+        let other = if both do past else main end
+        if right do
+          -- the main train is in the second field, but for its share of the seam at the edge
+          let w = if both do 0.0 else 1.0 -. smoothstep(0.0, seam_swap(), e) end
+          part(setup, g, m, NativeArray.set_f32(p, i, other), NativeArray.set_f32(amp, i, k *. (b +. w *. a)),
+            NativeArray.set_f32(p2, i, main), NativeArray.set_f32(amp2, i, k *. (1.0 -. w) *. a), i + 1, stop)
+        else
+          part(setup, g, m, NativeArray.set_f32(p, i, main), NativeArray.set_f32(amp, i, k *. a),
+            NativeArray.set_f32(p2, i, other), NativeArray.set_f32(amp2, i, k *. b), i + 1, stop)
+        end
+      end end
+    end
+  end
+
+  pfn labels_go(labels : LeeLabels, out : NativeIntArr, i : Int) : NativeIntArr do
+    if i >= NativeArray.length_int(out) do out else labels_go(labels, NativeArray.set_int(out, i, label_of(labels, i)), i + 1) end
+  end
+  -- run a crossing solve as far as its labels
+  pfn labels_from(work : SolveWork) : NativeIntArr do
+    match work do
+      Crossing(setup, g, p, heap, Lining(_, labels, _, _, _, _, _)) -> labels_go(labels, NativeArray.make_int(g.w * g.h, 0), 0)
+      Sheltering(_, g, _, _, _, _) -> NativeArray.make_int(g.w * g.h, 0)
+      _ ->
+        match step_solve(work, 1073741824) do
+          SolvePending(next) -> labels_from(next)
+          SolveDone(f) -> NativeArray.make_int(f.w * f.h, 0)
+        end
+    end
+  end
+
+
+  doc "Run a solve begun with `begin_solve_sea` or `begin_solve_crossing` to the end."
   fn finish_solve(work : SolveWork) : Swell do
     match step_solve(work, 1073741824) do
       SolvePending(next) -> finish_solve(next)
@@ -409,7 +916,7 @@ mod Strata.Waves do
     if l < 6.0 do 6.0 else if l > 60.0 do 60.0 else l end end
   end
 
-  doc "The field's phase and amplitude at a cell (x, z) of its grid; (0, 0) off it or on land."
+  doc "The field's phase and amplitude at a cell (x, z) of its grid; (0, 0) off it or on land. Of a crossing sea, the first train's (`solve_crossing`)."
   fn sample(f : Swell, x : Int, z : Int) : (Float, Float) do
     if x < 0 || z < 0 || x >= f.w || z >= f.h do (0.0, 0.0) else
       let i = x + z * f.w
@@ -433,8 +940,9 @@ mod Strata.Waves do
   --                   2 pow(0.5 s + 0.5, 1 + 1.5 chop) - 1; with a refracted
   --                   swell (sv_set_sea_field) waves 3..8 stay plane and the
   --                   first three are replaced by sea_swell: the field's phase
-  --                   and amplitude bilinearly, cos(phase - w t), faded over
-  --                   the grid's outer 8 cells into the plane wave the solve
+  --                   and amplitude bilinearly, cos(phase - w t), and the
+  --                   second train's added where it has one, faded over the
+  --                   grid's outer 8 cells into the plane wave the solve
   --                   began from, weighted by the first three shares.
   --   amplitude       water.frag's amp: 0.5 Hs, times mix(0.3, 1, exposure)
   --                   (the sea map, sv_set_sea_map: the game knows its own
@@ -544,6 +1052,8 @@ mod Strata.Waves do
     let inside = if hm -. gz < inside do hm -. gz else inside end
     let in_field = smoothstep(0.0, 8.0, inside)
     let hf = amp *. crest(Math.cos(phase -. f.omega *. t), q)
+    -- the second train, where the field holds one
+    let hf = if NativeArray.length_f32(f.amp2) == 0 do hf else hf +. pick(f.amp2) *. crest(Math.cos(pick(f.phase2) -. f.omega *. t), q) end
     let hp = crest(Math.cos(plane -. f.omega *. t), q)
     (NativeArray.get_f32(s.share, 0) +. NativeArray.get_f32(s.share, 1) +. NativeArray.get_f32(s.share, 2)) *. mixf(hp, hf, in_field)
   end
