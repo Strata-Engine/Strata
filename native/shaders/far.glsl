@@ -31,3 +31,8 @@ uint far_cls(int l, int x, int z) {
 }
 // The level a far pixel was drawn at, from the geometry buffer's normal image (gbuffer.frag); 0 for the near field.
 int far_level(float g) { return max(int(g * 255.0 + 0.5) - 247, 0); }
+// A point (world voxels) on a face of a level-[level] chunk, put exactly on that face's plane: the depth buffer is coarse far away.
+vec3 far_on_face(vec3 at, vec3 n, int level) {
+    float vs = float(1 << level);
+    return mix(at, floor(at / vs + 0.5) * vs, abs(n));
+}

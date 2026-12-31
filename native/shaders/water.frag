@@ -394,7 +394,9 @@ void main() {
         if (all(greaterThan(at, movers.boxes[2 * b].xyz)) && all(lessThan(at, movers.boxes[2 * b + 1].xyz))) settling = true;
     bool now = !have || settling || (((px.x >> 3) & 1) + 2 * ((px.y >> 3) & 1)) == (frame & 3);
     // one ray at the sun's centre
-    float sun_mem = u.light.x < 2.0 || far ? 1.0 : (now ? sun_visible(at, n, u.sun.xyz) : old.a);
+    bool far_flat = far && !far_on();      // no far map: a far surface casts no rays
+    int level = int(v_face >> 8);
+    float sun_mem = u.light.x < 2.0 || far_flat ? 1.0 : (now ? (far ? far_sun(at, n, level, u.sun.xyz) : sun_visible(at, n, u.sun.xyz)) : old.a);
     // figures move every frame: their shadow is never remembered
     float sun_vis = sun_mem;
     if (u.fshadow.x > 0.5 && sun_vis > 0.0) sun_vis = min(sun_vis, fig_shadow(v_world, n));

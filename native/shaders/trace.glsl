@@ -52,6 +52,7 @@ struct Hit {
     float t;         // distance along the ray, in voxels
     uint cls;        // its light class; a figure's voxel: PALETTE_HIT | rig x 256 + palette index
     vec3 glow;       // emission gathered from thin voxels the ray passed through
+    float left;      // a ray that hit nothing: where it left the loaded world or came to its end, in voxels; -1 where it ran out of steps
 };
 
 // The rigs' palettes (strata_vk.c, sv_rig_palette): 256 entries a rig, two
@@ -200,7 +201,7 @@ bool skip_cell(uint top, float y, float dy) { return top == 0u || (dy >= 0.0 && 
 // just over it beside cells of the same surface that reach a layer higher,
 // and the volume holds every one of those voxels as full.
 bool trace_steps(vec3 ro, vec3 rd, float tmax, bool stop_glass, int steps, float fine_until, int skip_y, out Hit h) {
-    h.glow = vec3(0.0); h.t = tmax; h.cls = 0u; h.face = 0; h.voxel = ivec3(0);
+    h.glow = vec3(0.0); h.left = -1.0; h.t = tmax; h.cls = 0u; h.face = 0; h.voxel = ivec3(0);
     ivec3 dims = u.vol.xyz;                       // the volume's size in chunks
     vec3 d = rd + (1.0 - step(1.0e-6, abs(rd))) * 1.0e-6;      // no exact zeros to divide by
     vec3 inv = 1.0 / d;
@@ -223,14 +224,14 @@ bool trace_steps(vec3 ro, vec3 rd, float tmax, bool stop_glass, int steps, float
     bool any_bodies = u.bodies.y > 0;
 #endif
     for (int i = 0; i < steps; i++) {
-        if (t >= tmax || t >= bt) break;
+        if (t >= tmax || t >= bt) { h.left = t; break; }
         vec3 p = ro + d * t;
         ivec3 v = ivec3(floor(p));
         ivec3 ch = v >> 5;
         if (ch != last_chunk) {
             ivec3 cell = wrap(ch, dims);
             ivec4 own = texelFetch(owner, cell, 0);
-            if (own.w == 0 || own.xyz != ch) break;                // off the edge of what is loaded
+            if (own.w == 0 || own.xyz != ch) { h.left = t; break; }   // off the edge of what is loaded
             last_chunk = ch; shift = cell - ch; chunk_top = stop_glass ? float((own.w & 63) - 1) : float((own.w >> 6) & 63);
             page = page_of(own.w); whole = uint(own.w >> 13);
             if (any_bodies) {
