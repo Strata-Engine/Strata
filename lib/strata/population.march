@@ -8,8 +8,9 @@
 --   zones   yes or no for a column: region ids, a band of a field, a ring
 --           around sites, and all, any and not of other zones;
 --   shapes  the things placed: block ids, or templates, a variant each;
---   layers  what is placed, by which placer (cover, scatter, site, and
---           hang on ceilings), under which rule.
+--   layers  what is placed, by which placer (cover, scatter, site, hang on
+--           ceilings, and attach on a scatter layer's instances), under
+--           which rule.
 --
 -- A rule is data: a base density per square metre times a curve of each of
 -- some fields, passing only inside some zones and outside others.
@@ -38,7 +39,8 @@ mod Strata.Population do
   opaque type PopWeightsDecl = PdWeights(String, String, List(Float))
   opaque type PopLayerDecl = PdLayerCover(String, String, PopRule, Int) | PdLayerScatter(String, String, PopRule, Float, Float, Int) | PdLayerSite(String, String, List(PopSite), Float, Int) | PdLayerGrow(String, String, PopRule, Int, PopGrowth)
   -- how a growth layer grows. hang: the shape set of the tips (empty for none), the shortest and longest run in voxels (both 0 for templates)
-  opaque type PopGrowth = PdHang(String, Int, Int)
+  -- attach: the host layer, where on it (0 side, 1 top, 2 under), the fewest and most guests of a host, the lowest and highest share of the host's height
+  opaque type PopGrowth = PdHang(String, Int, Int) | PdAttach(String, Int, Int, Int, Float, Float)
 
   -- each list newest first; freeze reverses them
   -- pp_props: (layer, shape set) from props; pp_ceilings: from ground_ceilings
@@ -58,7 +60,7 @@ mod Strata.Population do
   -- shape set first; cover: rule, salt; scatter: rule, cell (m), jitter, salt; site: sites, margin (m), salt
   opaque type PopLayer = PfLayerCover(Int, PopFrozenRule, Int) | PfLayerScatter(Int, PopFrozenRule, Float, Float, Int) | PfLayerSite(Int, List(PopSite), Float, Int) | PfLayerGrow(Int, PopFrozenRule, Int, PopGrown)
   -- PopGrowth with its names as indices, -1 for none
-  opaque type PopGrown = PfHang(Int, Int, Int)
+  opaque type PopGrown = PfHang(Int, Int, Int) | PfAttach(Int, Int, Int, Int, Float, Float)
 
   -- fz_seen: each layer's declared seen_to level (run order), -1 for the default; fz_ranks: each shape set's rank array, empty for the default; fz_on: each layer's cover_on block ids (run order), empty for any block; fz_between: each layer's cover_between heights, (-inf, inf) for any
   ptype FrozenData = { fz_field_names : List(String), fz_fields : List(PopField), fz_zone_names : List(String), fz_zones : List(PopZone), fz_shape_names : List(String), fz_shapes : List(PopShapes), fz_layer_names : List(String), fz_layers : List(PopLayer), fz_ground : List(Int), fz_seen : List(Int), fz_ranks : List(NativeIntArr), fz_on : List(List(Int)), fz_between : List((Float, Float)), fz_props : List(Int) }
@@ -237,6 +239,9 @@ mod Strata.Population do
 
   doc "A hang layer of templates: as layer_hang, but what hangs is a template of the shape set, by its top row, centred on the ceiling's column and turned by the hash. It writes only into air above the first floor under it. No template may be over 32 voxels high."
   fn layer_hang_shapes(p : Pop, name : String, shapes : String, r : PopRule, salt : Int) : Pop do add_layer(p, PdLayerGrow(name, shapes, r, salt, PdHang("", 0, 0))) end
+
+  doc "An attach layer: every instance of the scatter layer host carries lo..hi guests of the shape set (0..64), the number and each guest hashed from the instance and salt. where_ is 0 for the host's sides (a voxel with nothing of the host further out that way), 1 for its top (the highest voxel of a column), 2 for under it (the lowest voxel of a column, but in its bottom row); of those, guests take the ones whose height is within h0..h1 of the host's, 0 its foot and 1 its top. A guest is a template, authored to stand (top), to hang by its top row (under), or with its back at z = 0 growing toward +z (side: turned to face out, centred on the voxel); or, from a shape set of blocks, a growth block whose first of six ids the set names (Strata.Blocks.register_growth), its state the face it is on. Variants are picked evenly: the set's weights are not read. The host's templates and the guests' are stamped together, or both are props (Strata.Population.props on both layers, at one detail scale)."
+  fn layer_attach(p : Pop, name : String, host : String, where_ : Int, shapes : String, lo : Int, hi : Int, h0 : Float, h1 : Float, salt : Int) : Pop do add_layer(p, PdLayerGrow(name, shapes, rule(0.0, Nil, Nil, Nil), salt, PdAttach(host, where_, lo, hi, h0, h1))) end
 
   doc "The coarsest level the layer named layer is placed at, 0..16 (a level-L chunk's voxels are 2^L of level 0's). Without it a scatter or site layer of templates is placed down to the coarsest level at which its widest variant is still at least two coarse voxels across (seen_level), and a block layer (a cover layer, or any layer whose shape set holds blocks) at level 0 only; a block layer may not be given a level above 0. At most one per layer."
   fn seen_to(p : Pop, layer : String, level : Int) : Pop do
@@ -534,6 +539,65 @@ mod Strata.Population do
           fail_if(tallest_named(ss, sname) > longest(), s, who ++ " hangs a template " ++ int_to_string(tallest_named(ss, sname)) ++ " voxels high; at most 32"),
           if tip == "" do None else undeclared(who, s, "shape set", Cons(tip, Nil), snames) end,
           fail_if(templates_named(ss, tip), s, who ++ " has tips of shape set " ++ q(tip) ++ ", which holds templates; a tip is a block")])
+      PdAttach(_, _, _, _, _, _) -> fail_if(!six_fit(ss, sname), s, who ++ " attaches blocks of shape set " ++ q(sname) ++ ", one of whose six ids (Strata.Blocks.register_growth) would be above 65535")
+    end
+  end
+
+  -- an attach layer's host is a scatter layer of templates, and the two are stamps together or props together, at one detail scale
+  pfn check_host(ls : List(PopLayerDecl), ss : List(PopShapesDecl), prs : List((String, String)), d : PopLayerDecl) : Option(String) do
+    match d do
+      PdLayerGrow(n, sname, _, _, PdAttach(host, where, lo, hi, h0, h1)) ->
+        let who = "layer " ++ q(n)
+        let s = about1("layer", n)
+        let hosts = find_layer(ls, host)
+        let scatter = match hosts do
+            Some(PdLayerScatter(_, _, _, _, _, _)) -> true
+            _ -> false
+          end
+        let attached = match hosts do
+            Some(PdLayerGrow(_, _, _, _, PdAttach(_, _, _, _, _, _))) -> true
+            _ -> false
+          end
+        let blocks_host = match hosts do
+            Some(h) -> !templates_named(ss, layer_shapes(h))
+            None -> false
+          end
+        let mine = props_set(prs, n)
+        let theirs = props_set(prs, host)
+        first_of([
+          fail_if(Option.is_none(hosts), s, who ++ " attaches to undeclared layer " ++ q(host)),
+          fail_if(attached, s, who ++ " attaches to layer " ++ q(host) ++ ", which is itself attached; a guest has no guests"),
+          fail_if(!scatter, s, who ++ " attaches to layer " ++ q(host) ++ "; only a scatter layer can be a host"),
+          fail_if(blocks_host, s, who ++ " attaches to layer " ++ q(host) ++ ", which places blocks; a host is a template"),
+          fail_if(if where < 0 do true else where > 2 end, s, who ++ " attaches at place " ++ int_to_string(where) ++ "; it is 0 (side), 1 (top) or 2 (under)"),
+          fail_if(if lo < 0 do true else if hi < lo do true else hi > 64 end end, s, who ++ " has a count of " ++ int_to_string(lo) ++ ".." ++ int_to_string(hi) ++ "; it must be within 0..64, the fewest first"),
+          fail_if(!(h0 >= 0.0 && h0 <= h1 && h1 <= 1.0), s, who ++ " has a height of " ++ float_to_string(h0) ++ ".." ++ float_to_string(h1) ++ "; it must be within 0..1, the lowest first"),
+          -- one stamped and the other standing as a prop would leave the guest on nothing
+          fail_if(theirs != "" && mine == "", s, who ++ " attaches to layer " ++ q(host) ++ ", whose instances are props, and has no props of its own (Strata.Population.props)"),
+          fail_if(theirs == "" && mine != "", s, who ++ " has props, and layer " ++ q(host) ++ " it attaches to has none"),
+          fail_if(theirs != "" && first_size(ss, mine) != first_size(ss, theirs), s, who ++ " has props of " ++ float_to_string(first_size(ss, mine)) ++ " m a voxel on a host of " ++ float_to_string(first_size(ss, theirs)) ++ " m a voxel; they must be the same"),
+          fail_if(theirs != "" && !templates_named(ss, sname), s, who ++ " attaches blocks to layer " ++ q(host) ++ ", whose instances are props; give it templates")])
+      _ -> None
+    end
+  end
+  pfn props_set(prs : List((String, String)), n : String) : String do
+    match List.find(prs, fn e -> props_name(e) == n) do
+      Some((_, sn)) -> sn
+      None -> ""
+    end
+  end
+  -- the voxel size of a set's first template, 0 without one
+  pfn first_size(ss : List(PopShapesDecl), n : String) : Float do
+    match List.find(ss, fn d -> shapes_name(d) == n) do
+      Some(PdTemplates(_, Cons(t, _))) -> Strata.Template.t_voxel_size(t)
+      _ -> 0.0
+    end
+  end
+  -- the first of a growth block's six ids must leave room for the others
+  pfn six_fit(ss : List(PopShapesDecl), n : String) : Bool do
+    match List.find(ss, fn d -> shapes_name(d) == n) do
+      Some(PdBlocks(_, ids)) -> List.all(ids, fn id -> id <= 65530)
+      _ -> true
     end
   end
 
@@ -598,9 +662,10 @@ mod Strata.Population do
           Some(d) ->
             let scatter = match d do
                 PdLayerScatter(_, _, _, _, _, _) -> true
+                PdLayerGrow(_, _, _, _, PdAttach(_, _, _, _, _, _)) -> true
                 _ -> false
               end
-            if !scatter do fail(about1("props", n), who ++ ": only a scatter layer can be a prop layer")
+            if !scatter do fail(about1("props", n), who ++ ": only a scatter layer, or a layer attached to one, can be a prop layer")
             else
               match List.find(ss, fn x -> shapes_name(x) == sn) do
                 None -> fail(about1("props", n), who ++ " names undeclared shape set " ++ q(sn))
@@ -750,14 +815,18 @@ mod Strata.Population do
   pfn weights_zone_of(s : String, w : PopWeightsDecl) : Option(String) do
     match w do PdWeights(s2, z, _) -> if s2 == s do Some(z) else None end end
   end
-  -- the layers whose cover the layer reads: through its rule, and through the zones its shape set's weights are keyed to
+  -- the layers the layer runs after: those whose cover it reads, through its rule and through the zones its shape set's weights are keyed to, and the one it attaches to
   pfn layer_reads(fs : List(PopFieldDecl), zs : List(PopZoneDecl), ws : List(PopWeightsDecl), d : PopLayerDecl) : List(String) do
     let from_rule = match layer_rule(d) do
       Some(r) -> rule_reads(zs, r)
       None -> Nil
     end
     let from_weights = List.flat_map(weights_zones(ws, layer_shapes(d)), fn z -> zone_fields(zs, z))
-    List.flat_map(List.append(from_rule, from_weights), fn f -> field_layers(fs, f))
+    let covers = List.flat_map(List.append(from_rule, from_weights), fn f -> field_layers(fs, f))
+    match d do
+      PdLayerGrow(_, _, _, _, PdAttach(host, _, _, _, _, _)) -> Cons(host, covers)
+      _ -> covers
+    end
   end
 
   -- Layer order
@@ -857,17 +926,20 @@ mod Strata.Population do
     end
   end
 
-  pfn compile_layer(fnames : List(String), znames : List(String), snames : List(String), d : PopLayerDecl) : PopLayer do
+  pfn compile_layer(fnames : List(String), znames : List(String), snames : List(String), lorder : List(String), d : PopLayerDecl) : PopLayer do
     let s = index_of(snames, layer_shapes(d))
     match d do
       PdLayerCover(_, _, r, salt) -> PfLayerCover(s, compile_rule(fnames, znames, r), salt)
       PdLayerScatter(_, _, r, cell, jitter, salt) -> PfLayerScatter(s, compile_rule(fnames, znames, r), cell, jitter, salt)
       PdLayerSite(_, _, sites, margin, salt) -> PfLayerSite(s, sites, margin, salt)
-      PdLayerGrow(_, _, r, salt, w) -> PfLayerGrow(s, compile_rule(fnames, znames, r), salt, compile_grow(snames, w))
+      PdLayerGrow(_, _, r, salt, w) -> PfLayerGrow(s, compile_rule(fnames, znames, r), salt, compile_grow(snames, lorder, w))
     end
   end
-  pfn compile_grow(snames : List(String), w : PopGrowth) : PopGrown do
-    match w do PdHang(tip, lo, hi) -> PfHang(index_of(snames, tip), lo, hi) end
+  pfn compile_grow(snames : List(String), lorder : List(String), w : PopGrowth) : PopGrown do
+    match w do
+      PdHang(tip, lo, hi) -> PfHang(index_of(snames, tip), lo, hi)
+      PdAttach(host, where, lo, hi, h0, h1) -> PfAttach(index_of(lorder, host), where, lo, hi, h0, h1)
+    end
   end
 
   pfn band_field(d : PopZoneDecl) : List(String) do
@@ -915,7 +987,7 @@ mod Strata.Population do
     let znames = List.map(zs, zone_name)
     let snames = List.map(ss, shapes_name)
     let layers = List.filter_map(lorder, fn n -> find_layer(ls, n))
-    { fz_field_names: fnames, fz_fields: List.map(fs, fn d -> compile_field(fnames, lorder, d)), fz_zone_names: znames, fz_zones: List.map(zs, fn d -> compile_zone(fnames, znames, d)), fz_shape_names: snames, fz_shapes: List.map(ss, fn d -> compile_shapes(znames, ws, d)), fz_layer_names: lorder, fz_layers: List.map(layers, fn d -> compile_layer(fnames, znames, snames, d)), fz_ground: ground_used(fs, zs, ls), fz_seen: Nil, fz_ranks: Nil, fz_on: Nil, fz_between: Nil, fz_props: Nil }
+    { fz_field_names: fnames, fz_fields: List.map(fs, fn d -> compile_field(fnames, lorder, d)), fz_zone_names: znames, fz_zones: List.map(zs, fn d -> compile_zone(fnames, znames, d)), fz_shape_names: snames, fz_shapes: List.map(ss, fn d -> compile_shapes(znames, ws, d)), fz_layer_names: lorder, fz_layers: List.map(layers, fn d -> compile_layer(fnames, znames, snames, lorder, d)), fz_ground: ground_used(fs, zs, ls), fz_seen: Nil, fz_ranks: Nil, fz_on: Nil, fz_between: Nil, fz_props: Nil }
   end
 
   pfn seen_of(seens : List((String, Int)), n : String) : Int do
@@ -973,6 +1045,7 @@ mod Strata.Population do
       first_some(bets, fn e -> check_between(ls, e)),
       duplicate("props of a layer", "props", List.map(prs, props_name)),
       first_some(prs, fn e -> check_props(ls, ss, e)),
+      first_some(ls, fn d -> check_host(ls, ss, prs, d)),
       first_some(fnames, fn n -> field_loop(fs, n, Nil)),
       first_some(znames, fn n -> zone_loop(zs, n, Nil))])
     match mistake do
@@ -1266,13 +1339,16 @@ mod Strata.Population do
   fn is_site(f : Frozen, i : Int) : Bool do layer_kind(f, i) == 2 end
   doc "Whether layer i (run order) is a hang layer (layer_hang, layer_hang_shapes); false for no such layer."
   fn is_hang(f : Frozen, i : Int) : Bool do layer_kind(f, i) == 3 end
-  -- layer i's kind: 0 cover, 1 scatter, 2 site, 3 hang; -1 for no such layer
+  doc "Whether layer i (run order) is an attach layer (layer_attach); false for no such layer."
+  fn is_attach(f : Frozen, i : Int) : Bool do layer_kind(f, i) == 4 end
+  -- layer i's kind: 0 cover, 1 scatter, 2 site, 3 hang, 4 attach; -1 for no such layer
   pfn layer_kind(f : Frozen, i : Int) : Int do
     match fz_layer(f, i) do
       Some(PfLayerCover(_, _, _)) -> 0
       Some(PfLayerScatter(_, _, _, _, _)) -> 1
       Some(PfLayerSite(_, _, _, _)) -> 2
       Some(PfLayerGrow(_, _, _, PfHang(_, _, _))) -> 3
+      Some(PfLayerGrow(_, _, _, PfAttach(_, _, _, _, _, _))) -> 4
       None -> -1
     end
   end
@@ -1368,6 +1444,35 @@ mod Strata.Population do
     end
   end
 
+  doc "The run-order index of the layer an attach layer attaches to, or -1."
+  fn layer_host(f : Frozen, i : Int) : Int do
+    match fz_layer(f, i) do
+      Some(PfLayerGrow(_, _, _, PfAttach(v, _, _, _, _, _))) -> v
+      _ -> -1
+    end
+  end
+  doc "Where on its hosts an attach layer puts guests: 0 side, 1 top, 2 under; -1 for another kind."
+  fn layer_where(f : Frozen, i : Int) : Int do
+    match fz_layer(f, i) do
+      Some(PfLayerGrow(_, _, _, PfAttach(_, v, _, _, _, _))) -> v
+      _ -> -1
+    end
+  end
+  doc "The fewest and most guests an attach layer gives a host; (0, 0) for another kind."
+  fn layer_guests(f : Frozen, i : Int) : (Int, Int) do
+    match fz_layer(f, i) do
+      Some(PfLayerGrow(_, _, _, PfAttach(_, _, lo, hi, _, _))) -> (lo, hi)
+      _ -> (0, 0)
+    end
+  end
+  doc "The lowest and highest share of the host's height (0 its foot, 1 its top) an attach layer's guests are put at; (0, 0) for another kind."
+  fn layer_heights(f : Frozen, i : Int) : (Float, Float) do
+    match fz_layer(f, i) do
+      Some(PfLayerGrow(_, _, _, PfAttach(_, _, _, _, lo, hi))) -> (lo, hi)
+      _ -> (0.0, 0.0)
+    end
+  end
+
   -- levels
 
   doc "Layer i's declared seen_to level, or -1 when none was declared (the default applies: seen_level)."
@@ -1427,7 +1532,7 @@ mod Strata.Population do
   end
   doc "The default seen_to level of a stamp layer whose widest variant is `wide` metres, in a world of `scale` metres a voxel: the coarsest level L (0..16) at which wide is at least two voxels of scale * 2^L; 0 when it is under two voxels at level 1, or the scale is not above 0 (NaN included). Public only because Strata.Populate reads it (March has no package-private visibility): a game asks seen_level_at."
   fn default_seen(wide : Float, scale : Float) : Int do if scale > 0.0 do default_go(wide, scale, 0) else 0 end end
-  doc "The coarsest level layer i (run order) is placed at in a world of `scale` metres a voxel: 0 for a block layer (a cover layer, or a shape set of blocks) and for a hang layer; else its declared seen_to, or default_seen of its shape set's widest variant; -1 for no such layer."
+  doc "The coarsest level layer i (run order) is placed at in a world of `scale` metres a voxel: 0 for a block layer (a cover layer, or a shape set of blocks) and for a layer that grows on a surface (hang, attach); else its declared seen_to, or default_seen of its shape set's widest variant; -1 for no such layer."
   fn seen_level_at(f : Frozen, i : Int, scale : Float) : Int do
     let kind = layer_kind(f, i)
     let s = layer_shape_set(f, i)
@@ -1455,9 +1560,18 @@ mod Strata.Population do
   doc "How far, in metres, a template of shape set i reaches from the column it stands on: the largest half-width of its templates (half of one less than the wider side, in voxels, times the voxel size) plus half its largest voxel; 0 for a set of blocks. A template s voxels wide of size v reaches s * v / 2, whatever voxel size it is fitted to."
   fn shape_set_reach(f : Frozen, i : Int) : Float do reach_of(shape_set_templates(f, i)) end
 
-  doc "How far, in metres, anything a scatter, site or hang layer places reaches from the column it stands on: the largest half-width of any template of any such layer plus half the largest voxel size among them; 0 when they place no templates. A shape set no scatter or site layer uses does not count. Strata.Populate.pad turns it into columns of Ground."
+  -- how far a guest of layer l reaches past its host's own reach: its widest template, or a voxel for a block
+  pfn guest_reach(f : Frozen, l : Int) : Float do
+    let hosts = shape_set_templates(f, layer_shape_set(f, layer_host(f, l)))
+    let voxel = List.fold_left(hosts, 0.0, fn (m, t) -> fmax(m, Strata.Template.t_voxel_size(t)))
+    reach_of(hosts) +. fmax(shape_set_widest(f, layer_shape_set(f, l)), voxel) +. voxel
+  end
+
+  doc "How far, in metres, anything a scatter, site or hang layer places reaches from the column it stands on: the largest half-width of any template of any such layer plus half the largest voxel size among them; 0 when they place no templates. A shape set no scatter or site layer uses does not count. An attach layer counts its host's reach and its widest guest more. Strata.Populate.pad turns it into columns of Ground."
   fn reach(f : Frozen) : Float do
-    reach_of(List.flat_map(List.range(0, layer_count(f)), fn l -> if layer_kind(f, l) == 0 do Nil else shape_set_templates(f, layer_shape_set(f, l)) end))
+    let ls = List.range(0, layer_count(f))
+    let own = reach_of(List.flat_map(ls, fn l -> if layer_kind(f, l) == 0 || layer_kind(f, l) == 4 do Nil else shape_set_templates(f, layer_shape_set(f, l)) end))
+    List.fold_left(ls, own, fn (m, l) -> if layer_kind(f, l) == 4 do fmax(m, guest_reach(f, l)) else m end)
   end
 
   pfn fit_templates(ts : List(Strata.Template.Template), scale : Float) : Option(List(Strata.Template.Template)) do

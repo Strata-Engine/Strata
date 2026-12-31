@@ -265,4 +265,201 @@ mod Strata.Test.Growth do
       end
     end
   end
+  -- ── attach ─────────────────────────────────────────────────────────────
+
+  -- rolling land near the chunk border at y 32, and nothing over it
+  pfn land_top(x : Int, z : Int) : Int do 26 + emod(x + z, 9) end
+  pfn land_go(c : Strata.Chunk.Chunk, qx : Int, qy : Int, qz : Int, i : Int) : Strata.Chunk.Chunk do
+    if i >= 32768 do c
+    else land_go(if qy + i / 1024 <= land_top(qx + i % 32, qz + (i / 32) % 32) do Strata.Chunk.set_idx(c, Strata.Chunk.index(i), 1) else c end, qx, qy, qz, i + 1) end
+  end
+  pfn land(k : Strata.Coord.Key) : Strata.Chunk.Chunk do land_go(Strata.Chunk.uniform(0), 32 * Strata.Coord.kx(k), 32 * Strata.Coord.ky(k), 32 * Strata.Coord.kz(k), 0) end
+  pfn land_ground(k : Strata.Coord.Key, m : Int) : Strata.Populate.Ground do
+    let n = 32 + 2 * m
+    let x0 = 32 * Strata.Coord.kx(k) - m
+    let z0 = 32 * Strata.Coord.kz(k) - m
+    Pq.ground(x0, z0, n, 1.0, 0, NativeArray.from_list_int(List.map(List.range(0, n * n), fn i -> land_top(x0 + i % n, z0 + i / n))), NativeArray.make_int(n * n, -100))
+  end
+  pfn wooded(p : Strata.Populate.PopPlan, k : Strata.Coord.Key, m : Int) : Strata.Chunk.Chunk do
+    let g = land_ground(k, m)
+    Pq.place_with(p, 9, k, land(k), g, Pq.fields_with(p, 9, g))
+  end
+
+  -- a tree 5 wide, 9 high and 7 deep: a trunk (7) off its middle, leaves (8) over it from row 6, its trunk's voxels at probability tp
+  pfn tree(vs : Float, tp : Int) : Strata.Template.Template do
+    let ids = List.fold_left(List.range(0, 315), NativeArray.make_i32(315, 0), fn (a, i) ->
+      let x = i % 5
+      let y = (i / 5) % 9
+      let z = i / 45
+      if x == 2 && z == 2 do NativeArray.set_i32(a, i, 7) else if y >= 6 do NativeArray.set_i32(a, i, 8) else a end end)
+    let t = Strata.Template.make(5, 9, 7, ids, vs)
+    List.fold_left(List.range(0, 315), t, fn (a, i) -> if NativeArray.get_i32(ids, i) == 7 do Strata.Template.with_prob(a, i, tp) else a end)
+  end
+  -- a bracket one wide, two high and two deep: 60 at its back, 61 in front
+  pfn bracket(vs : Float) : Strata.Template.Template do Strata.Template.make(1, 2, 2, NativeArray.from_list_i32([60, 60, 61, 61]), vs) end
+  pfn cap(id : Int) : Strata.Template.Template do Strata.Template.make(1, 1, 1, NativeArray.make_i32(1, id), 1.0) end
+  pfn forest(tp : Int) : Strata.Population.Pop do
+    Pn.layer_scatter(Pn.shapes_templates(Pn.new(), "tree", [tree(1.0, tp)]), "forest", "tree", always(0.004), 12.0, 0.4, 21)
+  end
+  -- moss on the trunks (growth blocks 50..55), brackets higher up, a cap on the crown and another under it
+  pfn mossy(tp : Int) : Strata.Population.Pop do
+    let s1 = Pn.shapes_blocks(forest(tp), "moss", [50])
+    let s2 = Pn.shapes_templates(s1, "bracket", [bracket(1.0)])
+    let s3 = Pn.shapes_templates(Pn.shapes_templates(s2, "nest", [cap(70)]), "drip", [cap(71)])
+    let l1 = Pn.layer_attach(s3, "trunk_moss", "forest", 0, "moss", 3, 6, 0.0, 0.6, 31)
+    let l2 = Pn.layer_attach(l1, "brackets", "forest", 0, "bracket", 2, 4, 0.2, 0.6, 32)
+    let l3 = Pn.layer_attach(l2, "nests", "forest", 1, "nest", 1, 3, 0.0, 1.0, 33)
+    Pn.layer_attach(l3, "drips", "forest", 2, "drip", 1, 3, 0.0, 1.0, 34)
+  end
+  pfn eight() : List(Strata.Coord.Key) do List.flat_map([0, 1], fn y -> List.flat_map([0, 1], fn x -> List.map([0, 1], fn z -> Strata.Coord.key(x, y, z)))) end
+  -- the block at (x, y, z), 0..63 each, of eight chunks in eight's order
+  pfn in_eight(cs : List(Strata.Chunk.Chunk), x : Int, y : Int, z : Int) : Int do
+    match List.nth_opt(cs, 4 * (y / 32) + 2 * (x / 32) + z / 32) do
+      Some(c) -> at(c, x % 32, y % 32, z % 32)
+      None -> 0
+    end
+  end
+  -- the cell behind face f of the block at (x, y, z)
+  pfn behind(cs : List(Strata.Chunk.Chunk), x : Int, y : Int, z : Int, f : Int) : Int do
+    match Strata.Growth.beside(x, y, z, int_xor(f, 1)) do (bx, by_, bz) -> in_eight(cs, bx, by_, bz) end
+  end
+  pfn wood(id : Int) : Bool do id == 7 || id == 8 end
+  -- what is wrong with the guest at (x, y, z), or 0; the outermost cells, whose neighbours are not all here, are left out
+  pfn guest_fault(cs : List(Strata.Chunk.Chunk), x : Int, y : Int, z : Int) : Int do
+    let id = in_eight(cs, x, y, z)
+    if id >= 50 && id <= 55 do (if wood(behind(cs, x, y, z, id - 50)) do 0 else 1 end)
+    else if id == 70 do (if wood(in_eight(cs, x, y - 1, z)) do 0 else 2 end)
+    else if id == 71 do (if wood(in_eight(cs, x, y + 1, z)) do 0 else 3 end)
+    else if id == 60 do
+      -- its front is on one side and the trunk on the other, whichever way it is turned; on a slope the ground can be in its front's place
+      if List.any([2, 3, 4, 5], fn f ->
+        let front = behind(cs, x, y, z, int_xor(f, 1))
+        behind(cs, x, y, z, f) == 7 && (front == 61 || front == 1)) do 0 else 4 end
+    else 0 end end end end
+  end
+  pfn faults(cs : List(Strata.Chunk.Chunk)) : List(Int) do
+    List.filter_map(List.range(0, 62 * 62 * 40), fn i ->
+      let e = guest_fault(cs, 1 + i % 62, 21 + i / 3844, 1 + (i / 62) % 62)
+      if e == 0 do None else Some(e) end)
+  end
+  pfn total(cs : List(Strata.Chunk.Chunk), lo : Int, hi : Int) : Int do List.fold_left(cs, 0, fn (acc, c) -> acc + count_ids(c, lo, hi)) end
+
+  describe "Growth: attach" do
+    test "a template's spots: its sides, its top and under it, within the heights" do
+      let t = tree(1.0, 255)
+      let at_ = fn (place, h0, h1) ->
+        let a = Strata.Growth.spots(t, place, h0, h1)
+        List.map(List.range(1, 1 + Strata.Growth.spot_count(a)), fn i -> Strata.Growth.spot_at(NativeArray.get_int(a, i)))
+      Test.assert_true(at_(0, 0.0, 0.1) == [(2, 0, 2, 3), (2, 0, 2, 2), (2, 0, 2, 5), (2, 0, 2, 4)], "a trunk's four sides at its foot")
+      Test.assert_eq_int(List.length(at_(0, 0.0, 0.6)), 20, "five rows of trunk")
+      Test.assert_eq_int(List.length(at_(0, 0.0, 1.0)), 6 * 4 + 3 * 24, "and three of crown, 5 by 7")
+      Test.assert_eq_int(List.length(at_(1, 0.0, 1.0)), 35, "the crown's top")
+      Test.assert_true(List.all(at_(1, 0.0, 1.0), fn s -> match s do (_, y, _, f) -> y == 8 && f == 0 end), "on its highest row")
+      Test.assert_eq_int(List.length(at_(2, 0.0, 1.0)), 34, "under the crown but where the trunk stands")
+      Test.assert_true(List.all(at_(2, 0.0, 1.0), fn s -> match s do (_, y, _, f) -> y == 6 && f == 1 end), "on its lowest row")
+      Test.assert_eq_int(List.length(at_(2, 0.0, 0.5)), 0, "not within the lower half")
+    end
+
+    test "guests sit on their hosts across chunk borders, in chunks made apart" do
+      let p = Pq.plan(fit_of(mossy(255)))
+      let m = Pq.plan_pad(p, 1.0)
+      let cs = List.map(eight(), fn k -> wooded(p, k, m))
+      Test.assert_true(faults(cs) == Nil, "every guest has its host behind it: " ++ string_join(List.map(List.take(faults(cs), 20), int_to_string), " "))
+      Test.assert_true(total(cs, 50, 55) > 40 && total(cs, 60, 61) > 40 && total(cs, 70, 70) > 10 && total(cs, 71, 71) > 10, "each layer grows: " ++ string_join(List.map([(50, 55), (60, 61), (70, 70), (71, 71)], fn e -> match e do (a, b) -> int_to_string(total(cs, a, b)) end), " "))
+      Test.assert_true(List.all([52, 53, 54, 55], fn id -> total(cs, id, id) > 0), "moss on all four sides")
+      -- the other way round and over larger Grounds, the same chunks
+      Test.assert_true(List.all(List.zip(eight(), cs), fn e -> match e do (k, c) -> same(c, wooded(p, k, m + 4)) end), "over larger Grounds")
+      -- the trees are the ones that stand without guests
+      let bare = Pq.plan(fit_of(forest(255)))
+      let bs = List.map(eight(), fn k -> wooded(bare, k, m))
+      Test.assert_true(List.all(List.zip(bs, cs), fn e -> match e do (b, c) -> List.all(List.range(0, 32768), fn i ->
+        let was = Strata.Chunk.get_idx(b, Strata.Chunk.index(i))
+        if was == 0 do true else was == Strata.Chunk.get_idx(c, Strata.Chunk.index(i)) end) end), "nothing is written over, and no tree is moved")
+    end
+
+    test "a guest whose support voxel its host's draw left out is not put" do
+      let p = Pq.plan(fit_of(mossy(120)))
+      let m = Pq.plan_pad(p, 1.0)
+      let cs = List.map(eight(), fn k -> wooded(p, k, m))
+      let moss = List.filter(faults(cs), fn e -> e == 1)
+      Test.assert_true(total(cs, 50, 55) > 10, "moss grows")
+      Test.assert_true(moss == Nil, "none of it on a voxel that is not there")
+    end
+
+    test "above level 0 only the hosts stand" do
+      let p = Pq.plan(fit_of(mossy(255)))
+      let k = Strata.Coord.key_at(0, 0, 0, 1)
+      let m = Pq.plan_pad(p, 2.0)
+      let n = 32 + 2 * m
+      let g = Pq.ground(0 - m, 0 - m, n, 1.0, 1, NativeArray.make_int(n * n, 12), NativeArray.make_int(n * n, -100))
+      let c = Pq.place_with(p, 9, k, Strata.Chunk.uniform(0), g, Pq.table_for(p, g))
+      Test.assert_true(count_ids(c, 7, 8) > 0, "trees")
+      Test.assert_eq_int(count_ids(c, 50, 80), 0, "no guests")
+    end
+
+    test "freeze refuses an attach layer without a host to stand on, naming it" do
+      Test.assert_eq_str(freeze_err(mossy(255)), "", "the fixture freezes")
+      let base = Pn.shapes_blocks(mossy(255), "stone", [1, 65531])
+      let on_ = fn (host, place, shapes, lo, hi, h0, h1) -> freeze_err(Pn.layer_attach(base, "a", host, place, shapes, lo, hi, h0, h1, 40))
+      Test.assert_true(has(on_("wood", 0, "moss", 0, 4, 0.0, 1.0), "undeclared layer 'wood'"), "an unknown host")
+      Test.assert_true(has(on_("nests", 0, "moss", 0, 4, 0.0, 1.0), "itself attached"), "a guest as a host")
+      Test.assert_true(has(on_("a", 0, "moss", 0, 4, 0.0, 1.0), "itself attached"), "itself")
+      Test.assert_true(has(on_("forest", 3, "moss", 0, 4, 0.0, 1.0), "place 3"), "no such place")
+      Test.assert_true(has(on_("forest", 0, "moss", 4, 3, 0.0, 1.0), "4..3"), "a count the wrong way round")
+      Test.assert_true(has(on_("forest", 0, "moss", 0, 65, 0.0, 1.0), "0..65"), "too many")
+      Test.assert_true(has(on_("forest", 0, "moss", 0, 4, 0.5, 0.4), "a height of"), "a height the wrong way round")
+      Test.assert_true(has(on_("forest", 0, "moss", 0, 4, 0.5, 1.5), "a height of"), "over the top")
+      Test.assert_true(has(on_("forest", 0, "stone", 0, 4, 0.0, 1.0), "six ids"), "no room for six states")
+      let cover = Pn.layer_cover(base, "grass", "moss", always(0.1), 50)
+      Test.assert_true(has(freeze_err(Pn.layer_attach(cover, "a", "grass", 0, "moss", 0, 4, 0.0, 1.0, 40)), "only a scatter layer"), "a cover layer as a host")
+      let posts = Pn.layer_scatter(base, "posts", "stone", always(0.1), 8.0, 0.1, 51)
+      Test.assert_true(has(freeze_err(Pn.layer_attach(posts, "a", "posts", 0, "moss", 0, 4, 0.0, 1.0, 40)), "places blocks"), "a host of blocks")
+      -- props: both or neither, at one scale
+      let fine = Pn.shapes_templates(Pn.shapes_templates(Pn.shapes_templates(base, "tree4", [tree(0.25, 255)]), "bracket4", [bracket(0.25)]), "bracket2", [bracket(0.5)])
+      let hosted = Pn.props(fine, "forest", "tree4")
+      Test.assert_true(has(freeze_err(hosted), "has no props of its own"), "a stamped guest on a prop")
+      Test.assert_true(has(freeze_err(Pn.props(fine, "brackets", "bracket4")), "has none"), "a prop on a stamped host")
+      let one = Pn.layer_attach(Pn.props(Pn.shapes_templates(Pn.shapes_templates(Pn.shapes_blocks(Pn.shapes_templates(Pn.shapes_templates(forest(255), "bracket", [bracket(1.0)]), "tree4", [tree(0.25, 255)]), "moss", [50]), "bracket4", [bracket(0.25)]), "bracket2", [bracket(0.5)]), "forest", "tree4"), "b", "forest", 0, "bracket", 1, 2, 0.0, 1.0, 40)
+      Test.assert_eq_str(freeze_err(Pn.props(one, "b", "bracket4")), "", "both props at one scale freeze")
+      Test.assert_true(has(freeze_err(Pn.props(one, "b", "bracket2")), "must be the same"), "two scales")
+    end
+
+    test "a population file says kind = attach" do
+      let named = Pfl.named([("tree", [tree(1.0, 255)]), ("bracket", [bracket(1.0)]), ("nest", [cap(70)]), ("drip", [cap(71)])], Nil)
+      let head = "[shapes tree] kind = templates from = tree\n[shapes moss] kind = blocks ids = 50\n[shapes bracket] kind = templates from = bracket\n[shapes nest] kind = templates from = nest\n[shapes drip] kind = templates from = drip\n[layer forest] kind = scatter shapes = tree base = 0.004 cell = 12 jitter = 0.4 salt = 21\n"
+      let text = head ++ "[layer trunk_moss] kind = attach host = forest where = side shapes = moss count = 3..6 height = 0.0..0.6 salt = 31\n[layer brackets] kind = attach host = forest where = side shapes = bracket count = 2..4 height = 0.2..0.6 salt = 32\n[layer nests] kind = attach host = forest where = top shapes = nest count = 1..3 salt = 33\n[layer drips] kind = attach host = forest where = under shapes = drip count = 1..3 salt = 34\n"
+      match Pfl.read(text, named) do
+        Ok(q) ->
+          let f = fit_of(q)
+          let k = Strata.Coord.key(1, 1, 0)
+          let a = Pq.plan(f)
+          let b = Pq.plan(fit_of(mossy(255)))
+          Test.assert_true(same(wooded(a, k, Pq.plan_pad(a, 1.0)), wooded(b, k, Pq.plan_pad(b, 1.0))), "the same guests as the builder's")
+        Err(m) -> Test.assert_true(false, m)
+      end
+      let bad = fn line -> match Pfl.read(head ++ line, named) do
+          Ok(_) -> "read"
+          Err(m) -> m
+        end
+      Test.assert_true(has(bad("[layer a] kind = attach host = forest where = left shapes = moss count = 0..4 salt = 1"), "line 7: unknown place 'left'"), "a place it does not know")
+      Test.assert_true(has(bad("[layer a] kind = attach where = side shapes = moss count = 0..4 salt = 1"), "has no 'host'"), "no host")
+      Test.assert_true(has(bad("[layer a] kind = attach host = trees where = side shapes = moss count = 0..4 salt = 1"), "line 7: "), "freeze's mistake on its line")
+    end
+
+    test "a prop's guests are a function of the prop, on voxels it has" do
+      let sets = Pn.shapes_templates(Pn.shapes_templates(Pn.shapes_templates(forest(255), "bracket", [bracket(1.0)]), "tree4", [tree(0.25, 255)]), "bracket4", [bracket(0.25)])
+      let p0 = Pn.layer_attach(sets, "b", "forest", 0, "bracket", 2, 5, 0.1, 0.9, 40)
+      let p = Pq.plan(fit_of(Pn.props(Pn.props(p0, "forest", "tree4"), "b", "bracket4")))
+      let t = tree(0.25, 255)
+      let gs = List.flat_map(List.range(0, 80), fn i -> List.map(Pq.prop_guests(p, 0, 0, i % 4, 1000 + i), fn u -> (i % 4, u)))
+      Test.assert_true(List.length(gs) >= 160 && List.length(gs) <= 400, "two to five each")
+      Test.assert_true(List.all(gs, fn e -> match e do
+        (rot, u) -> match Strata.Growth.gu_support(u) do (x, y, z) -> Strata.Template.drawn_at(t, x, y, z, rot, 1) != 0 end
+      end), "each on a voxel of the turned tree")
+      Test.assert_eq_int(List.length(Pq.prop_guests(p, 1, 0, 1, 77)), 0, "a guest has none")
+      -- in a world of 1 m neither is stamped
+      let c = wooded(p, Strata.Coord.key(0, 1, 0), Pq.plan_pad(p, 1.0))
+      Test.assert_eq_int(count_ids(c, 7, 61), 0, "no tree and no bracket among the blocks")
+    end
+  end
 end
