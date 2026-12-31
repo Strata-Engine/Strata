@@ -317,17 +317,17 @@ mod Strata.Save do
   end
 
   doc "Open the store in [dir] for world [w], whose generator is at the game's [generator_version]. A missing or empty folder becomes a new store: its folders and a header from the world (seed, scale, registry fingerprint, the generator version) are written. An existing store is refused, with the reason, when its header is damaged (\"damaged header\"; the file is set aside as store.bin.bad), unreadable (\"unreadable header\"), of a newer format (\"newer format\"), or names another registry (\"different block registry\"), seed (\"different seed\") or voxel scale (\"different voxel scale\"); a folder holding other files but no header is refused (\"no header\") and left untouched. A store another game holds is refused (\"open in another game\"), before anything in the folder is touched. A different generator version opens: the new one is recorded at the next header write. On opening, leftover .tmp files are deleted and a lock with a fresh token (the process id and the clock's microseconds) is written; the lock is looked for again just before that write. The world is handed back with its change log on (`Strata.World.log_changes`), so the store learns what changes."
-  fn open(dir : String, w : Strata.World.World needs capture, generator_version : Int) : Result((SaveStore, Strata.World.World), String) do
+  fn open(dir : String, w : Strata.World.World needs capture, generator_version : Int) : Result((SaveStore, (Strata.World.World needs capture)), String) do
     open_with(dir, w, generator_version, false)
   end
 
   doc "`open`, taking over a lock left in the folder: for a game that crashed with the store open. The game it is taken from, if it is still running, no longer holds the store: its `close` writes nothing and leaves the new lock."
-  fn open_forcing(dir : String, w : Strata.World.World needs capture, generator_version : Int) : Result((SaveStore, Strata.World.World), String) do
+  fn open_forcing(dir : String, w : Strata.World.World needs capture, generator_version : Int) : Result((SaveStore, (Strata.World.World needs capture)), String) do
     open_with(dir, w, generator_version, true)
   end
 
   doc "Release the store without a stream to flush: if its lock still holds this store's token, write the header as it stands (its counter raised; the sections, entity snapshot and generator version as last set) on this thread and remove the lock. Changes of the world that `tick` has not yet written are not written: a game that has played calls `close`. A store whose lock another game has taken over (`open_forcing`) writes nothing and leaves that lock in place."
-  fn close_unflushed(s : SaveStore) : Unit do
+  fn close_unflushed(s : SaveStore needs k) : Unit do
     if lock_holds(s.sv_dir, s.sv_token) do
       let _written = write_header(s.sv_dir, { s.sv_header with sh_generator: s.sv_generator, sh_sections: s.sv_sections, sh_entities: s.sv_entities })
       let _unlocked = delete_file(lock_path(s.sv_dir))
@@ -336,15 +336,15 @@ mod Strata.Save do
   end
 
   doc "The store's folder."
-  fn dir(s : SaveStore) : String do s.sv_dir end
+  fn dir(s : SaveStore needs k) : String do s.sv_dir end
 
   doc "(dirty regions waiting for a write, writes in flight (regions, the header, players), writes failed, files set aside)."
-  fn stats(s : SaveStore) : (Int, Int, Int, Int) do
+  fn stats(s : SaveStore needs k) : (Int, Int, Int, Int) do
     (Sto.size(s.sv_dirty), List.length(s.sv_writes) + List.length(s.sv_heads) + List.length(s.sv_player_writes), s.sv_failed, s.sv_aside)
   end
 
   doc "The last refusal or failure, \"\" if none."
-  fn reason(s : SaveStore) : String do s.sv_reason end
+  fn reason(s : SaveStore needs k) : String do s.sv_reason end
 
   -- ── Regions ──────────────────────────────────────────────────────────────
 
@@ -447,23 +447,23 @@ mod Strata.Save do
   end
 
   doc "Set the world section [name] to [b]: the header is written with it on the next header interval, by a worker. Only the value held then is written, so setting a section every frame costs a list update, whatever its size."
-  fn set_section(s : SaveStore, name : String, b : Bytes) : SaveStore do
+  fn set_section(s : SaveStore needs k, name : String, b : Bytes) : (SaveStore needs k) do
     { s with sv_sections: put_named(s.sv_sections, name, b), sv_head_dirty: true }
   end
 
   doc "The world section [name] as last set, or as read at `open`."
-  fn section(s : SaveStore, name : String) : Option(Bytes) do get_named(s.sv_sections, name) end
+  fn section(s : SaveStore needs k, name : String) : Option(Bytes) do get_named(s.sv_sections, name) end
 
   doc "Hand the store an entity snapshot's three arrays (`Strata.Entities.snapshot_arrays`); the header is written with the latest on the next header interval. The arrays must not be written to afterwards."
-  fn set_entities(s : SaveStore, snap : (NativeI32Arr, NativeF32Arr, NativeFloatArr)) : SaveStore do
+  fn set_entities(s : SaveStore needs k, snap : (NativeI32Arr, NativeF32Arr, NativeFloatArr)) : (SaveStore needs k) do
     { s with sv_entities: Some(snap), sv_head_dirty: true }
   end
 
   doc "The entity snapshot read at `open` (or last set), for `Strata.Entities.snapshot_of` and `restore`; None for a store without one."
-  fn entities(s : SaveStore) : Option((NativeI32Arr, NativeF32Arr, NativeFloatArr)) do s.sv_entities end
+  fn entities(s : SaveStore needs k) : Option((NativeI32Arr, NativeF32Arr, NativeFloatArr)) do s.sv_entities end
 
   doc "Record that the game's generator is now at version [v] (after `Strata.World.regenerate`): written at the next header write; regions first written from now on carry it."
-  fn set_generator_version(s : SaveStore, v : Int) : SaveStore do
+  fn set_generator_version(s : SaveStore needs k, v : Int) : (SaveStore needs k) do
     { s with sv_generator: combined(v), sv_head_dirty: true }
   end
 
@@ -475,10 +475,10 @@ mod Strata.Save do
   end
 
   doc "Set player [id]'s record to [b]: written to players/<id>.bin on the next header interval, by a worker."
-  fn set_player(s : SaveStore, id : Int, b : Bytes) : SaveStore do { s with sv_players: put_player(s.sv_players, id, b) } end
+  fn set_player(s : SaveStore needs k, id : Int, b : Bytes) : (SaveStore needs k) do { s with sv_players: put_player(s.sv_players, id, b) } end
 
   doc "Player [id]'s record as last set or as read at `open`; None when there is none (a damaged file was set aside at `open`)."
-  fn player(s : SaveStore, id : Int) : Option(Bytes) do player_go(s.sv_players, id) end
+  fn player(s : SaveStore needs k, id : Int) : Option(Bytes) do player_go(s.sv_players, id) end
   pfn player_go(l : List(SvPlayer), id : Int) : Option(Bytes) do
     match l do
       Nil -> None
@@ -487,7 +487,7 @@ mod Strata.Save do
   end
 
   doc "The ids of the players with a record."
-  fn players(s : SaveStore) : List(Int) do List.map(s.sv_players, fn p -> match p do SvPlayer(i, _, _) -> i end) end
+  fn players(s : SaveStore needs k) : List(Int) do List.map(s.sv_players, fn p -> match p do SvPlayer(i, _, _) -> i end) end
 
   -- ── The decoded regions ──────────────────────────────────────────────────
 
@@ -560,7 +560,7 @@ mod Strata.Save do
   end
 
   doc "Set region [region]'s section [name] to [b]: the region is dirty, and is written with it after the quiet time."
-  fn set_region_section(s : SaveStore, region : (Int, Int, Int), name : String, b : Bytes) : SaveStore do
+  fn set_region_section(s : SaveStore needs k, region : (Int, Int, Int), name : String, b : Bytes) : (SaveStore needs k) do
     let (x, y, z) = region
     let rk = Rgn.key_of(x, y, z)
     match dirty_of(s, rk) do
@@ -583,7 +583,7 @@ mod Strata.Save do
   end
 
   doc "Region [region]'s section [name]: as last set, else as its file holds it. A region the store has not decoded yet is read from disk here, on the caller's thread, each time: read a region's sections when the game reaches the region, not every frame."
-  fn region_section(s : SaveStore, region : (Int, Int, Int), name : String) : Option(Bytes) do
+  fn region_section(s : SaveStore needs k, region : (Int, Int, Int), name : String) : Option(Bytes) do
     let (x, y, z) = region
     let rk = Rgn.key_of(x, y, z)
     let waiting = match dirty_of(s, rk) do SvDirty(_, _, secs) -> get_named(secs, name) end
@@ -1023,7 +1023,7 @@ mod Strata.Save do
   -- ── The tick ─────────────────────────────────────────────────────────────
 
   doc "Once a frame, after `Strata.Stream.tick`; [dt] is the frame's seconds (the store's only clock). Takes the world's changes and marks their regions dirty, each with a quiet clock every new change starts again; folds in the writes that have finished (it never waits for one) and lets the world give up chunks now on disk, a few a tick; starts at most one region write, the dirty region whose quiet time (2 s) ran out longest ago, on a worker, which encodes and writes the file, or deletes it when the region holds nothing; and on the header interval (5 s) writes the header, if a section, the entity snapshot or the generator version changed, and each changed player record, on workers too. A region's file is read on this thread before its first write if nothing has loaded it yet. A failed write is counted (`stats`), named (`reason`) and tried again after another quiet time; its chunks stay in the world."
-  fn tick(s : SaveStore, st : Strata.Stream.Stream needs c, dt : Float) : ((SaveStore, Strata.Stream.Stream) needs (IO.FileRead, IO.FileWrite, c)) do
+  fn tick(s : SaveStore needs k, st : Strata.Stream.Stream needs c, dt : Float) : ((SaveStore needs (IO.FileRead, IO.FileWrite, k)), (Strata.Stream.Stream needs (IO.FileRead, IO.FileWrite, c, k))) needs k, c do
     let step = if dt > 0.0 do dt else 0.0 end
     let (st0, got) = Strata.Stream.take_regions(st)
     let (w1, keys, back) = Wv.take_changes_marked(Strata.Stream.world(st0))
@@ -1034,7 +1034,7 @@ mod Strata.Save do
   end
 
   doc "Wait for every write in flight and fold it in; the world gives up every chunk now on disk that the stream is not generating. For tests and `flush`: a game's frame calls `tick`, which never waits."
-  fn wait_writes(s : SaveStore, st : Strata.Stream.Stream needs c) : ((SaveStore needs (IO.FileRead, IO.FileWrite)), (Strata.Stream.Stream needs c)) do
+  fn wait_writes(s : SaveStore needs k, st : Strata.Stream.Stream needs c) : ((SaveStore needs (IO.FileRead, IO.FileWrite, k)), (Strata.Stream.Stream needs (IO.FileRead, IO.FileWrite, c, k))) needs k, c do
     let (st0, got) = Strata.Stream.take_regions(st)
     let s1 = collect(adopt_regions(s, got), true)
     let (s2, w2) = release(s1, Strata.Stream.world(st0), st0, 1000000000)
@@ -1044,12 +1044,12 @@ mod Strata.Save do
   -- ── Loading through the stream ───────────────────────────────────────────
 
   doc "What the stream's generation tasks are handed (`Strata.Stream.with_store`): the folder, the regions that have a file, and the regions decoded so far, as values. Give it to the stream right after `open`; `tick` renews it every frame."
-  fn region_source(s : SaveStore) : Strata.Regions.RegionSource do
+  fn region_source(s : SaveStore needs k) : (Strata.Regions.RegionSource needs k) do
     Rgn.source(s.sv_dir, s.sv_present, s.sv_cache, s.sv_epoch, s.sv_epochs)
   end
 
   doc "Fold in the region files the stream's generation tasks read (`Strata.Stream.take_regions`), on the caller's thread, the only place the decoded regions change: a decoded region joins the cache, unless a write of that region has finished since the task was started (the file read may be the older one) or one is in flight. A region reported damaged is read again here and, if it still does not decode, set aside as .bad and counted; its chunks have generated as if it were absent. `tick` calls this."
-  fn adopt_regions(s : SaveStore, got : List(Strata.Regions.Loaded) needs capture) : SaveStore do
+  fn adopt_regions(s : SaveStore needs k, got : List(Strata.Regions.Loaded) needs capture) : (SaveStore needs k) do
     match got do
       Nil -> s
       Cons(l, t) ->
@@ -1070,7 +1070,7 @@ mod Strata.Save do
   end
 
   doc "Region files read since `open`, by generation tasks and by the store itself."
-  fn reads(s : SaveStore) : Int do s.sv_reads end
+  fn reads(s : SaveStore needs k) : Int do s.sv_reads end
 
   pfn add_keys(seen : Strata.Store.Store(Bool), acc : List(Strata.Coord.Key), g : Strata.Savefile.Region) : (Strata.Store.Store(Bool), List(Strata.Coord.Key)) do
     let (seen1, acc1) = List.fold_left(g.sr_chunks, (seen, acc), fn (a, p) ->
@@ -1101,7 +1101,7 @@ mod Strata.Save do
   end
 
   doc "Every level-0 key the store holds a saved chunk or queued edits for, each once, from the region files present. Reads every region file not already decoded, on the caller's thread: call it once after `open` (to wake the fluid, `wake_outcome`), not every frame."
-  fn edited_keys(s : SaveStore) : List(Strata.Coord.Key) do edited_go(s, Sto.keys(s.sv_present), Sto.empty(false), Nil) end
+  fn edited_keys(s : SaveStore needs k) : List(Strata.Coord.Key) do edited_go(s, Sto.keys(s.sv_present), Sto.empty(false), Nil) end
 
   -- eight boxes of 16 voxels a side filling chunk k
   pfn chunk_boxes(k : Strata.Coord.Key, i : Int, acc : List(Strata.Edit.Change)) : List(Strata.Edit.Change) do
@@ -1115,7 +1115,7 @@ mod Strata.Save do
   end
 
   doc "An outcome that says every chunk of `edited_keys` changed, for `Strata.Fluid.wake(fluid, w, wake_outcome(store, w))` after a load: fluid in the chunks the player edited becomes active again, so water that was disturbed goes on moving. Its dirty chunks are exactly `edited_keys`; each is covered by eight boxes of 16 voxels a side, small enough that the fluid looks at every cell. The fluid finds only fluid in chunks that are loaded: call it once the stream has loaded the surroundings. The world is [w], unchanged."
-  fn wake_outcome(s : SaveStore, w : Strata.World.World needs capture) : (Strata.Edit.Outcome needs capture) do
+  fn wake_outcome(s : SaveStore needs k, w : Strata.World.World needs capture) : (Strata.Edit.Outcome needs capture) do
     let keys = edited_keys(s)
     Strata.Edit.outcome_of(w, keys, List.fold_left(keys, Nil, fn (acc, k) -> chunk_boxes(k, 0, acc)))
   end
@@ -1144,7 +1144,7 @@ mod Strata.Save do
   end
 
   doc "Put everything on disk now, and wait for it: every dynamic body of [p] not in [held_bodies] (the bodies entities hold: `Strata.Entities.body` of each) is written into the world as blocks (`Strata.Physics.to_blocks`, applied through the stream) and removed; the snapshot [snap], if given, is set; every dirty region, changed player record and the header are written whatever their clocks say, and every write is waited for. A write that fails is counted and stays dirty. What a game calls when it quits or leaves a world."
-  fn flush(s : SaveStore, st : Strata.Stream.Stream needs c, p : Strata.Physics.Physics, snap : Option((NativeI32Arr, NativeF32Arr, NativeFloatArr)), held_bodies : List(Int)) : ((SaveStore, Strata.Stream.Stream, Strata.Physics.Physics) needs (IO.FileRead, IO.FileWrite, c)) do
+  fn flush(s : SaveStore needs k, st : Strata.Stream.Stream needs c, p : Strata.Physics.Physics, snap : Option((NativeI32Arr, NativeF32Arr, NativeFloatArr)), held_bodies : List(Int)) : ((SaveStore needs (IO.FileRead, IO.FileWrite, k)), (Strata.Stream.Stream needs (IO.FileRead, IO.FileWrite, c, k)), Strata.Physics.Physics) needs k, c do
     let (st1, p1) = settle(Strata.Physics.ids(p), held_bodies, st, p)
     let s0 = match snap do
       Some(arrays) -> set_entities(s, arrays)
@@ -1160,7 +1160,7 @@ mod Strata.Save do
   end
 
   doc "`flush`, then release the store: the lock is removed if it still holds this store's token (a store another game took over with `open_forcing` leaves that game's lock). The stream and the physics are handed back as `flush` left them."
-  fn close(s : SaveStore, st : Strata.Stream.Stream needs c, p : Strata.Physics.Physics, snap : Option((NativeI32Arr, NativeF32Arr, NativeFloatArr)), held_bodies : List(Int)) : ((Strata.Stream.Stream, Strata.Physics.Physics) needs (IO.FileRead, IO.FileWrite, c)) do
+  fn close(s : SaveStore needs k, st : Strata.Stream.Stream needs c, p : Strata.Physics.Physics, snap : Option((NativeI32Arr, NativeF32Arr, NativeFloatArr)), held_bodies : List(Int)) : ((Strata.Stream.Stream, Strata.Physics.Physics) needs (IO.FileRead, IO.FileWrite, c, k)) needs k, c do
     let taken = !lock_holds(s.sv_dir, s.sv_token)
     if taken do (st, p)
     else

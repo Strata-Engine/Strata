@@ -5,6 +5,20 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+Built and tested with March `main` at `3b727461b` (0.10.0 development).
+
+**Capture sets.** March now rejects passing a record that holds functions with
+authority (a world whose generator reads a file, a store with writes in
+flight) to a public function whose signature does not allow for it. Strata's
+public functions that take such a value (`World`, `Stream`, `SmSim`, `Shapes`,
+`Sound`, `Fluid`, `SaveStore`, callbacks) now say `needs capture`, and so do
+the three plugins'. Behaviour is unchanged. A game that wraps these calls in
+public functions of its own may need the same on its signatures; `forge fix`
+writes most of it.
+
+**Linux.** `native/strata_vox.cpp` compiles with libstdc++, and the gate's C
+tests link the maths library.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,
@@ -24,12 +38,13 @@ worth and returns `SolvePending(work)` or `SolveDone(swell)`, and
 `solve_sea`, which is now built on them. New types: `SolveSetup`,
 `SolveWork`, `SolveStep`.
 
-**Browser runtime.** In `browser/native/arrays.c` the Int and Float array
-operations, `march_panic_user`, `__multi3` and the Float boxes are weak, so a
-March runtime that supplies its own (since march-language/march#1372) wins
-and an older one links Strata's. `native_arr_copied_bytes` counts the bytes
-copied when a set finds its array shared, for catching a per-element copy in
-a hot loop.
+**Browser runtime.** In `browser/native/arrays.c` the array operations,
+`march_panic_user`, `__multi3` and the Float boxes are weak, so a March
+runtime that supplies its own wins and an older one links Strata's. March has
+supplied Int and Float arrays since march-language/march#1372, and now
+supplies I32, U8 and F32 arrays too. `native_arr_copied_bytes` counts the
+bytes copied when a set in this file finds its array shared, for catching a
+per-element copy in a hot loop. It stays 0 when the arrays are March's.
 
 **Browser host.** `configureWebGPUCanvas` in `browser/host.mjs` takes an
 optional `usage` after `viewFormats`; callers that leave it out configure

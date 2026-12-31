@@ -585,3 +585,22 @@ once per river column, so its cost grew with the cube of the map's side
 (3.9 s for a 768-voxel square, release); the lava stage did the same per
 scorched column (3.7 s). Rule for Strata code: in a loop, thread the bare
 arrays and build the record once.
+
+## S56: `forge lint` reads the whole standard library for every unresolved name
+
+On March `3b727461b`, `forge lint --strict` in Strata's library took 11 min
+37 s; with `be04b77ff` it took 6 s. Lint checks each file without the
+project's other modules, so every `Strata.*` name in it is unresolved, and for
+each one `suggest_module_name` (`lib/typecheck/typecheck_env.ml`) reads every
+stdlib file to find a similar module name. Reading the names once brings it
+back to 6 s with the same output. The result of the slow run is right, so the
+gate passes; it only takes long.
+
+## S57: a C++ source in `[ffi]` that uses `free` does not compile on Linux
+
+March compiles FFI sources with `-Dfree=march_free_any` and
+`-Drealloc=march_realloc_any`. libstdc++'s `<stdlib.h>` undefines both names
+and then says `using ::free`, but only the renamed function was declared:
+`no member named 'free' in the global namespace`. libc++ (macOS) does not do
+this. `native/strata_vox.cpp` works round it by including `<stdlib.h>` with
+the macros set aside and declaring what they expand to.
