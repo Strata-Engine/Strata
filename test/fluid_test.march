@@ -872,4 +872,199 @@ mod FluidTest do
       end
     end
   end
+
+  -- ── Pressure ─────────────────────────────────────────────────────────────
+  pfn pressed() : Strata.Fluid.Fluid do F.with_pressure(fluid(), 8, 2048) end
+  -- a U: two shafts [s] cells square and [h] tall in a block of stone, joined at the foot by a tunnel, open at the top
+  pfn u_tunnel(s : Int, h : Int, gap : Int) : Strata.World.World do
+    let rock = box(fresh(), -1, 0, -1, 2 * s + gap, h, s, 1)
+    let left = box(rock, 0, 1, 0, s - 1, h, s - 1, 0)
+    let right = box(left, s + gap, 1, 0, 2 * s + gap - 1, h, s - 1, 0)
+    box(right, 0, 1, 0, 2 * s + gap - 1, 1, s - 1, 0)
+  end
+  -- the height of the water in a column, in eighths above y = 0
+  pfn height(w : Strata.World.World, x : Int, z : Int, y : Int, acc : Int) : Int do
+    if y > 40 do acc else height(w, x, z, y + 1, acc + level(w, x, y, z)) end
+  end
+  -- the greatest difference in height between the columns of two shafts' floors, lists of (x, z)
+  pfn spread(w : Strata.World.World, l : List((Int, Int)), lo : Int, hi : Int) : Int do
+    match l do
+      Nil -> hi - lo
+      Cons((x, z), t) ->
+        let n = height(w, x, z, 0, 0)
+        spread(w, t, if n < lo do n else lo end, if n > hi do n else hi end)
+    end
+  end
+  -- wake the cells of the block of caves, in one order or the other way about
+  pfn cave_cell(i : Int) : (Int, Int, Int) do (i % 12, 1 + (i / 12) % 10, i / 120) end
+  pfn wake_caves(f : Strata.Fluid.Fluid, i : Int, back : Bool) : Strata.Fluid.Fluid do
+    if i >= 1440 do f
+    else
+      match cave_cell(if back do 1439 - i else i end) do
+        (x, y, z) -> wake_caves(F.wake_cell(f, x, y, z), i + 1, back)
+      end
+    end
+  end
+  -- numbers from a seed
+  pfn roll(s : Int) : Int do int_and(int_wrapping_mul(s, 1103515245) + 12345, 2147483647) end
+  pfn pick(s : Int, n : Int) : Int do (s / 65536) % n end
+  -- caves in a block of stone: boxes and long thin tunnels
+  pfn dig_caves(w : Strata.World.World, s : Int, n : Int) : Strata.World.World do
+    if n <= 0 do w
+    else
+      let a = roll(s)
+      let b = roll(a)
+      let c = roll(b)
+      let d = roll(c)
+      let e = roll(d)
+      let x = pick(a, 12)
+      let y = 1 + pick(b, 10)
+      let z = pick(c, 12)
+      let long = 2 + pick(e, 8)
+      let kind = pick(d, 4)
+      let x1 = lesser(11, x + (if kind == 0 do long else if kind == 3 do 2 else 0 end end))
+      let y1 = lesser(10, y + (if kind == 1 do long else if kind == 3 do 1 else 0 end end))
+      let z1 = lesser(11, z + (if kind == 2 do long else if kind == 3 do 2 else 0 end end))
+      dig_caves(box(w, x, y, z, x1, y1, z1, 0), e, n - 1)
+    end
+  end
+  pfn lesser(a : Int, b : Int) : Int do if a < b do a else b end end
+  -- water in about half the open cells, in lumps, mostly full
+  pfn wet_caves(w : Strata.World.World, s : Int, i : Int, acc : List((Int, Int, Int, Int))) : Strata.World.World do
+    if i >= 1440 do Ef.world(Ef.set_many(w, acc))
+    else
+      match cave_cell(i) do
+        (x, y, z) ->
+          let a = roll(s + i)
+          let wet = pick(roll(a), 8) < 3 || pick(roll(s + x / 3 + 7 * (z / 3)), 3) == 0
+          let l = if pick(a, 3) == 0 do 1 + pick(roll(a + 1), 8) else 8 end
+          wet_caves(w, s, i + 1, if wet && Wf.get_block(w, x, y, z) == 0 do Cons((x, y, z, water(l)), acc) else acc end)
+      end
+    end
+  end
+  pfn caves(seed : Int) : Strata.World.World do
+    wet_caves(dig_caves(box(fresh(), -1, 0, -1, 12, 11, 12, 1), roll(seed * 7919 + 13), 26), roll(seed * 104729 + 5), 0, Nil)
+  end
+  -- the eighths in a cell, from the id alone
+  pfn eighths(w : Strata.World.World, x : Int, y : Int, z : Int) : Int do
+    let id = Wf.get_block(w, x, y, z)
+    if id >= 2 && id <= 9 do id - 1 else 0 end
+  end
+  pfn cave_total(w : Strata.World.World, i : Int, acc : Int) : Int do
+    if i >= 1440 do acc else match cave_cell(i) do (x, y, z) -> cave_total(w, i + 1, acc + eighths(w, x, y, z)) end end
+  end
+  -- the sum over every eighth of its height, in eighths
+  pfn heights(w : Strata.World.World, i : Int, acc : Int) : Int do
+    if i >= 1440 do acc
+    else
+      match cave_cell(i) do
+        (x, y, z) ->
+          let l = eighths(w, x, y, z)
+          heights(w, i + 1, acc + 8 * y * l + l * (l - 1) / 2)
+      end
+    end
+  end
+  pfn cave_stamp(w : Strata.World.World, i : Int, acc : Int) : Int do
+    if i >= 1440 do acc
+    else
+      match cave_cell(i) do
+        (x, y, z) -> cave_stamp(w, i + 1, int_and(int_wrapping_mul(acc, 1000003) + Wf.get_block(w, x, y, z), 1152921504606846975))
+      end
+    end
+  end
+  -- Step [f] and [f2], the same water woken in another order, to rest. At each step: the same world from both, the
+  -- same amount, and, against the same step without pressure, a lower sum of heights unless pressure moved nothing.
+  -- What went wrong (0 nothing, 1 the amount, 2 the order, 3 the heights, 4 never at rest) and how many steps pressure moved water in.
+  pfn cave_run(f : Strata.Fluid.Fluid, f2 : Strata.Fluid.Fluid, w : Strata.World.World, want : Int, n : Int, pushes : Int) : (Int, Int, Strata.World.World) do
+    if F.active_count(f) == 0 do (0, pushes, w)
+    else if n <= 0 do (4, pushes, w)
+    else
+      match F.step_world(f, w, Nil) do
+        (fa, oa) ->
+          match F.step_world(f2, w, Nil) do
+            (fb, ob) ->
+              match F.step_world(F.with_pressure(f, 0, 0), w, Nil) do
+                (_, oc) ->
+                  let sa = cave_stamp(Ef.world(oa), 0, 7)
+                  let moved = sa != cave_stamp(Ef.world(oc), 0, 7)
+                  if cave_total(Ef.world(oa), 0, 0) != want do (1, pushes, w)
+                  else if sa != cave_stamp(Ef.world(ob), 0, 7) do (2, pushes, w)
+                  else if moved && heights(Ef.world(oa), 0, 0) >= heights(Ef.world(oc), 0, 0) do (3, pushes, w)
+                  else cave_run(fa, fb, Ef.world(oa), want, n - 1, if moved do pushes + 1 else pushes end) end end end
+              end
+          end
+      end
+    end end
+  end
+  -- caves [i] to [n]: (the first that went wrong or -1, what went wrong, how many had water moved by pressure)
+  pfn many_caves(i : Int, n : Int, pushed : Int) : (Int, Int, Int) do
+    if i >= n do (-1, 0, pushed)
+    else
+      let w = caves(i)
+      match cave_run(wake_caves(pressed(), 0, false), wake_caves(pressed(), 0, true), w, cave_total(w, 0, 0), 600, 0) do
+        (wrong, pushes, wr) ->
+          if wrong != 0 do (i, wrong, pushed)
+          -- woken all over again, pressure moves nothing: no head was left behind
+          else if cave_stamp(world_of(run(wake_caves(pressed(), 0, false), wr, 1)), 0, 7) != cave_stamp(world_of(run(wake_caves(fluid(), 0, false), wr, 1)), 0, 7) do (i, 5, pushed)
+          else many_caves(i + 1, n, if pushes > 0 do pushed + 1 else pushed end) end end
+      end
+    end
+  end
+
+  describe "Fluid pressure" do
+    test "a U-tunnel ends level to within an eighth, and does not without pressure" do
+      let w = box(u_tunnel(1, 12, 5), 0, 1, 0, 0, 12, 0, 9)
+      match until_rest(wake_all(pressed()), w, 300, 0) do
+        (rr, taken) ->
+          Test.assert_true(taken >= 0, "it comes to rest")
+          Test.assert_eq_int(total(world_of(rr)), 96, "with all of it")
+          Test.assert_true(spread(world_of(rr), [(0, 0), (6, 0)], 1000, 0) <= 1, "both shafts at one level")
+      end
+      match until_rest(wake_all(fluid()), w, 300, 0) do
+        (rr, _) -> Test.assert_true(height(world_of(rr), 6, 0, 0, 0) <= 8, "without pressure the far shaft stays empty")
+      end
+    end
+    test "a tank with three shafts of different widths ends level" do
+      let rock = box(fresh(), -1, 0, -1, 14, 14, 4, 1)
+      let tank = box(rock, 0, 1, 0, 13, 1, 3, 0)
+      let w0 = box(box(box(tank, 0, 1, 0, 3, 14, 3, 0), 7, 1, 1, 7, 14, 1, 0), 11, 1, 0, 12, 14, 1, 0)
+      let w = box(w0, 0, 1, 0, 3, 13, 3, 9)
+      match until_rest(wake_all(pressed()), w, 600, 0) do
+        (rr, taken) ->
+          Test.assert_true(taken >= 0, "it comes to rest")
+          Test.assert_eq_int(total(world_of(rr)), 13 * 16 * 8, "with all of it")
+          Test.assert_true(spread(world_of(rr), [(0, 0), (3, 3), (1, 2), (7, 1), (11, 0), (12, 1)], 1000, 0) <= 1, "every shaft at one level")
+      end
+    end
+    test "in random caves the amount is kept, the order never matters, every push lowers the sum of heights, and all come to rest" do
+      match many_caves(0, 200, 0) do
+        (at, wrong, pushed) ->
+          Test.assert_eq_int(at, -1, "no cave goes wrong (1 the amount, 2 the order, 3 the heights, 4 no rest, 5 rest too soon): " ++ int_to_string(wrong))
+          Test.assert_true(pushed >= 100, "and pressure moved water in most: " ++ int_to_string(pushed))
+      end
+    end
+    test "searches over the step's number wait their turn, and all are served" do
+      -- six U-tunnels side by side, one search a step
+      let w = List.fold_left(List.range(0, 6), fresh(), fn (acc, i) ->
+        let z = 3 * i - 8
+        let rock = box(acc, -1, 0, z - 1, 5, 8, z + 1, 1)
+        let dug1 = box(box(box(rock, 0, 1, z, 0, 8, z, 0), 4, 1, z, 4, 8, z, 0), 0, 1, z, 4, 1, z, 0)
+        box(dug1, 0, 1, z, 0, 8, z, 9))
+      match until_rest(wake_all(F.with_pressure(fluid(), 1, 2048)), w, 600, 0) do
+        (rr, taken) ->
+          Test.assert_true(taken >= 0, "it comes to rest")
+          Test.assert_eq_int(total(world_of(rr)), 6 * 64, "with all of it")
+          Test.assert_true(List.all(List.range(0, 6), fn i -> spread(world_of(rr), [(0, 3 * i - 8), (4, 3 * i - 8)], 1000, 0) <= 1), "every one level")
+      end
+    end
+    test "a search stopped short still moves water only from higher to lower" do
+      let w = box(u_tunnel(3, 14, 4), 0, 1, 0, 2, 14, 2, 9)
+      match until_rest(wake_all(F.with_pressure(fluid(), 2, 20)), w, 900, 0) do
+        (rr, taken) ->
+          Test.assert_true(taken >= 0, "it comes to rest")
+          Test.assert_eq_int(total(world_of(rr)), 14 * 72, "with all of it")
+          Test.assert_true(height(world_of(rr), 0, 0, 0, 0) + 1 >= height(world_of(rr), 8, 0, 0, 0), "the far side is no higher")
+      end
+    end
+  end
 end
