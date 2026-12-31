@@ -37,9 +37,8 @@
   past the near chunks. Where two levels meet the ground can step by one
   coarse voxel; the levels meet on whole coarse chunks.
 - Translucent quads are in the right order inside a chunk and between
-  chunks of one level, and a pane blends once. Chunks of different levels
-  are ordered by the distance of their centres, which can be wrong where
-  two levels meet, and so are bodies among chunks
+  chunks, and a pane blends once. A see-through body in a chunk that also
+  holds see-through quads is drawn wholly before or after them
   (`docs/2026-12-31-translucent-levels-design.md`). A chunk with more than
   512 translucent quads is drawn in mesh order. Particles are not sorted
   against translucent quads, and the browser preview does not sort at all.

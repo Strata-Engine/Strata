@@ -38,6 +38,11 @@ now pose the ones whose bounds the ray or box could meet. With 500 skipped
 figures of 16 parts, a ray went from 0.287 ms to 0.038 ms. Two hits at exactly
 the same distance now always go to the lower figure id.
 
+**See-through surfaces where detail levels meet.** Chunks of different levels
+were drawn by the distance of their centres, which can put a far one in front.
+They are now compared by the cells that hold them, coarsest first
+(`native/strata_order.h`). Pictures with one level near the eye are unchanged.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,
