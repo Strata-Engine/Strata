@@ -33,6 +33,7 @@
 #include "strata_particles.h"
 #include "strata_alloc.h"
 #include "strata_lamps.h"
+#include "strata_order.h"
 #include "strata_text.h"
 
 #define NARR_HDR 32
@@ -303,7 +304,7 @@ static struct {
     VkBuffer dslot; VkDeviceMemory dslot_mem; uint32_t *dslot_map;       /* the slot each command draws, same shape */
     /* slots that hold translucent quads: the list the CPU orders each frame */
     uint32_t *trans; uint32_t ntrans; int32_t *trans_at;                 /* trans_at[slot] = index in trans, or -1 */
-    struct TransKey { float dist; uint32_t slot; } *trans_keys;
+    SoKey *trans_keys;
     uint16_t *trans_ord;                                                 /* trans_ord[slot * 8 + o]: quads in the slot's ordered list for octant o; all 0: one unordered list */
     uint32_t submit[SV_RANGES];    /* commands the next indirect call of each range will submit */
     VkBuffer blocks; VkDeviceMemory blocks_mem; int32_t *blocks_map;     /* the block table: 8 words a block id */
@@ -3023,11 +3024,6 @@ static int culled(const float *m, const int32_t *o, float side, float scale) {
     return 0;
 }
 
-static int far_first(const void *a, const void *b) {
-    float da = ((const struct TransKey *)a)->dist, db = ((const struct TransKey *)b)->dist;
-    return da < db ? 1 : (da > db ? -1 : 0);
-}
-
 /* Write this frame's translucent commands, far to near, into the Frame's own
  * region. Returns how many. Work is proportional to the chunks that hold
  * translucent quads, not to the chunks loaded. */
@@ -3036,26 +3032,28 @@ static uint32_t order_translucent(uint32_t region) {
     float scale = g.ubo_map[31] > 0.0f ? g.ubo_map[31] : 1.0f;
     const float *eye = g.ubo_map + 28;
     uint32_t n = 0;
+    float ev[3] = { eye[0] / scale, eye[1] / scale, eye[2] / scale };
+    int top = 0;                                       /* the coarsest level drawn (strata_order.h) */
+    for (uint32_t i = 0; i < g.ntrans; i++) {
+        int f = g.entries[g.trans[i]].level_flags;
+        if (!(f & (SV_HIDDEN | SV_BODY)) && (f & 255) > top) top = f & 255;
+    }
     for (uint32_t i = 0; i < g.ntrans; i++) {
         const ChunkEntry *e = &g.entries[g.trans[i]];
         if (e->level_flags & SV_HIDDEN) continue;
         float side = (float)(32 << (e->level_flags & 255));
-        float cx, cy, cz;
+        float mid[3]; int32_t at[3]; int level = 0;
         if (e->level_flags & SV_BODY) {
-            float c[3];
-            if (culled_body(g.ubo_map, e, 32.0f * (e->pos[3] > 0.0f ? e->pos[3] : scale), c)) continue;   /* the body's own voxel size */
-            cx = c[0] - eye[0]; cy = c[1] - eye[1]; cz = c[2] - eye[2];
+            if (culled_body(g.ubo_map, e, 32.0f * (e->pos[3] > 0.0f ? e->pos[3] : scale), mid)) continue;   /* the body's own voxel size */
+            for (int k = 0; k < 3; k++) { mid[k] /= scale; at[k] = (int32_t)floorf(mid[k]); }
         } else {
             if (culled(g.ubo_map, e->origin, side, scale)) continue;
-            cx = ((float)e->origin[0] + side * 0.5f) * scale - eye[0];
-            cy = ((float)e->origin[1] + side * 0.5f) * scale - eye[1];
-            cz = ((float)e->origin[2] + side * 0.5f) * scale - eye[2];
+            level = e->level_flags & 255;
+            for (int k = 0; k < 3; k++) { at[k] = e->origin[k]; mid[k] = (float)e->origin[k] + side * 0.5f; }
         }
-        g.trans_keys[n].dist = cx * cx + cy * cy + cz * cz;
-        g.trans_keys[n].slot = g.trans[i];
-        n++;
+        so_key(&g.trans_keys[n++], at, level, top, ev, mid, g.trans[i]);
     }
-    qsort(g.trans_keys, n, sizeof *g.trans_keys, far_first);
+    qsort(g.trans_keys, n, sizeof *g.trans_keys, so_far_first);
     uint32_t *cmd = g.cmds_map + (size_t)region * SV_CMD_STRIDE * 4;
     uint32_t *ds = g.dslot_map + (size_t)region * SV_CMD_STRIDE;
     uint32_t nc = 0, room = (uint32_t)g.slot_cap;
