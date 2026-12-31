@@ -28,12 +28,13 @@
 /* Rewritten by build_shaders.sh whenever the shaders change: forge decides
  * whether to recompile this file from its text alone, not from the headers
  * it includes (GAPS S14). */
-#define STRATA_SHADERS_STAMP "5c647ea3f4641248"
+#define STRATA_SHADERS_STAMP "999aafd0ce678f9f"
 #include "strata_shaders.h"
 #include "strata_particles.h"
 #include "strata_alloc.h"
 #include "strata_lamps.h"
 #include "strata_order.h"
+#include "strata_far.h"
 #include "strata_text.h"
 
 #define NARR_HDR 32
@@ -53,6 +54,9 @@ static inline void   *narr_data(void *a) { return (char *)a + NARR_HDR; }
 #define SV_GLYPH_STAGE ST_UPLOAD_BYTES   /* bytes of new glyph pixels a frame carries to the atlas: all strata_text makes in a frame */
 #define SV_GLYPH_RECTS ST_UPLOAD_RECTS
 #define SV_LIGHT_PER_FRAME 128 /* chunks whose light bytes one frame may copy into the volume */
+#define SV_FAR_PER_FRAME 256   /* chunk columns of the far map one frame may copy in */
+#define SV_FAR_CLS (16 + SF_TOPS * 2 + 2)
+#define SV_FAR_WRITE_BYTES (SV_FAR_CLS + 1024 + 4)   /* per write: the owner texel, the heights in all their copies, the classes; a multiple of 16, which the owner's copy asks */
 #define SV_LIGHT_WRITE_BYTES (32768 + 64 + 16)  /* per write: the voxels, the coarse cells, the owner texel */
 /* The light volume keeps a chunk's voxels only when they are not all one
  * class: in a page of a pool, 16 x 16 pages a layer. A chunk all of one class
@@ -103,6 +107,7 @@ typedef struct {
 #define SV_SHARED 4096         /* mesh ranges are owned by a pinned prototype */
 #define SV_TEMPLATE 8192       /* its geometry is immutable until close */
 #define SV_BATCHED 16384       /* shared slot rendered in a mesh batch, not by the chunk cull */
+#define SV_HAS_FAR 65536       /* slot's chunk is in the far map */
 #define SV_MOTION 32768        /* batched slot whose origin the vertex shader moves along a motion record (sv_chunk_motion) */
 /* A motion record, as the batched quad shader reads it (16 words a slot): start and end time
  * (seconds since the motion epoch), start and end progress, key count plus 256 for a walker's
@@ -145,6 +150,7 @@ typedef struct {
     uint32_t lamp_cap;             /* the cap its standing lists were laid out for */
     uint32_t *cell_ver;            /* per cell (SV_MAX_CELLS of them): the lamp version (g.cell_lamp_ver + g.lamp_version) its list was built from */
     uint32_t *pending; uint32_t npending; unsigned char *is_pending;   /* slots changed since this Frame's table was last brought up to date */
+    VkBuffer fstage; VkDeviceMemory fstage_mem; unsigned char *fstage_map;   /* this frame's far-map writes; none until a game asks for the map */
     VkBuffer lstage; VkDeviceMemory lstage_mem; unsigned char *lstage_map;   /* this frame's light-volume writes, before they are copied in */
     VkBuffer stats; VkDeviceMemory stats_mem; uint32_t *stats_map;   /* written by the cull pass: commands per range [6], chunks, quads */
     VkBuffer ui; VkDeviceMemory ui_mem; float *ui_map;   /* this frame's 2D layer */
@@ -263,6 +269,11 @@ static struct {
     float sun_caps[4], sky_caps[16];   /* how many past samples the sun's and the sky's light could lean on in each of the last frames (64: all) */
     float sun_seen[3];             /* the sun direction the light pass's memory was gathered under */
     int light_edit;                /* frames left in which the light pass must lean on new samples: an edit just reached the volume */
+    /* The far map (strata_far.h, shaders/far.glsl): each level's ground heights and classes, for light past the volume. */
+    SfMap far;                     /* what each chunk held gives it; no columns until sv_set_far_map */
+    Target far_img[3];             /* heights and their half-size copies, classes, owners: a layer a level (one empty level until then) */
+    int far_light;                 /* 0 the map is kept but not used, 1 used, 2 drawn itself */
+    uint64_t far_writes;           /* chunk columns copied in since the start */
     unsigned char *stage_light; int stage_light_n;   /* the light bytes of the chunk being assembled */
     float prev_vp[16]; double time_s;
     /* an offscreen target the size of the window, for frames that must not
@@ -378,7 +389,8 @@ static struct {
 #define UBO_RAIN_META 508      /* vec4: cells, rain everywhere, 1 when rain is local (sv_set_rain_cells) */
 #define UBO_RAIN_CELLS 512     /* 16 vec4: two a cell */
 #define SV_RAIN_CELLS 8
-#define UBO_FLOATS 576
+#define UBO_FAR 576            /* vec4: the far map's levels (0: off), its size in chunks, 1 to draw the map itself */
+#define UBO_FLOATS 580
 #define UBO_CLOUD 180          /* vec4: x blobs, y their darkness (sv_set_cloud_shadows), z how much cloud softens the sun (sv_set_cloud_veil) */
 #define UBO_BLOBS 184          /* 64 vec4: the clouds' shadow blobs, centre and radius in metres */
 #define SV_CLOUD_BLOBS 64
@@ -1274,12 +1286,25 @@ static void lamps_dirty(const int32_t *chunk) {
  * of its voxels, and its glowing ones. Pure but for the light-class table,
  * which only changes once the workers are idle (sv_light_table_set). */
 struct LightJob {
-    int32_t chunk[3]; int kind;    /* kind 0: the chunk's new data; 1: the cell is emptied if it still holds this chunk */
+    int32_t chunk[3]; int kind;    /* kind 0: the chunk's new data; 1: the cell is emptied if it still holds this chunk; 2, 3: the same two for the far map */
     int valid, uniform; unsigned char *bytes;
     uint32_t hash, solid, shade;
     int nf; int32_t found[SV_CHUNK_LAMPS * 4];
+    int level;                     /* kinds 2 and 3, the far map's: the chunk's level */
+    int all; uint8_t all_cls; SfTops *tops;   /* what sf_digest found */
 };
+/* Kind 2: a chunk's tops, for the far map. Its bytes are done with here. */
+static void far_digest(struct LightJob *j) {
+    uint8_t solid[256];
+    for (int c = 0; c < 256; c++) solid[c] = g.ltable_map && (g.ltable_map[c * 8] == 1 || g.ltable_map[c * 8] == 2);
+    j->all = 0; j->tops = j->bytes ? malloc(sizeof *j->tops) : NULL;
+    if (!j->bytes || j->tops) j->all = sf_digest(j->bytes, j->uniform, solid, j->tops, &j->all_cls);
+    if (j->all >= 0) { free(j->tops); j->tops = NULL; }
+    free(j->bytes); j->bytes = NULL;
+}
 static void light_digest(struct LightJob *j) {
+    if (j->kind == 2) { far_digest(j); return; }
+    if (j->kind == 3) return;
     const unsigned char *bytes = j->bytes; int uniform = j->uniform, valid = j->valid;
     const int32_t *chunk = j->chunk;
     /* Three fingerprints of the voxels: all of them; only those that block
@@ -1326,10 +1351,12 @@ static void light_digest(struct LightJob *j) {
 
 /* Bring the cell of [j]'s chunk up to date from what the worker found, and
  * queue the write of its voxels into the volume (copied in at the start of a
- * frame). Jobs are applied in the order they were queued, on the main thread,
+ * frame); kinds 2 and 3 bring the far map up to date instead. Jobs are applied in the order they were queued, on the main thread,
  * so this is what the one call that did all of it did. */
 static void light_apply(struct LightJob *j) {
     const int32_t *chunk = j->chunk;
+    if (j->kind == 2) { if (!sf_put(&g.far, j->level, chunk[0], chunk[1], chunk[2], j->all, j->all_cls, j->tops)) free(j->tops); return; }
+    if (j->kind == 3) { sf_drop(&g.far, j->level, chunk[0], chunk[1], chunk[2]); return; }
     int cell[3];
     struct LightCell *c = cell_of(chunk, cell);
     int same_owner = c->valid && c->chunk[0] == chunk[0] && c->chunk[1] == chunk[1] && c->chunk[2] == chunk[2];
@@ -1430,13 +1457,15 @@ static void light_workers_stop(void) {
 }
 static void light_enqueue(const int32_t *chunk, int kind, int valid, int uniform, unsigned char *bytes) {
     struct LightJob one, *j = &one;
+    int level = kind >> 8;          /* the far map's kinds carry their chunk's level */
+    kind &= 255;
     int threaded = light_workers_on();
     if (threaded) {
         if (lj.n == SV_LIGHT_JOBS) light_jobs_finish();
         j = &lj.jobs[lj.n];   /* not yet handed out: workers take only those below lj.n */
     }
     j->chunk[0] = chunk[0]; j->chunk[1] = chunk[1]; j->chunk[2] = chunk[2];
-    j->kind = kind; j->valid = valid; j->uniform = uniform; j->bytes = bytes;
+    j->kind = kind; j->level = level; j->valid = valid; j->uniform = uniform; j->bytes = bytes;
     if (!threaded) { light_digest(j); light_apply(j); return; }
     pthread_mutex_lock(&lj.mu);
     lj.n++;
@@ -1449,6 +1478,10 @@ static void light_enqueue(const int32_t *chunk, int kind, int valid, int uniform
 static void light_queue(const int32_t *chunk, int valid, int uniform, unsigned char *bytes) { light_enqueue(chunk, 0, valid, uniform, bytes); }
 /* The cell of [chunk] holds no chunk any more, if it still holds that one when the queue reaches this. */
 static void light_queue_free(const int32_t *chunk) { light_enqueue(chunk, 1, 0, 0, NULL); }
+
+/* The same two for the far map, which takes chunks of every level. */
+static void far_queue(const int32_t *chunk, int level, int uniform, unsigned char *bytes) { light_enqueue(chunk, 2 | level << 8, 1, uniform, bytes); }
+static void far_queue_free(const int32_t *chunk, int level) { light_enqueue(chunk, 3 | level << 8, 0, 0, NULL); }
 
 /* Is light class [c] see-through (kind 3: water, glass)? Rays that pass
  * through those need not look at them. */
@@ -1533,6 +1566,127 @@ static void light_flush(Frame *F) {
         volume_layout(F->cmd, imgs[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vkCmdCopyBufferToImage(F->cmd, F->lstage, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, counts[k], regs[k]);
         volume_layout(F->cmd, imgs[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+}
+
+/* ── The far map ──────────────────────────────────────────────────────────── */
+static void far_layout(VkCommandBuffer cb, VkImage img, uint32_t copies, uint32_t levels, VkImageLayout from, VkImageLayout to) {
+    int in = to == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, fresh = from == VK_IMAGE_LAYOUT_UNDEFINED;
+    VkPipelineStageFlags reads = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;   /* particles lit once each read it in the vertex shader */
+    VkImageMemoryBarrier b = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = fresh ? 0 : in ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = in ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT,
+        .oldLayout = from, .newLayout = to, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, copies, 0, levels } };
+    vkCmdPipelineBarrier(cb, fresh ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : in ? reads : VK_PIPELINE_STAGE_TRANSFER_BIT, in ? VK_PIPELINE_STAGE_TRANSFER_BIT : reads, 0, 0, NULL, 0, NULL, 1, &b);
+}
+
+/* Make the map's images, [n] chunks a side and [levels] levels, empty and owned by nobody. */
+static int far_images(uint32_t n, uint32_t levels) {
+    static const VkFormat fmt[3] = { VK_FORMAT_R16_UINT, VK_FORMAT_R8_UINT, VK_FORMAT_R32G32B32A32_SINT };
+    vkDeviceWaitIdle(g.dev);
+    VkCommandBufferAllocateInfo cai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g.cpool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+    VkCommandBuffer cb; VKOK(vkAllocateCommandBuffers(g.dev, &cai, &cb), "far map command buffer");
+    VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+    vkBeginCommandBuffer(cb, &bi);
+    for (int i = 0; i < 3; i++) {
+        Target *t = &g.far_img[i];
+        uint32_t side = i == 2 ? n : n * 32, copies = i == 0 ? SF_COPIES : 1;
+        drop_target(t);
+        VkImageCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = fmt[i],
+            .extent = { side, side, 1 }, .mipLevels = copies, .arrayLayers = levels, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+            .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT };
+        VKOK(vkCreateImage(g.dev, &ici, NULL, &t->img), "far map image");
+        VkMemoryRequirements mr; vkGetImageMemoryRequirements(g.dev, t->img, &mr);
+        VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size,
+            .memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
+        VKOK(vkAllocateMemory(g.dev, &ai, NULL, &t->mem), "far map memory");
+        VKOK(vkBindImageMemory(g.dev, t->img, t->mem, 0), "far map bind");
+        VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, copies, 0, levels };
+        VkImageViewCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->img, .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY, .format = fmt[i], .subresourceRange = all };
+        VKOK(vkCreateImageView(g.dev, &vi, NULL, &t->view), "far map view");
+        VkClearColorValue zero; memset(&zero, 0, sizeof zero);
+        far_layout(cb, t->img, copies, levels, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vkCmdClearColorImage(cb, t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &all);
+        far_layout(cb, t->img, copies, levels, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    vkEndCommandBuffer(cb);
+    VkSubmitInfo sub = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb };
+    vkQueueSubmit(g.queue, 1, &sub, VK_NULL_HANDLE);
+    vkQueueWaitIdle(g.queue);
+    vkFreeCommandBuffers(g.dev, g.cpool, 1, &cb);
+    for (int f = 0; f < SV_FRAMES; f++) for (uint32_t i = 0; i < 3; i++) {
+        VkDescriptorImageInfo ii = { VK_NULL_HANDLE, g.far_img[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g.frames[f].dset, .dstBinding = 47 + i, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .pImageInfo = &ii };
+        vkUpdateDescriptorSets(g.dev, 1, &w, 0, NULL);
+    }
+    return 1;
+}
+
+/* Keep a far map for a stream whose widest level reaches [radius] chunks out
+ * and whose coarsest level is [top] (1..8), and light by it from now on. Call
+ * once, before the first chunk is uploaded: it starts empty, and chunks
+ * already up are in it only once they are meshed again. [top] 0 drops the map. */
+int64_t sv_set_far_map(int64_t radius, int64_t top) {
+    if (!g.ok || radius < 0 || radius > 30 || top < 0 || top >= SF_LEVELS) return 0;
+    light_jobs_finish();
+    sf_close(&g.far);
+    g.far_light = 0; g.hist_reset = SV_FRAMES;
+    /* the stream's box and the ring it keeps on unloading, as in light_box */
+    uint32_t n = top > 0 ? (uint32_t)(2 * radius + 3) : 1, levels = top > 0 ? (uint32_t)top + 1 : 1;
+    _Static_assert(SV_FAR_WRITE_BYTES % 16 == 0, "far map writes");
+    if (!far_images(n, levels)) return 0;
+    if (top == 0) return 1;
+    for (int f = 0; f < SV_FRAMES; f++) {
+        Frame *F = &g.frames[f];
+        void *map = NULL;
+        if (F->fstage) continue;
+        if (!make_buffer((VkDeviceSize)SV_FAR_PER_FRAME * SV_FAR_WRITE_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &F->fstage, &F->fstage_mem, &map)) return 0;
+        F->fstage_map = map;
+    }
+    if (!sf_open(&g.far, (int)n, (int)levels)) return 0;
+    g.far_light = 1;
+    return 1;
+}
+/* 1: light by the far map; 0: keep the map but light as without it; 2: draw the map itself. Nothing without a map. */
+void sv_set_far_light(int64_t how) {
+    int to = !g.far.cols || how <= 0 ? 0 : how > 1 ? 2 : 1;
+    if (to != g.far_light) g.hist_reset = SV_FRAMES;
+    g.far_light = to;
+}
+
+/* Record the copies that bring the far map up to date, as light_flush does the volume's. */
+static void far_flush(Frame *F) {
+    static VkBufferImageCopy rt[SV_FAR_PER_FRAME * SF_COPIES], rc[SV_FAR_PER_FRAME], ro[SV_FAR_PER_FRAME];
+    uint32_t done = 0, n = 0;
+    for (; done < g.far.ndirty && n < SV_FAR_PER_FRAME; done++) {
+        uint32_t at = g.far.dirty[done], side = (uint32_t)g.far.n, cx = at % side, cz = at / side % side, level = at / (side * side);
+        VkDeviceSize base = (VkDeviceSize)n * SV_FAR_WRITE_BYTES;
+        unsigned char *dst = F->fstage_map + base;
+        g.far.cols[at].dirty = 0;
+        if (!sf_build(&g.far, at, (uint16_t *)(dst + 16), dst + SV_FAR_CLS, (SfOwner *)dst)) continue;
+        VkDeviceSize from = base + 16;
+        for (uint32_t m = 0; m < SF_COPIES; m++) {
+            uint32_t w = 32u >> m;
+            rt[n * SF_COPIES + m] = (VkBufferImageCopy){ .bufferOffset = from, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, m, level, 1 },
+                .imageOffset = { (int32_t)(cx * w), (int32_t)(cz * w), 0 }, .imageExtent = { w, w, 1 } };
+            from += (VkDeviceSize)w * w * 2;
+        }
+        rc[n] = (VkBufferImageCopy){ .bufferOffset = base + SV_FAR_CLS, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, level, 1 },
+            .imageOffset = { (int32_t)cx * 32, (int32_t)cz * 32, 0 }, .imageExtent = { 32, 32, 1 } };
+        ro[n] = (VkBufferImageCopy){ .bufferOffset = base, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, level, 1 },
+            .imageOffset = { (int32_t)cx, (int32_t)cz, 0 }, .imageExtent = { 1, 1, 1 } };
+        n++;
+    }
+    memmove(g.far.dirty, g.far.dirty + done, (size_t)(g.far.ndirty - done) * sizeof *g.far.dirty);
+    g.far.ndirty -= done; g.far_writes += n;
+    if (n == 0) return;
+    VkBufferImageCopy *regs[3] = { rt, rc, ro };
+    for (int i = 0; i < 3; i++) {
+        uint32_t copies = i == 0 ? SF_COPIES : 1;
+        far_layout(F->cmd, g.far_img[i].img, copies, (uint32_t)g.far.levels, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vkCmdCopyBufferToImage(F->cmd, F->fstage, g.far_img[i].img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n * copies, regs[i]);
+        far_layout(F->cmd, g.far_img[i].img, copies, (uint32_t)g.far.levels, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 }
 
@@ -2376,7 +2530,7 @@ int64_t sv_open_slots(int64_t w, int64_t h, int64_t capture_mouse, int64_t quad_
     g.swap_ok = 1;
 
     /* one set layout for every pipeline: 0 uniforms, 1 chunk table, 2 indirect commands, 3 cull statistics, 4 command -> slot */
-    VkDescriptorSetLayoutBinding dslb[47] = {
+    VkDescriptorSetLayoutBinding dslb[50] = {
         { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1,
           .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT },
         { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
@@ -2448,8 +2602,12 @@ int64_t sv_open_slots(int64_t w, int64_t h, int64_t capture_mouse, int64_t quad_
         /* 45 the sea's height tile: sea.comp writes it, water.frag reads it */
         { .binding = 45, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT },
         /* 46 the refracted swell (sv_set_sea_field): phase and amplitude a cell, read by water.frag */
-        { .binding = 46, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT } };
-    VkDescriptorSetLayoutCreateInfo dsli = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 47, .pBindings = dslb };
+        { .binding = 46, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        /* the far map: 47 heights, 48 classes, 49 owners; read without samplers, of which Metal gives a shader 16 */
+        { .binding = 47, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT },
+        { .binding = 48, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT },
+        { .binding = 49, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT } };
+    VkDescriptorSetLayoutCreateInfo dsli = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 50, .pBindings = dslb };
     VKOK(vkCreateDescriptorSetLayout(g.dev, &dsli, NULL, &g.dsl), "descriptor set layout");
     /* where the call's range starts in draw_slot, and per-call flags (bit 0: cutout, bit 1: a figure);
      * a figure piece's draw adds eight words more (fig_record) */
@@ -2544,9 +2702,9 @@ int64_t sv_open_slots(int64_t w, int64_t h, int64_t capture_mouse, int64_t quad_
     g.blocks_map = map;
     memset(g.blocks_map, 0, (size_t)SV_MAX_BLOCKS * 32);
     for (uint32_t t = 0; t < 65536; t++) ((uint32_t *)g.blocks_map)[SV_TOP_OF + t] = t;
-    VkDescriptorPoolSize dps[4] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SV_FRAMES }, { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 25 * SV_FRAMES }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 17 * SV_FRAMES },
-                                    { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4 * SV_FRAMES } };
-    VkDescriptorPoolCreateInfo dpi = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = SV_FRAMES, .poolSizeCount = 4, .pPoolSizes = dps };
+    VkDescriptorPoolSize dps[5] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SV_FRAMES }, { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 25 * SV_FRAMES }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 17 * SV_FRAMES },
+                                    { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4 * SV_FRAMES }, { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3 * SV_FRAMES } };
+    VkDescriptorPoolCreateInfo dpi = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = SV_FRAMES, .poolSizeCount = 5, .pPoolSizes = dps };
     VKOK(vkCreateDescriptorPool(g.dev, &dpi, NULL, &g.dpool), "descriptor pool");
     for (int f = 0; f < SV_FRAMES; f++) {
         Frame *F = &g.frames[f];
@@ -2728,6 +2886,7 @@ int64_t sv_open_slots(int64_t w, int64_t h, int64_t capture_mouse, int64_t quad_
         if (vkCreateQueryPool(g.dev, &qi, NULL, &g.qpool) != VK_SUCCESS) g.have_ts = 0;
     }
     g.stat[3] = -1.0;
+    if (!far_images(1, 1)) return 0;         /* an empty far map until the game asks for one */
     if (!light_box(0, 0)) return 0;          /* a small volume until the game says how far it streams */
     {   /* until a game supplies textures: one layer, one magenta texel */
         static const unsigned char missing[4] = { 255, 0, 255, 255 };
@@ -2754,9 +2913,12 @@ void sv_close(void) {
         if (g.pipe_cross) vkDestroyPipeline(g.dev, g.pipe_cross, NULL);
         if (g.pipe_loose) vkDestroyPipeline(g.dev, g.pipe_loose, NULL);
         drop_target(&g.vol); drop_target(&g.coarse); drop_target(&g.owner);
+        for (int i = 0; i < 3; i++) drop_target(&g.far_img[i]);
         if (g.ltable) vkDestroyBuffer(g.dev, g.ltable, NULL);
         if (g.ltable_mem) vkFreeMemory(g.dev, g.ltable_mem, NULL);
         for (int f = 0; f < SV_FRAMES; f++) {
+            if (g.frames[f].fstage) vkDestroyBuffer(g.dev, g.frames[f].fstage, NULL);
+            if (g.frames[f].fstage_mem) vkFreeMemory(g.dev, g.frames[f].fstage_mem, NULL);
             if (g.frames[f].lstage) vkDestroyBuffer(g.dev, g.frames[f].lstage, NULL);
             if (g.frames[f].lstage_mem) vkFreeMemory(g.dev, g.frames[f].lstage_mem, NULL);
         }
@@ -2843,6 +3005,7 @@ void sv_close(void) {
     free(g.ubo_map); free(g.entries); if (g.cells) for (int i = 0; i < g.vn_old_cells; i++) free(g.cells[i].lamps); free(g.cells); g.vn_old_cells = 0; free(g.cell_page); free(g.free_pages); free(g.stage_light);
     for (uint32_t i = 0; i < g.nlq; i++) free(g.lq[i].bytes);
     free(g.lq);
+    sf_close(&g.far);
     for (int i = 0; i < 4; i++) free(g.stage.part[i]);
     memset(&g, 0, sizeof g);
 }
@@ -2922,7 +3085,7 @@ void sv_set_vsync(int64_t on) { int off = on ? 0 : 1; if (g.ok && off != g.vsync
  * (a full ring). 33 ring slots the last frame's collision pass was given (0:
  * it did not run), 34 particles born of effects that meet the world, since
  * the start. (26 to 29 are the GPU's milliseconds by pass, 30 to 32 the mesh
- * batches'.) */
+ * batches'.) 42 chunk columns copied into the far map since the start. */
 double sv_stat(int64_t which) {
     if (which == 30) return (double)g.batch_visible_count;
     if (which == 31) return (double)g.batch_draws;
@@ -2952,6 +3115,7 @@ double sv_stat(int64_t which) {
     if (which == 34) return (double)g.meet_total;
     if (which == 35) return (double)g.ovl_dropped;
     if (which >= 36 && which <= 39) return (double)g.churn_last[which - 36];
+    if (which == 42) return (double)g.far_writes;
     if (which == 40 || which == 41) return g.light_split[which - 40];   /* the light pass in two: tracing (with the figure shadow map), spreading */
     return (which >= 0 && which < 6) ? g.stat[which] : -1.0;
 }
@@ -4009,6 +4173,13 @@ int64_t sv_chunk_commit(void) {
     if ((uint32_t)slot + 1 > g.hi_slot) g.hi_slot = (uint32_t)slot + 1;
     trans_track((uint32_t)slot, counts[2] > 0);
     touch((uint32_t)slot);
+    if (g.far.cols && !g.stage.body && g.stage.level < g.far.levels && g.stage_light_n > 0) {
+        int s = 5 + g.stage.level;
+        int32_t at[3] = { e->origin[0] >> s, e->origin[1] >> s, e->origin[2] >> s };
+        unsigned char *copy = g.stage_light_n == 32768 ? malloc(32768) : NULL;
+        if (copy) memcpy(copy, g.stage_light, 32768);
+        if (copy || g.stage_light_n == 1) { far_queue(at, g.stage.level, copy ? -1 : g.stage_light[0], copy); e->level_flags |= SV_HAS_FAR; }
+    }
     if (g.stage.body || g.stage.level > 0 || g.stage_light_n == 0) return 1;   /* neither a body nor a coarse chunk is in the light volume */
     e->level_flags |= SV_HAS_LIGHT;
     /* its voxels go into the light volume at the start of the next frame */
@@ -4025,10 +4196,14 @@ void sv_chunk_free(int64_t slot) {
     ChunkEntry *e = &g.entries[slot];
     if (!(e->level_flags & SV_IN_USE)) { e->level_flags = 0; return; }   /* a slot hidden before its first upload landed */
     if (e->level_flags & SV_TEMPLATE) return;
-    int has_light = (e->level_flags & SV_HAS_LIGHT) != 0;
+    int has_light = (e->level_flags & SV_HAS_LIGHT) != 0, has_far = (e->level_flags & SV_HAS_FAR) != 0, level = e->level_flags & 255;
     release_mesh(e);
     if (e->level_flags & SV_BATCHED) track_batch((uint32_t)slot, 0);
     e->level_flags = 0;                      /* the cull pass skips it once the frames have their copy */
+    if (has_far) {
+        int32_t at[3] = { e->origin[0] >> (5 + level), e->origin[1] >> (5 + level), e->origin[2] >> (5 + level) };
+        far_queue_free(at, level);
+    }
     if (has_light) {   /* and its cell of the light volume empties, if it is still this chunk's */
         /* whether the cell still holds this chunk is decided when the queue reaches it: an upload of it may be waiting there */
         int32_t chunk[3] = { e->origin[0] >> 5, e->origin[1] >> 5, e->origin[2] >> 5 };
@@ -4635,6 +4810,7 @@ int64_t sv_frame(void) {
         F->sea_version = g.sea_version;
     }
     g.ubo_map[UBO_SEA_GRID + 2] = (g.pipe_sea && g.ubo_map[UBO_SEA + 2] > 0.0f) ? 1.0f : 0.0f;   /* sea.comp writes the height tile this frame */
+    g.ubo_map[UBO_FAR] = g.far_light ? (float)g.far.levels : 0.0f; g.ubo_map[UBO_FAR + 1] = (float)g.far.n; g.ubo_map[UBO_FAR + 2] = g.far_light == 2 ? 1.0f : 0.0f;
     memcpy(F->ubo_map, g.ubo_map, UBO_FLOATS * 4);
     g.churn[3] += F->npending;
     for (uint32_t i = 0; i < F->npending; i++) {
@@ -4644,6 +4820,7 @@ int64_t sv_frame(void) {
         F->is_pending[slot] = 0;
     }
     F->npending = 0;
+    if (g.far.ndirty) far_flush(F);   /* and the far map's changes */
     light_flush(F);               /* queued chunks into the light volume, before anything reads it */
     glyphs_flush(F);              /* new glyphs into the atlas, before the 2D layer reads it */
     vkCmdBindDescriptorSets(F->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.layout, 0, 1, &F->dset, 0, NULL);

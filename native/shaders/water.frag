@@ -202,7 +202,7 @@ void main() {
     // Data overlays use the translucent pass but bypass water lighting and history.
     uint overlay = v_w1 >> 24;
     bool ocean = overlay == 249u && face == 0u;
-    uint mask = ocean ? v_face >> 4 : 0u;
+    uint mask = ocean ? (v_face >> 4) & 15u : 0u;
     bool inlet = mask != 0u;
     float sheltered = inlet ? shelter_weight(mask) : 0.0;
     float exposed = 1.0 - sheltered;

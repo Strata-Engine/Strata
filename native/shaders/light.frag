@@ -16,6 +16,23 @@ vec3 class_tint(uint c) {
     return 0.25 + 0.75 * fract((p.xxy + p.yzz) * p.zyx);
 }
 
+// The far map itself, on the ground it stands for: each column in its class's colour, tinted by its level, with a grid of its
+// chunks. Red where the level holds nothing there, blue where the map's top is over this point (under a roof or a tree), black
+// where it is under it (the map lags).
+vec3 far_view(vec3 at, vec3 n, int level) {
+    const vec3 TINT[5] = vec3[5](vec3(1.0), vec3(1.0, 0.8, 0.5), vec3(0.6, 1.0, 0.6), vec3(0.6, 0.8, 1.0), vec3(1.0, 0.6, 1.0));
+    float vs = float(1 << level);
+    vec3 p = (at - n * 0.5 * vs) / vs;
+    ivec2 q = ivec2(floor(p.xz));
+    FarCol c = far_col(level, q.x >> 5, q.y >> 5);
+    if (c.hi <= c.lo) return vec3(0.8, 0.0, 0.0);
+    float over = float(far_top(level, 0, q.x, q.y)) - p.y;
+    if (over <= -0.1) return vec3(0.0);
+    vec3 col = class_color(far_cls(level, q.x, q.y)) * TINT[level % 5] * (0.5 + 0.5 * max(dot(n, u.sun.xyz), 0.0));
+    if ((q.x & 31) == 0 || (q.y & 31) == 0) col *= 0.6;
+    return n.y > 0.5 && over > 1.1 ? mix(col, vec3(0.1, 0.2, 1.0), 0.6) : col;
+}
+
 void main() {
     float depth = texture(gb_depth, v_uv).r;
     int mode = int(u.light.x);
@@ -43,6 +60,7 @@ void main() {
         o_lit = vec4(hit ? class_tint(h.cls) * (0.6 + 0.4 * max(dot(n, u.sun.xyz), 0.0)) : vec3(0.0), 1.0);
         return;
     }
+    if (far_on() && u.far.z > 0.5) { o_lit = vec4(far_view(world / u.eye.w, n, figure || r8 >= 16 ? 0 : far_level(nm.g)), 1.0); return; }
     if (mode == 0) { o_lit = vec4(shade_flat(albedo, n, nm.a, world), 1.0); return; }
     float ndl = max(dot(n, u.sun.xyz), 0.0);
     // What is under the surface the eye is under gets less light the deeper it lies, and the sun's ripples.
