@@ -34,6 +34,8 @@ mod Strata.Shapes do
   type ShMemo = ShGone(Int) | ShCarved(Int, Strata.Body.Grid, Float) | ShSettled(Int, Strata.Shape.Shape)
   -- the boxes of standing shape [id] being worked out
   type ShBoxing = ShBoxing(Int, Task(NativeF32Arr))
+  -- a prototype and the worker finding its corners, for `promote`
+  type ShCornering = ShCornering(Int, Task(NativeIntArr))
   type ShJob = ShJob(Strata.Coord.Key, Task(List(Strata.Terrain.PropAt)))
 
   type Shapes = { sh_reg : Strata.Blocks.Registry, sh_scale : Float, sh_protos : List(Strata.Shape.Shape), sh_ptree : Strata.Tree.Tree(Strata.Shape.Shape), sh_reach : Float,
@@ -43,7 +45,7 @@ mod Strata.Shapes do
                   -- prototypes' boxes from their low corners by index, those still worked out; boxes of shapes with their own grid by id, in the world, those worked out; the chunks whose boxes changed
                   sh_pboxes : Strata.Store.Store(NativeF32Arr), sh_pjobs : List(ShBoxing), sh_boxes : Strata.Store.Store(NativeF32Arr), sh_boxing : List(ShBoxing), sh_solid : Strata.Store.Store(Bool),
                   -- for physics: the grids' corners, a prototype's and a shape's own; the boxes of shapes carved or gone since the last `promote`
-                  sh_corners : Strata.Store.Store(NativeIntArr), sh_stirred : List((Float, Float, Float, Float, Float, Float)),
+                  sh_corners : Strata.Store.Store(NativeIntArr), sh_cjobs : List(ShCornering), sh_stirred : List((Float, Float, Float, Float, Float, Float)),
                   -- for paths: the chunks whose boxes changed since `mapped`, and each chunk's blocked cells, a bit each
                   sh_unmapped : Strata.Store.Store(Bool), sh_blocked : Strata.Store.Store(NativeU8Arr) }
 
@@ -56,7 +58,7 @@ mod Strata.Shapes do
       sh_memo: So.empty(Nil), sh_dirty: So.empty(false), sh_met: So.empty(false), sh_new_regions: Nil,
       sh_fresh: Nil, sh_gone: Nil, sh_jobs: Nil, sh_asked: So.empty(false), sh_refused: 0, sh_check: Nil,
       sh_pboxes: So.empty(Bx.none()), sh_pjobs: Nil, sh_boxes: So.empty(Bx.none()), sh_boxing: Nil, sh_solid: So.empty(false),
-      sh_corners: So.empty(NativeArray.make_int(0, 0)), sh_stirred: Nil,
+      sh_corners: So.empty(NativeArray.make_int(0, 0)), sh_cjobs: Nil, sh_stirred: Nil,
       sh_unmapped: So.empty(false), sh_blocked: So.empty(NativeArray.make_u8(0, 0)) }
   end
 
@@ -69,9 +71,10 @@ mod Strata.Shapes do
   fn add_proto(s : Shapes needs capture, g : Strata.Body.Grid, vs : Float) : ((Shapes, Int) needs capture) do
     let ps = List.append(s.sh_protos, Cons(Shp.make(g, vs, 0.0, 0.0, 0.0, Qt.identity(), 0), Nil))
     let wide = int_to_float(Math.max_int(Bg.size_x(g), Math.max_int(Bg.size_y(g), Bg.size_z(g)))) *. vs
-    with_index({ s with sh_protos: ps, sh_ptree: Strata.Tree.from_list(ps, nothing()), sh_reach: fmax(s.sh_reach, wide), sh_pjobs: Cons(boxes_job(s.sh_reg, List.length(ps) - 1, g, vs), s.sh_pjobs) }, List.length(ps) - 1)
+    with_index({ s with sh_protos: ps, sh_ptree: Strata.Tree.from_list(ps, nothing()), sh_reach: fmax(s.sh_reach, wide), sh_pjobs: Cons(boxes_job(s.sh_reg, List.length(ps) - 1, g, vs), s.sh_pjobs), sh_cjobs: Cons(corners_job(s.sh_reg, List.length(ps) - 1, g), s.sh_cjobs) }, List.length(ps) - 1)
   end
 
+  pfn corners_job(r : Strata.Blocks.Registry, i : Int, g : Strata.Body.Grid) : ShCornering do ShCornering(i, Authority.must(Task.async(fn () -> Bg.corners(r, g)))) end
   pfn boxes_job(r : Strata.Blocks.Registry, i : Int, g : Strata.Body.Grid, vs : Float) : ShBoxing do ShBoxing(i, Authority.must(Task.async(fn () -> Bx.of_grid(r, g, vs)))) end
 
   doc "Register a shape set's templates as prototypes, four a variant: variant v turned r quarter turns is prototype `proto_index(base, v, r)`, where base is the index answered. A template too large to be a grid is registered as a single voxel of air."
@@ -488,6 +491,17 @@ mod Strata.Shapes do
   -- ── Where bodies move ────────────────────────────────────────────────────
   doc "How many standing shapes `promote` gives physics at most."
   fn most_promoted() : Int do 64 end
+  -- the corners of grid g, which is prototype pi's if that is 0 or more: then a worker has had them since it was registered
+  pfn corners_of(s : Shapes, pi : Int, g : Strata.Body.Grid) : NativeIntArr do
+    match List.find(s.sh_cjobs, fn j -> match j do ShCornering(k, _) -> k == pi end) do
+      None -> Bg.corners(s.sh_reg, g)
+      Some(ShCornering(_, t)) ->
+        match task_await(t) do
+          Ok(a) -> a
+          Err(_) -> Bg.corners(s.sh_reg, g)
+        end
+    end
+  end
   -- the corners of entry e's grid, kept
   pfn cornered(s : Shapes, e : ShStanding) : (Shapes, NativeIntArr) do
     match e do
@@ -495,8 +509,8 @@ mod Strata.Shapes do
         let key = if pi >= 0 do proto_box_key(pi) else id_key(id) end
         if So.has(s.sh_corners, key) do (s, So.get(s.sh_corners, key))
         else
-          let c = Bg.corners(s.sh_reg, Shp.grid(sp))
-          ({ s with sh_corners: So.put(s.sh_corners, key, c) }, c)
+          let c = corners_of(s, pi, Shp.grid(sp))
+          ({ s with sh_corners: So.put(s.sh_corners, key, c), sh_cjobs: List.filter(s.sh_cjobs, fn j -> match j do ShCornering(k, _) -> k != pi end) }, c)
         end
     end
   end
