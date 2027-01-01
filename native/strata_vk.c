@@ -28,7 +28,7 @@
 /* Rewritten by build_shaders.sh whenever the shaders change: forge decides
  * whether to recompile this file from its text alone, not from the headers
  * it includes (GAPS S14). */
-#define STRATA_SHADERS_STAMP "4d5ec52488b42d9f"
+#define STRATA_SHADERS_STAMP "e6da8563a3c5501f"
 #include "strata_shaders.h"
 #include "strata_particles.h"
 #include "strata_alloc.h"
@@ -145,7 +145,7 @@ typedef struct {
     uint32_t lamp_version;         /* the lamp lists this frame's copy holds */
     VkBuffer sea; VkDeviceMemory sea_mem; float *sea_map; uint32_t sea_version;   /* the sea map (binding 44), and which version of it this copy holds */
     VkBuffer stile; VkDeviceMemory stile_mem;   /* the sea's height tile (binding 45), written by sea.comp each frame with a sea state */
-    VkBuffer sfield; VkDeviceMemory sfield_mem; float *sfield_map; uint32_t sfield_version;   /* the refracted swell (binding 46): phase and amplitude a cell */
+    VkBuffer sfield; VkDeviceMemory sfield_mem; float *sfield_map; uint32_t sfield_version; int64_t sfield_room;   /* the refracted swell (binding 46): phase and amplitude a cell, twice for a crossing sea; the floats it holds */
     int moving_lamps;              /* whether its copy lists any moving lamp */
     uint32_t lamp_cap;             /* the cap its standing lists were laid out for */
     uint32_t *cell_ver;            /* per cell (SV_MAX_CELLS of them): the lamp version (g.cell_lamp_ver + g.lamp_version) its list was built from */
@@ -344,7 +344,7 @@ static struct {
     VkBuffer giga; VkDeviceMemory giga_mem; uint32_t *giga_map; uint32_t quad_cap;
     float *ubo_map;                /* the uniform block as the CPU keeps it; each Frame has the GPU's copy */
     float *sea_cells; uint32_t sea_version;   /* the sea map as the CPU keeps it (sv_set_sea_map), bumped on every change */
-    float *field_cells; uint32_t field_version; int64_t field_n;   /* the refracted swell as the CPU keeps it (sv_set_sea_field) */
+    float *field_cells; uint32_t field_version; int64_t field_n, field_room;   /* the refracted swell as the CPU keeps it (sv_set_sea_field): the floats in use, and those it has room for */
     uint32_t rebuilds;             /* swapchain rebuilds so far */
     int ok, swap_ok, resized;
     int vsync_off;                 /* ask for the immediate present mode */
@@ -2732,7 +2732,7 @@ int64_t sv_open_slots(int64_t w, int64_t h, int64_t capture_mouse, int64_t quad_
         if (!make_buffer((VkDeviceSize)SV_SEA_TILE * SV_SEA_TILE * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &F->stile, &F->stile_mem, &map)) return 0;
         memset(map, 0, (size_t)SV_SEA_TILE * SV_SEA_TILE * 4);
         if (!make_buffer((VkDeviceSize)SV_SEA_FIELD_CELLS * 8, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &F->sfield, &F->sfield_mem, &map)) return 0;
-        F->sfield_map = map; memset(F->sfield_map, 0, (size_t)SV_SEA_FIELD_CELLS * 8); F->sfield_version = 0;
+        F->sfield_map = map; memset(F->sfield_map, 0, (size_t)SV_SEA_FIELD_CELLS * 8); F->sfield_version = 0; F->sfield_room = SV_SEA_FIELD_CELLS * 2;
         if (!make_buffer((VkDeviceSize)SV_LIGHT_PER_FRAME * SV_LIGHT_WRITE_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &F->lstage, &F->lstage_mem, &map)) return 0;
         F->lstage_map = map;
         if (!make_buffer((VkDeviceSize)SV_TABLE_ROWS * sizeof(BodyRow), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &F->btable, &F->btable_mem, &map)) return 0;
@@ -2981,6 +2981,8 @@ void sv_close(void) {
             if (g.frames[f].table_mem) vkFreeMemory(g.dev, g.frames[f].table_mem, NULL);
             if (g.frames[f].motion) vkDestroyBuffer(g.dev, g.frames[f].motion, NULL);
             if (g.frames[f].motion_mem) vkFreeMemory(g.dev, g.frames[f].motion_mem, NULL);
+            if (g.frames[f].sfield) vkDestroyBuffer(g.dev, g.frames[f].sfield, NULL);
+            if (g.frames[f].sfield_mem) vkFreeMemory(g.dev, g.frames[f].sfield_mem, NULL);
             free(g.frames[f].pending); free(g.frames[f].is_pending);
         }
         for (int f = 0; f < SV_FRAMES; f++) {
@@ -4450,27 +4452,57 @@ void sv_set_sea(double wind_x, double wind_z, double height, double whitecaps) {
  * the wind, 0..1, the grid's low corner at (x0, z0) metres with [cell]-metre
  * cells. Ocean quads outside it count as fully exposed. 0 when the grid is
  * empty, too large, has no cell size, or [cells] is short. */
+/* Room for [floats] in frame [F]'s copy of the refracted swell. A crossing sea
+ * needs twice a plain one's, so the buffer grows when the first comes. Call
+ * with the frame's fence waited on and its descriptors not yet bound. */
+static int sea_field_room(Frame *F, int64_t floats) {
+    if (floats <= F->sfield_room) return 1;
+    VkBuffer buf; VkDeviceMemory mem; void *map;
+    if (!make_buffer((VkDeviceSize)floats * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &buf, &mem, &map)) return 0;
+    vkDestroyBuffer(g.dev, F->sfield, NULL); vkFreeMemory(g.dev, F->sfield_mem, NULL);
+    F->sfield = buf; F->sfield_mem = mem; F->sfield_map = map; F->sfield_room = floats;
+    VkDescriptorBufferInfo b = { F->sfield, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = F->dset, .dstBinding = 46, .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b };
+    vkUpdateDescriptorSets(g.dev, 1, &w, 0, NULL);
+    return 1;
+}
 /* The refracted swell (Strata.Waves.solve): per cell of a [w] x [h] grid (x
  * fastest) whose low corner is (x0, z0) metres with [cell]-metre cells, its
  * phase in radians and its amplitude factor, and the swell's angular
  * frequency and deep-water direction. Inside the grid the ocean's swell is amp * cos(phase - w t)
- * instead of plane waves, so it bends, shoals and wraps round land. w 0 clears
- * it. 0 when the grid is too large, has no cell size, or an array is short. */
-int64_t sv_set_sea_field(void *phase, void *amp, int64_t w, int64_t h, double x0, double z0, double cell, double omega, double dx, double dz) {
+ * instead of plane waves, so it bends, shoals and wraps round land. A crossing
+ * sea (Strata.Waves.solve_crossing) has a second train, [phase2] and [amp2],
+ * added to the first; null or empty, there is none. sea_fgrid's width is then
+ * negative, and the buffer holds both trains' pairs a cell. w 0 clears it. 0
+ * when the grid is too large, has no cell size, or an array is short. */
+int64_t sv_set_sea_field(void *phase, void *amp, void *phase2, void *amp2, int64_t w, int64_t h, double x0, double z0, double cell, double omega, double dx, double dz) {
     if (!g.ok) return 0;
     float *fg = g.ubo_map + UBO_SEA_FGRID;
     if (w == 0) { fg[0] = fg[1] = 0.0f; return 1; }
     if (!phase || !amp || w < 1 || h < 1 || w * h > SV_SEA_FIELD_CELLS || cell <= 0.0 ||
         narr_len(phase) < w * h || narr_len(amp) < w * h) return 0;
-    if (!g.field_cells) g.field_cells = calloc((size_t)SV_SEA_FIELD_CELLS * 2, sizeof(float));
-    if (!g.field_cells) return 0;
+    int two = phase2 && amp2 && narr_len(phase2) > 0 && narr_len(amp2) > 0;
+    if (two && (narr_len(phase2) < w * h || narr_len(amp2) < w * h)) return 0;
+    int64_t room = (int64_t)SV_SEA_FIELD_CELLS * (two ? 4 : 2);
+    if (g.field_room < room) {
+        float *cells = realloc(g.field_cells, (size_t)room * sizeof(float));
+        if (!cells) return 0;
+        g.field_cells = cells; g.field_room = room;
+    }
     const float *ph = (const float *)narr_data(phase), *am = (const float *)narr_data(amp);
-    for (int64_t i = 0; i < w * h; i++) { g.field_cells[i * 2] = ph[i]; g.field_cells[i * 2 + 1] = am[i]; }
-    g.field_n = w * h;
+    if (two) {
+        const float *ph2 = (const float *)narr_data(phase2), *am2 = (const float *)narr_data(amp2);
+        for (int64_t i = 0; i < w * h; i++) {
+            float *c = g.field_cells + i * 4;
+            c[0] = ph[i]; c[1] = am[i]; c[2] = ph2[i]; c[3] = am2[i];
+        }
+    } else for (int64_t i = 0; i < w * h; i++) { g.field_cells[i * 2] = ph[i]; g.field_cells[i * 2 + 1] = am[i]; }
+    g.field_n = w * h * (two ? 4 : 2);
     g.field_version++;
     float *f = g.ubo_map + UBO_SEA_FIELD;
     f[0] = (float)x0; f[1] = (float)z0; f[2] = (float)cell; f[3] = (float)omega;
-    fg[0] = (float)w; fg[1] = (float)h; fg[2] = (float)dx; fg[3] = (float)dz;
+    fg[0] = two ? -(float)w : (float)w; fg[1] = (float)h; fg[2] = (float)dx; fg[3] = (float)dz;
     return 1;
 }
 
@@ -4802,7 +4834,8 @@ int64_t sv_frame(void) {
     lamps_to_frame(F);
     g.ubo_map[UBO_WATER + 5] = g.water_mem ? 1.0f : 0.0f;
     if (g.field_cells && F->sfield_version != g.field_version) {
-        memcpy(F->sfield_map, g.field_cells, (size_t)g.field_n * 8);
+        if (sea_field_room(F, g.field_n)) memcpy(F->sfield_map, g.field_cells, (size_t)g.field_n * 4);
+        else g.ubo_map[UBO_SEA_FGRID] = 0.0f;   /* no memory for a crossing sea: the plain swell */
         F->sfield_version = g.field_version;
     }
     if (g.sea_cells && F->sea_version != g.sea_version) {

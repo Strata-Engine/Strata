@@ -17,6 +17,13 @@
 - Water moves only in loaded chunks; at the edge of the loaded world it
   waits.
 - Spray is a picture: it meets nothing and carries no water.
+- A crossing sea (`Strata.Waves.solve_crossing`) holds at most two wave
+  trains at a place. Behind a group of islands the water belongs to the last
+  island it passed, so some crossings are missed. Land that touches the edge
+  of the depth grid casts no crossing lee, nor does an island narrower than
+  half a wavelength. On a shelf wider than the island, or wider than three
+  wavelengths, part of the lee can be missed. The browser host does not draw
+  the refracted swell.
 - Particles meet the world only if their effect asks, and then as it was
   when they were born: a block placed or dug mid-flight is not seen, nor a
   chunk not yet loaded. They bounce once at most, and water, glass, thin

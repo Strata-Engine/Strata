@@ -48,6 +48,13 @@ height map of every level, so hills shade far and near ground, far valleys are
 darker than ridges, and water and wet ground reflect far hills. Off until
 called. In the viewer, `STRATA_FAR_LIGHT=1`; 2 draws the map.
 
+**Waves cross behind an island.** `Strata.Waves.solve_crossing` keeps both
+halves of a swell that wraps round an island, and `Strata.Render.set_sea_field`
+draws them added together; `Waves.height` and the rest give the same sea.
+`solve_sea` is unchanged. `Swell` has two new fields, `phase2` and `amp2`: code
+that builds one by hand gives them as empty arrays. Viewer scenes 163 and 164
+show it.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,

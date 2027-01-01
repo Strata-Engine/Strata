@@ -43,7 +43,7 @@ build gbuffer.frag tiles.glsl
 build gather.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl
 build light.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl reflect.glsl
 build composite.frag
-build water.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl reflect.glsl
+build water.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl reflect.glsl sea_swell.glsl
 build particle.vert fx.glsl tiles.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl
 build particle.frag fx.glsl tiles.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl
 build ui.vert
