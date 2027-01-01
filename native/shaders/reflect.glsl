@@ -53,7 +53,7 @@ vec3 reflected(vec3 at, vec3 dir, int skip_y) {
     vec3 hn = NORMALS[h.face];
     vec3 was = screen_of(u.prev_vp, hp);
     vec3 now = screen_of(u.vp, hp);
-    vec3 albedo = hit_color(h.cls);
+    vec3 albedo = tinted(hit_color(h.cls), h.tint);
     float vis = -1.0;
     if (u.vol.w > 0 && on_screen(was) && on_screen(now)) {
         vec4 om = texture(meta_prev, was.xy);
@@ -65,7 +65,7 @@ vec3 reflected(vec3 at, vec3 dir, int skip_y) {
     if (vis < 0.0) vis = sun_visible(hv, hn, u.sun.xyz);
     // the plain figures' shadow map, as on screen (the memory holds traced shadows only)
     if (u.fshadow.x > 0.5 && vis > 0.0) vis = min(vis, fig_shadow(hp, hn));
-    vec3 col = albedo * (u.sun_color.rgb * max(dot(hn, u.sun.xyz), 0.0) * vis + sky_flat(hn)) + (hit_emission(h.cls) + h.glow) * GLOW;
+    vec3 col = albedo * (u.sun_color.rgb * max(dot(hn, u.sun.xyz), 0.0) * vis + sky_flat(hn)) + (seen_emission(h) + h.glow) * GLOW;
     return fogged(col, hp);
 }
 

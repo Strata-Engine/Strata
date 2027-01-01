@@ -55,6 +55,12 @@ draws them added together; `Waves.height` and the rest give the same sea.
 that builds one by hand gives them as empty arrays. Viewer scenes 163 and 164
 show it.
 
+**A colour for one figure.** `Strata.Anim.tint`, `flash` and `clear_tint`
+colour one figure over its rig's palette. A flash fades to the tint by itself.
+Above half strength the figure glows a little, so a hit reads at night. Mirrors
+show it on traced figures. Colour changes no mark, hit or hash. In the viewer's
+match a fighter flashes when hit.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,

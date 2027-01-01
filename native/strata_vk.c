@@ -28,7 +28,7 @@
 /* Rewritten by build_shaders.sh whenever the shaders change: forge decides
  * whether to recompile this file from its text alone, not from the headers
  * it includes (GAPS S14). */
-#define STRATA_SHADERS_STAMP "e6da8563a3c5501f"
+#define STRATA_SHADERS_STAMP "0010f77c5f6608c1"
 #include "strata_shaders.h"
 #include "strata_particles.h"
 #include "strata_alloc.h"
@@ -83,7 +83,8 @@ typedef SaRange Range;
 /* One figure part as the figure pass draws it (std430, 32 bytes): its
  * origin in metres, flags (bit 0: the figure moved since the last frame),
  * and its rotation. */
-struct FigInst { float pos[3]; uint32_t flags; float rot[4]; };
+struct FigInst { float pos[3]; uint32_t flags; float rot[4]; };   /* 32 bytes; flags: bit 0 moved since the last frame, the rest its figure's colour (an_tint_word) */
+_Static_assert(sizeof(struct FigInst) == 32, "figquad.glsl reads instances of 32 bytes");
 
 typedef struct { float pos[4]; float rot[4]; int32_t dims[4]; float sphere[4]; } BodyRow;    /* std430, 64 bytes: low corner (metres), rotation, size and first word, bounding sphere (voxels) */
 typedef struct { int shaped, placed, shared; float pos[3], rot[4], seen_pos[3], seen_rot[4]; int32_t dims[3]; uint32_t first, nwords; float vs; } BodyRec;   /* vs: metres a voxel, 0 the world's */
@@ -1734,8 +1735,8 @@ static void on_resize(GLFWwindow *w, int width, int height) { (void)w; (void)wid
  *
  * Absent strata_anim.c, the weak definition below answers no parts, so a
  * game that draws but does not animate still links. */
-__attribute__((weak)) int an_x_draw_list(double blend, const int32_t **rig_part, const float **xf, const int32_t **flags) {
-    (void)blend; if (rig_part) *rig_part = NULL; if (xf) *xf = NULL; if (flags) *flags = NULL;
+__attribute__((weak)) int an_x_draw_list(double blend, const int32_t **rig_part, const float **xf, const int32_t **flags, const int32_t **tints) {
+    (void)blend; if (rig_part) *rig_part = NULL; if (xf) *xf = NULL; if (flags) *flags = NULL; if (tints) *tints = NULL;
     return 0;
 }
 
@@ -2047,7 +2048,7 @@ static uint32_t fig_hash(int32_t id) { uint32_t h = (uint32_t)id * 2654435761u; 
  * against the view, and each figure marked moving when its matrices differ
  * from last frame's (or it was not drawn then). */
 static void fig_shadow_prepare(Frame *F, int n, const int32_t *rp, const float *xf);
-static void fig_trace_prepare(int n, const int32_t *rp, const float *xf, const int32_t *fl);
+static void fig_trace_prepare(int n, const int32_t *rp, const float *xf, const int32_t *fl, const int32_t *tn);
 /* do the light modes cast rays this frame (2 to 8): else every figure is plain */
 static int fig_rays_on(void) { return g.light_mode >= 2 && g.light_mode <= 8; }
 static void fig_prepare(Frame *F) {
@@ -2058,11 +2059,11 @@ static void fig_prepare(Frame *F) {
     /* the sun the kernel follows figures' shadows into view by: none when no shadow is cast */
     const float *sun = g.ubo_map + 16;
     if (fig_rays_on() && sun[1] > 0.01f) an_x_draw_sun(sun[0], sun[1], sun[2]); else an_x_draw_sun(0.0, 0.0, 0.0);
-    const int32_t *rp = NULL, *fl = NULL; const float *xf = NULL;
-    int n = an_x_draw_list((double)fg.blend, &rp, &xf, &fl);
+    const int32_t *rp = NULL, *fl = NULL, *tn = NULL; const float *xf = NULL;
+    int n = an_x_draw_list((double)fg.blend, &rp, &xf, &fl, &tn);
     double t1 = glfwGetTime();
     fg.list_us = (t1 - t0) * 1e6;
-    if (n <= 0 || !rp || !xf || !fl || !F->finst_map) { fg.cpu_us = fg.list_us; return; }
+    if (n <= 0 || !rp || !xf || !fl || !tn || !F->finst_map) { fg.cpu_us = fg.list_us; return; }
     if (n > SV_FIG_INST) n = SV_FIG_INST;
     /* the view's six planes, from the view-projection's rows (OpenGL clip volume) */
     const float *m = g.ubo_map;
@@ -2118,19 +2119,19 @@ static void fig_prepare(Frame *F) {
         struct FigInst *o = &F->finst_map[fg.base[r] + fg.count[r]++];
         const float *x = xf + (size_t)i * 12;
         o->pos[0] = x[9]; o->pos[1] = x[10]; o->pos[2] = x[11];
-        o->flags = fg.moving[i] ? 1u : 0u;
+        o->flags = (uint32_t)tn[i] | (fg.moving[i] ? 1u : 0u);
         fig_mat_q(x, o->rot);
     }
     for (int t = 0; t < fg.ntouched; t++) fg.count[fg.touched[t]] = 0;
     fg.parts = kept;
-    fig_trace_prepare(n, rp, xf, fl);
+    fig_trace_prepare(n, rp, xf, fl, tn);
     fig_shadow_prepare(F, n, rp, xf);
     fg.cpu_us = (glfwGetTime() - t0) * 1e6;
 }
 /* Traced figures into the rays' list (design section 9): the first
  * SV_FIG_TRACED figures the draw list flags traced (bit 0), in light modes 2
  * to 8, each as a group row (a sphere round it all, its rig, where its parts'
- * rows start and how many) and a row per part with a shape (rig_shape),
+ * rows start and how many, its colour) and a row per part with a shape (rig_shape),
  * placed at the part's drawn pose: the grid's low corner in metres, its
  * rotation, its size and first word, its voxel size in pos.w (a group row
  * has -1 there). Those parts are marked placed and left out of the shadow
@@ -2142,7 +2143,7 @@ static void fig_prepare(Frame *F) {
  * samples every frame and lean on 2 past samples (w 1); and, if any of its
  * parts glows, what that glow lights above SV_GLOW_FLOOR (fig_glow), where
  * every term settles (w 0). bodies_to_frame appends them. */
-static void fig_trace_prepare(int n, const int32_t *rp, const float *xf, const int32_t *fl) {
+static void fig_trace_prepare(int n, const int32_t *rp, const float *xf, const int32_t *fl, const int32_t *tn) {
     memset(fg.placed, 0, (size_t)n);
     if (!fig_rays_on()) return;
     float scale = g.ubo_map[31] > 0.0f ? g.ubo_map[31] : 1.0f;
@@ -2194,7 +2195,7 @@ static void fig_trace_prepare(int n, const int32_t *rp, const float *xf, const i
             memset(gr, 0, sizeof *gr);
             gr->pos[3] = -1.0f;
             gr->rot[3] = 1.0f;
-            gr->dims[0] = first; gr->dims[1] = fg.tparts - first; gr->dims[2] = rig;
+            gr->dims[0] = first; gr->dims[1] = fg.tparts - first; gr->dims[2] = rig; gr->dims[3] = tn[i];
             for (int k = 0; k < 3; k++) gr->sphere[k] = c[k] / scale;
             gr->sphere[3] = sqrtf(rad2) / scale + 0.01f;
             fg.tgroups++;

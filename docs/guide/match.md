@@ -23,7 +23,8 @@ MARCH_PIN_MAIN=1 STRATA_SHORE=1 STRATA_COMBAT=1 STRATA_LIGHT=4 ./viewer/.march/b
 - **Keys**: Tab the table, Enter another match once one is won. Flight is off.
   More than 150 m from the field the match is paused.
 - A fighter is an entity (`Strata.Entities`) drawn as a figure (`Strata.Anim`)
-  the match places each frame; shots are flying entities; the rules are pure
+  the match places each frame, white for an instant when it is hit
+  (`Strata.Anim.flash`); shots are flying entities; the rules are pure
   March in `viewer/lib/combat.march`, the rest in `viewer/lib/match.march` and
   `match_hud.march`. `scripts/combat_check.sh` plays eleven scripted scenes
   hidden, each twice, and the gate runs it.
@@ -31,5 +32,4 @@ MARCH_PIN_MAIN=1 STRATA_SHORE=1 STRATA_COMBAT=1 STRATA_LIGHT=4 ./viewer/.march/b
 Not in it: melee for the player, fighters that keep clear of each other (one
 blocked by another sidesteps; one stuck 20 s is put back at a spawn point),
 enemies that dig or burn, fire
-that spreads, drowning, new sounds, a flash on a hit (waiting on a per-figure
-tint in the animation work).
+that spreads, drowning, new sounds.

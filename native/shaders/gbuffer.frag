@@ -4,7 +4,8 @@
 //   o_nm      r face (0..5) / 255, g (247 + level) / 255 for a chunk above level 0 (lit without the light volume's rays) else 0, b light class / 255, a corner shading 0..1;
 //             a turned surface (a body) has r 16..255 and g: its true normal, octahedral (light.frag decodes)
 // A figure (push constant flags bit 1) takes its colour, roughness and
-// emission from its rig's palette, not a texture or a light class:
+// emission from its rig's palette, not a texture or a light class, mixed with
+// the figure's own tint (figure.vert packs it in v_w1's top byte and v_face):
 //   o_albedo  rgb the palette colour, a = (moving << 6 | emission in 0..63) / 255, so below 0.5 (the world writes 1)
 //   o_nm      r, g its true normal (octahedral, always), b roughness 0..1, a corner shading
 layout(location = 0) in vec2 v_uv;
@@ -31,7 +32,9 @@ void main() {
         float focc = mix(mix(f0, f1, ff.x), mix(f2, f3, ff.x), ff.y) / 3.0;
         uvec2 pe = palette.e[v_w1 & 65535u];
         vec3 col = vec3(float(pe.x & 2047u) / 2047.0, float((pe.x >> 11) & 2047u) / 2047.0, float(pe.x >> 22) / 1023.0);
-        float em = float(pe.y >> 16) / 65535.0;
+        uint tint = (v_face & 0xFFFFFF00u) | (v_w1 >> 24);
+        col = tinted(col, tint);
+        float em = max(float(pe.y >> 16) / 65535.0, tint_glow(tint));
         uint code = (((v_w1 >> 24) & 1u) << 6) | uint(floor(em * 63.0 + 0.5));
         o_albedo = vec4(col, float(code) / 255.0);
         vec2 fe = oct_enc(qrot(v_rot, NORMALS[min(v_face & 7u, 5u)]));

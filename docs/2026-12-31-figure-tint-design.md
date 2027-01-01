@@ -1,6 +1,10 @@
 # A tint for each figure: design
 
-Status: proposed, not built. Date: 2026-12-31.
+Status: built, all of it (tint, flash, traced figures, the match's hit flash).
+Date: 2026-12-31. The images of its goldens (`figure-tint`, `-night`,
+`-mirror`) are still to be made on the Mac, and the GPU budget is unmeasured.
+Where the code differs from the text below, "As built" at the end says how.
+Rulings: `docs/animation-ledger.md`.
 Follows: `2026-11-11-animation-design.md`.
 
 ## Intent
@@ -119,3 +123,23 @@ Figures that are not traced cast only a shadow, which has no colour.
   flash should leave no trail. The emission is the exception: a glowing flash
   near a wall may linger for a few frames. If it shows, drop the emission to
   the figure's own pixels.
+
+## As built
+
+- **The mix.** Section 2's formula fades a white flash on an untinted figure
+  through grey, because the tint colour under it is black at strength 0. The
+  kernel folds the two layers exactly: with tint strength `t` and flash
+  strength `s`, `strength = 1 - (1 - t)(1 - s)` and
+  `colour = (tint * t * (1 - s) + flash * s) / strength`.
+- **Clearing.** `an_place` moves a figure and is called every frame, so it
+  must not clear the colour. `an_spawn` does.
+- **The shader.** No new output at location 8, and `quad.vert` is untouched:
+  the word fits in spare bits of `v_w1` (strength) and `v_face` (colour).
+  `cross.vert` and `loose.vert` share the fragment shader as well and would
+  have needed the output too.
+- **`FLASH_GLOW` is 0.15.** At 0.3 a white flash was a flat silhouette at
+  night and burnt out by day.
+- **The glow lights nothing.** Mirror rays see it. The rays that gather light
+  into the per-pixel memory do not, so a flash leaves no light on a wall.
+  They do take the tint's colour.
+- A seen figure's glow needs light mode 4 or up, as all emission does.

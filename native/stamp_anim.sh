@@ -9,5 +9,5 @@ if [ "$1" = "--check" ]; then
   grep -q "#define STRATA_ANIM_STAMP \"$h\"" strata_anim.c && exit 0
   echo "stale: native/strata_anim.c's STRATA_ANIM_STAMP does not match strata_anim.h; run native/stamp_anim.sh"; exit 1
 fi
-sed -i '' "s/^#define STRATA_ANIM_STAMP .*/#define STRATA_ANIM_STAMP \"$h\"/" strata_anim.c
+sed -i.bak "s/^#define STRATA_ANIM_STAMP .*/#define STRATA_ANIM_STAMP \"$h\"/" strata_anim.c && rm -f strata_anim.c.bak   # GNU and BSD sed both take this
 echo "stamp $h"
