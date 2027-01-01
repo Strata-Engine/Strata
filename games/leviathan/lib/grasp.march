@@ -1,0 +1,171 @@
+-- Grasp — the player's hand on the screen, and what it holds or has thrown.
+--
+-- The hand is a figure of its own, kept out of the realm: it points at the
+-- land under the pointer, from nearer the viewer so that it covers nothing
+-- of what it points at, and closes on what it picks up. Trees and boulders
+-- are blocks of the world until they are picked up; in the air they are
+-- figures made from the same shapes.
+mod Leviathan.Grasp do
+
+  needs IO.Foreign
+  needs Anim
+
+  alias Strata.Anim as GrA
+  alias Strata.Rig as GrR
+  alias Strata.Clip as GrC
+  alias Strata.Template as GrT
+  alias Strata.Math.Quat as GrQ
+  alias StrataHand.Pose as GrP
+  alias Leviathan.Folk as GrF
+  alias Leviathan.Rules as GrU
+
+  -- the rigs made so far and the figures standing, each by a number; of a figure, its rig, and the clip it plays
+  type GrFig = { gf_f : Int, gf_rig : Int, gf_clip : Int }
+  type GrShow = { gr_rigs : Map(Int, (Int, List(Int))), gr_figs : Map(Int, GrFig) }
+  -- a figure wanted: its number, its rig, where, turned how, which clip
+  type GrWant = { gw_id : Int, gw_rig : Int, gw_x : Float, gw_y : Float, gw_z : Float, gw_turn : (Float, Float, Float, Float), gw_clip : Int }
+
+  pfn lt(a : Int) do fn b -> a < b end
+
+  doc "Nothing shown yet."
+  fn show() : GrShow do { gr_rigs: Map.empty(), gr_figs: Map.empty() } end
+
+  -- typed, or its floats are garbage (GAPS S59); a turn is kept as four floats (GAPS S23)
+  pfn want(id : Int, rig : Int, x : Float, y : Float, z : Float, q : Strata.Math.Quat.Quat, clip : Int) : GrWant do
+    { gw_id: id, gw_rig: rig, gw_x: x, gw_y: y, gw_z: z, gw_turn: (GrQ.x(q), GrQ.y(q), GrQ.z(q), GrQ.w(q)), gw_clip: clip }
+  end
+
+  -- ── The hand ─────────────────────────────────────────────────────────────
+  doc "The hand pointing at a place on the land, or reaching for what is there when [open]."
+  fn pointing(v : StrataCommand.View.CmView, h : StrataHand.Grab.HgGrab, x : Float, y : Float, z : Float, open : Bool) : GrWant do
+    let size = GrP.size_for(v.cv_dist)
+    let thrown = h.hg_flick > 0.0
+    let q = GrP.turned(v.cv_yaw, if thrown do -0.35 else 0.12 end, h.hg_lean_x, h.hg_lean_z, v.cv_dist)
+    let up = GrP.voxel(size) *. 2.5
+    match GrP.pointing(q, size, x, y +. up, z) do (hx, hy, hz) -> want(0, 100 + size, hx, hy, hz, q, if thrown do 3 else if open do 0 else 1 end end) end
+  end
+  doc "The hand closed on top of a thing, whose top is at a place."
+  fn gripping(v : StrataCommand.View.CmView, h : StrataHand.Grab.HgGrab, x : Float, y : Float, z : Float) : GrWant do
+    let size = GrP.size_for(v.cv_dist)
+    let q = GrP.turned(v.cv_yaw, -0.15, h.hg_lean_x, h.hg_lean_z, v.cv_dist)
+    match GrP.gripping(q, size, x, y, z) do (hx, hy, hz) -> want(0, 100 + size, hx, hy, hz, q, 2) end
+  end
+  doc "How far a held thing reaches up from its middle, in metres."
+  fn tall(t : Leviathan.Loose.LoThing, shapes : List(Strata.Template.Template)) : Float do
+    if t.lo_what == 3 do 1.0
+    else match List.nth_opt(shapes, shape(t)) do
+      Some(s) -> int_to_float(GrT.t_sy(s)) *. 0.25
+      None -> 1.0
+    end end
+  end
+  pfn shape(t : Leviathan.Loose.LoThing) : Int do if t.lo_what == 1 do 12 + t.lo_look % 3 else t.lo_look end end
+
+  -- typed, or its floats are garbage (GAPS S59)
+  pfn hold(id : Int, x : Float, y : Float, z : Float, rad : Float) : StrataCommand.Hand.CmThing do { ct_id: id, ct_kind: 104, ct_x: x, ct_y: y, ct_z: z, ct_r: rad, ct_many: false } end
+  doc "The numbers trees and boulders are pointed at by begin here."
+  fn nodes_from() : Int do 10000000 end
+  doc "The trees and boulders about a place, to be pointed at: by the foot or the crown."
+  fn holds(r : Leviathan.Realm.Realm, shapes : List(Strata.Template.Template), x : Float, z : Float) : List(StrataCommand.Hand.CmThing) do
+    List.flat_map(List.filter(StrataLand.Nodes.near(r.rm_nodes, x, z, 14.0), fn n -> n.nd_kind < 2), fn n ->
+      let id = nodes_from() + n.nd_id
+      let y = StrataLand.Ground.y_at(r.rm_land, n.nd_x, n.nd_z)
+      let high = match List.nth_opt(shapes, Leviathan.Look.shape_of(r.rm_land, n)) do
+        Some(s) -> int_to_float(GrT.t_sy(s)) *. 0.5
+        None -> 4.0
+      end
+      if n.nd_kind == 1 do [hold(id, n.nd_x, y +. high *. 0.5, n.nd_z, 1.8)]
+      else [hold(id, n.nd_x, y +. 1.0, n.nd_z, 1.2), hold(id, n.nd_x, y +. high *. 0.65, n.nd_z, 1.7)] end)
+  end
+
+  -- ── What is off the ground ───────────────────────────────────────────────
+  doc "The figure of a thing at a place: a tree, a boulder, or a person of a people and a side. One in the hand hangs from it and sways with it; one thrown tumbles over the way it goes."
+  fn loose(t : Leviathan.Loose.LoThing, people : Int, side : Int, at : (Float, Float, Float), held : Option(StrataHand.Grab.HgGrab), yaw : Float) : GrWant do
+    let b = t.lo_body
+    let id = 1 + t.lo_what * 1000000 + t.lo_id
+    let rig = if t.lo_what == 3 do 1000 + (people * 6 + side + 1) * 4 + t.lo_look % 4 else shape(t) end
+    let q = match held do
+      Some(h) ->
+        let lean = Math.max_float(-0.7, Math.min_float(0.7, 0.02 *. Math.sqrt(h.hg_lean_x *. h.hg_lean_x +. h.hg_lean_z *. h.hg_lean_z)))
+        GrQ.mul(over(h.hg_lean_x, h.hg_lean_z, lean), GrQ.from_axis_angle(0.0, 1.0, 0.0, if t.lo_what == 3 do yaw +. 3.14159 else 0.0 end))
+      None -> over(b.hb_vx, b.hb_vz, t.lo_turn *. 2.2)
+    end
+    match at do (x, y, z) ->
+      -- a person's figure stands on its feet
+      match if t.lo_what == 3 do Strata.Math.Vec3.y(GrQ.rotate(q, Strata.Math.Vec3.new(0.0, 1.0, 0.0))) else 0.0 end do up -> want(id, rig, x, y -. up, z, q, 0) end
+    end
+  end
+  -- tipped over the way (vx, vz) points, by an angle
+  pfn over(vx : Float, vz : Float, by_ : Float) : Strata.Math.Quat.Quat do
+    let v = Math.sqrt(vx *. vx +. vz *. vz)
+    if v < 0.001 do GrQ.identity() else GrQ.from_axis_angle(vz /. v, 0.0, 0.0 -. vx /. v, by_) end
+  end
+
+  -- ── Rigs ─────────────────────────────────────────────────────────────────
+  -- 0 to 99 the shapes of trees and boulders, 100 and on the hand by its size, 1000 and on villagers by people, side and look
+  pfn made(n : Int, shapes : List(Strata.Template.Template)) : (Strata.Rig.Rig, List(Strata.Clip.Clip)) do
+    if n >= 1000 do match GrF.rig((n - 1000) / 24, -1, n % 4, GrU.colour((n - 1000) / 4 % 6 - 1), GrF.metal(-1)) do g -> (g, [flailing(g)]) end
+    else if n >= 100 do match GrP.rig(n - 100, GrU.colour(0)) do g -> (g, GrP.clips(g)) end
+    else match block(n, shapes) do g -> (g, [GrC.new(g, 1.0, true)]) end end end
+  end
+  -- arms and legs going every way (the parts of `Leviathan.Folk`: 2 and 3 the arms, 4 and 5 the legs)
+  pfn flailing(g : Strata.Rig.Rig) : Strata.Clip.Clip do
+    let c = List.fold_left([(4, 46.0, 0.0), (5, 46.0, 0.5), (1, 12.0, 0.2)], GrC.new(g, 0.5, true), fn (a, e) -> match e do (p, d, ph) -> GrC.swing(a, p, 1.0, 0.0, 0.0, d, 0.5, ph) end)
+    List.fold_left([(2, 0.0), (3, 1.0)], c, fn (a, e) -> match e do (p, one) ->
+      List.fold_left([(0.0, -2.9), (0.125, -2.3), (0.25, -2.9), (0.375, -2.1), (0.5, -2.9)], a, fn (k, w) -> match w do (t, d) -> GrC.turn(k, p, t, GrQ.from_axis_angle(1.0, 0.0, 0.0, d +. one *. 0.3), GrC.smooth()) end) end)
+  end
+  -- a shape as one part, its blocks' colours for a palette, about its middle
+  pfn block(n : Int, shapes : List(Strata.Template.Template)) : Strata.Rig.Rig do
+    match List.nth_opt(shapes, n) do
+      None -> GrR.new(0.5)
+      Some(t) ->
+        let ids = GrT.t_ids(t)
+        let size = GrT.t_sx(t) * GrT.t_sy(t) * GrT.t_sz(t)
+        let grid = List.fold_left(List.range(0, size), NativeArray.make_u8(size, 0), fn (a, i) -> NativeArray.set_u8(a, i, NativeArray.get_i32(ids, i)))
+        let used = List.fold_left(List.range(0, size), Nil, fn (a, i) -> match NativeArray.get_i32(ids, i) do k -> if k == 0 || List.member(a, k) do a else Cons(k, a) end end)
+        let r0 = List.fold_left(used, GrR.new(GrT.t_voxel_size(t)), fn (r, k) -> match Leviathan.Look.tone(k) do (x, y, z) -> GrR.colour(r, k, x, y, z, 0.95, 0.0) end)
+        match GrR.part(r0, -1, 0.0, 0.0, 0.0, GrT.t_sx(t), GrT.t_sy(t), GrT.t_sz(t)) do (r1, p) ->
+          GrR.anchor(GrR.with_grid(r1, p, grid), p, int_to_float(GrT.t_sx(t)) *. 0.5, int_to_float(GrT.t_sy(t)) *. 0.5, int_to_float(GrT.t_sz(t)) *. 0.5) end
+    end
+  end
+  pfn rig(s : GrShow, a : Strata.Anim.Anim, r : Strata.Render.Render, n : Int, shapes : List(Strata.Template.Template)) : (GrShow, Strata.Anim.Anim, Strata.Render.Render, (Int, List(Int))) do
+    match Map.get(s.gr_rigs, n, lt) do
+      Some(g) -> (s, a, r, g)
+      None -> match made(n, shapes) do (g, clips) -> match GrA.finish_rig(a, g) do (a1, id) ->
+        match List.fold_left(clips, (a1, Nil), fn (acc, c) -> match acc do (x, ids) -> match GrA.finish_clip(x, c) do (y, i) -> (y, Cons(i, ids)) end end) do (a2, ids) ->
+          let held = (id, List.reverse(ids))
+          ({ s with gr_rigs: Map.insert(s.gr_rigs, n, held, lt) }, a2, Strata.Render.refresh_rig(r, a2, id), held) end end end
+    end
+  end
+
+  doc "Put the figures wanted where they should be, and take the others away; poses change over [fade] seconds. Before the scene's own frame, which moves time on for all of them."
+  fn frame(s0 : GrShow, a0 : Strata.Anim.Anim, r0 : Strata.Render.Render needs c, shapes : List(Strata.Template.Template), ws : List(GrWant), fade : Float) : ((GrShow, Strata.Anim.Anim, Strata.Render.Render) needs c) do
+    match List.fold_left(ws, (s0, a0, r0, Map.empty()), fn (acc, w) -> match acc do (s, a, r, out) -> one(s, a, r, out, w, shapes, fade) end) do (s, a, r, figs) ->
+      let a1 = Map.fold(s.gr_figs, a, fn (x, k, f) -> match Map.get(figs, k, lt) do
+        Some(g) -> if g.gf_f == f.gf_f do x else GrA.remove(x, f.gf_f) end
+        None -> GrA.remove(x, f.gf_f)
+      end)
+      ({ s with gr_figs: figs }, a1, r)
+    end
+  end
+  pfn one(s0 : GrShow, a0 : Strata.Anim.Anim, r0 : Strata.Render.Render, out : Map(Int, GrFig), w : GrWant, shapes : List(Strata.Template.Template), fade : Float) : (GrShow, Strata.Anim.Anim, Strata.Render.Render, Map(Int, GrFig)) do
+    match rig(s0, a0, r0, w.gw_rig, shapes) do (s, a, r, (id, clips)) ->
+      let q = match w.gw_turn do (x, y, z, k) -> GrQ.normalize(Strata.Math.Quat.Quat(x, y, z, k)) end
+      let was = match Map.get(s.gr_figs, w.gw_id, lt) do
+        Some(f) -> if f.gf_rig == w.gw_rig do Some(f) else None end
+        None -> None
+      end
+      match was do
+        Some(f) ->
+          let a1 = GrA.place(a, f.gf_f, w.gw_x, w.gw_y, w.gw_z, q)
+          (s, if f.gf_clip == w.gw_clip do a1 else played(a1, f.gf_f, clips, w.gw_clip, fade) end, r, Map.insert(out, w.gw_id, { f with gf_clip: w.gw_clip }, lt))
+        None -> match GrA.spawn_at(a, id, w.gw_x, w.gw_y, w.gw_z, q) do (a1, f) -> (s, played(a1, f, clips, w.gw_clip, 0.0), r, Map.insert(out, w.gw_id, { gf_f: f, gf_rig: w.gw_rig, gf_clip: w.gw_clip }, lt)) end
+      end
+    end
+  end
+  pfn played(a : Strata.Anim.Anim, f : Int, clips : List(Int), n : Int, fade : Float) : Strata.Anim.Anim do
+    match List.nth_opt(clips, n) do
+      Some(c) -> GrA.play(a, f, 0, c, fade, 1.0, 1.0, -1, false)
+      None -> a
+    end
+  end
+end

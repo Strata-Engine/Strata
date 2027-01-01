@@ -18,6 +18,10 @@ mod Leviathan.Look do
   type LkPaint = LkPaint(StrataTiles.Paint.TlTile, Int)
   pfn one(pattern : String, r : Int, g : Int, b : Int) : LkPaint do LkPaint(LkTile.plain(pattern, (r, g, b)), 0) end
   pfn lit(pattern : String, r : Int, g : Int, b : Int, glow : Int) : LkPaint do LkPaint(LkTile.plain(pattern, (r, g, b)), glow) end
+  -- How many paints there are. Every column of land asks this, so it is written
+  -- down and not counted; a test compares the two.
+  doc "How many paints there are."
+  fn many() : Int do 74 end
   pfn paints() : List(LkPaint) do
     [one("rock", 124, 120, 114),   -- 1 stone
      one("earth", 112, 82, 54),   -- 2 earth
@@ -103,12 +107,14 @@ mod Leviathan.Look do
   end
   -- a block's textures: top, bottom, sides
   pfn faces(id : Int) : (Int, Int, Int) do
-    let s = List.length(paints()) + 2
+    let s = many() + 2
     if id == 3 do (3, 2, s) else if id == 7 do (7, 2, s + 1) else if id == 8 do (8, 2, s + 2) else if id == 6 do (6, 1, s + 3)
     else if id == 11 do (11, 2, 2) else if id == 13 do (s + 4, s + 4, 13) else if id == 18 do (s + 5, s + 5, 18) else (id, id, id) end end end end end end end
   end
+  doc "The paints, counted: this must be `many`."
+  fn counted() : Int do List.length(paints()) end
   doc "The sea's block when full: the last of the water's eight depths, which follow the paints."
-  fn sea_block() : Int do List.length(paints()) + 8 end
+  fn sea_block() : Int do many() + 8 end
   doc "The light of a side's shrines."
   fn light(side : Int) : Int do LkH.light(side) end
   doc "The cloth of a side."
@@ -126,7 +132,7 @@ mod Leviathan.Look do
         let bb = match c do (_, _, v) -> v end
         added(r, if glow > 0 do LkB.with_material(LkB.with_emission(d, rr, gg, bb, glow), 200, glow * 16) else d end)
     end)
-    let n = List.length(paints()) + 1
+    let n = many() + 1
     let water = LkB.with_material(LkB.with_faces(LkB.with_collide(LkB.with_layer(LkB.with_opacity(LkB.def(), Strata.Blocks.SeeThrough), Strata.Blocks.Translucent), false), n, n, n), 10, 0)
     match LkB.register_fluid(r1, water) do
       Ok((r2, _)) -> r2
@@ -263,9 +269,21 @@ mod Leviathan.Look do
           if k < 2 && !wet || k >= 2 && LkG.height(g, x, z) > g.gd_sea + 4 do None else Some(LkCol(t, x - LkT.t_sx(t) / 2, y, z - LkT.t_sz(t) / 2)) end
       end)
   end
+  doc "The number of a node's shape. A tree's is its grove's, by where it grows; one that was carried keeps the shape it had, as a look of 100 and more."
+  fn shape_of(g : StrataLand.Ground.LdGround, n : StrataLand.Nodes.LdNode) : Int do
+    if n.nd_kind == 1 do 12 + n.nd_look % 3 else if n.nd_kind == 2 do 15 + n.nd_look % 3 else if n.nd_look >= 100 do n.nd_look - 100 else grove(g, n.nd_x, n.nd_z) * 3 + n.nd_look % 3 end end end
+  end
+  doc "A block's colour as light (0 to 1, linear)."
+  fn tone(id : Int) : (Float, Float, Float) do
+    let to = fn v -> match int_to_float(v) /. 255.0 do u -> u *. u end
+    match List.nth_opt(paints(), id - 1) do
+      Some(LkPaint(t, _)) -> match t.tl_main do (r, g, b) -> (to(r), to(g), to(b)) end
+      None -> (0.5, 0.5, 0.5)
+    end
+  end
   doc "The shape a node has, and the voxel its box starts at on this ground."
   fn node_at(shapes_ : List(Strata.Template.Template), g : StrataLand.Ground.LdGround, n : StrataLand.Nodes.LdNode) : Option((Strata.Template.Template, Int, Int, Int)) do
-    match List.nth_opt(shapes_, if n.nd_kind == 0 do grove(g, n.nd_x, n.nd_z) * 3 + n.nd_look % 3 else (if n.nd_kind == 2 do 15 else 12 end) + n.nd_look % 3 end) do
+    match List.nth_opt(shapes_, shape_of(g, n)) do
       None -> None
       Some(t) ->
         let x = LkG.voxel(g, n.nd_x)
@@ -273,7 +291,7 @@ mod Leviathan.Look do
         Some((t, x - LkT.t_sx(t) / 2, LkG.height(g, x, z) - (if n.nd_kind == 1 do 1 else 0 end), z - LkT.t_sz(t) / 2))
     end
   end
-  doc "The block edits that stand a node up, or take it away: only its own voxels, and never the ground's."
+  doc "The block edits that stand a node up, or take it away: only its own voxels, with the ground left whole."
   fn node_cells(shapes_ : List(Strata.Template.Template), g : StrataLand.Ground.LdGround, n : StrataLand.Nodes.LdNode, there : Bool) : List((Int, Int, Int, Int)) do
     match node_at(shapes_, g, n) do
       None -> Nil
@@ -288,7 +306,10 @@ mod Leviathan.Look do
             let x = ox + i % sx
             let y = oy + i / sx % sy
             let z = oz + i / (sx * sy)
-            if y < LkG.height(g, x, z) do None else Some((x, y, z, if there do id else 0 end)) end
+            let h = LkG.height(g, x, z)
+            if y >= h do Some((x, y, z, if there do id else 0 end))
+            -- on a slope the world was made with its foot in the ground: the ground goes back
+            else if there do None else Some((x, y, z, LkG.block(h, y, LkG.sea_at(g, x, z), LkG.skin(g, x, z), surface, 2, 1, sea_block()))) end end
           end)
     end
   end
