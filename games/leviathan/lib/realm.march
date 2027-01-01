@@ -15,17 +15,20 @@ mod Leviathan.Realm do
   alias StrataCreature.Mind as RmC
   alias StrataCreature.Body as RmB
   alias StrataTech.Study as RmS
+  alias Leviathan.Culture as RmU
   alias StrataTech.Tree as RmT
   alias Leviathan.Rules as RmR
   alias StrataWorks as RmK
 
-  type RmGod = { go_id : Int, go_nature : Int, go_out : Bool, go_study : StrataTech.Study.TcState, go_perks : StrataTowns.TwPerks }
+  type RmGod = { go_id : Int, go_people : Int, go_nature : Int, go_out : Bool, go_study : StrataTech.Study.TcState, go_perks : StrataTowns.TwPerks }
   type RmHold = { ho_town : Int, ho_side : Int, ho_time : Float }
   -- a meteor or a quake still to come: (what, x, z, seconds, whose)
   type RmDue = { du_what : Int, du_x : Float, du_z : Float, du_left : Float, du_god : Int }
   type Realm = { rm_seed : Int, rm_half : Float, rm_land : StrataLand.Ground.LdGround, rm_ways : StrataLand.Ways.LdWays, rm_nodes : StrataLand.Nodes.LdNodes,
                  rm_towns : StrataTowns.TwState, rm_army : StrataArmy.Field.ArField, rm_faith : StrataFaith.FaState, rm_minds : List(StrataCreature.Mind.CrMind), rm_gods : List(RmGod), rm_tree : StrataTech.Tree.TcTree,
-                 rm_next : Int, rm_time : Float, rm_tick : Int, rm_won : Int, rm_holds : List(RmHold), rm_due : List(RmDue), rm_shows : List(RmShow) }
+                 rm_next : Int, rm_time : Float, rm_tick : Int, rm_won : Int, rm_holds : List(RmHold), rm_due : List(RmDue), rm_shows : List(RmShow),
+                 -- the people of each village, by its id: theirs whoever rules it
+                 rm_peoples : List((Int, Int)) }
   -- what there is to show
   type RmShow = RsLand(List(StrataLand.Ground.LdChange)) | RsNode(StrataLand.Nodes.LdNode, Bool) | RsPlace(StrataTowns.TwPlace, Float) | RsBurst(Int, Float, Float, Float) | RsShot(Int, Float, Float, Float, Float) | RsSay(Int, String) | RsRoar(Int)
 
@@ -33,15 +36,15 @@ mod Leviathan.Realm do
   fn beast_id(god : Int) : Int do 900000 + god end
 
   -- ── Making one ───────────────────────────────────────────────────────────
-  doc "A map from a seed, [side] metres across, with [rivals] rival gods and some villages that follow none; the player is god 0 and has species [body]."
-  fn make(seed : Int, side : Float, rivals : Int, body : Int) : Realm do
+  doc "A map from a seed, [side] metres across, with [rivals] rival gods and some villages that follow none; the player is god 0, has species [body] and begins with people [people]."
+  fn make(seed : Int, side : Float, rivals : Int, body : Int, people : Int) : Realm do
     let gods = rivals + 1
     let free = 1 + gods + (if side > 400.0 do 2 else 0 end)
     let g0 = RmG.make(RmG.rivers(RmG.shape(seed, side, gods + free), if side > 400.0 do 3 else 2 end))
     let ns = RmN.outcrops(RmN.woods(RmN.empty(), g0, 0, 6, 28.0, 30.0, 0.42), g0, 1, 3, 260.0, 4, 26.0, 48.0)
     let r0 = { rm_seed: seed, rm_half: RmG.half(g0), rm_land: g0, rm_ways: RmW.make(g0), rm_nodes: ns, rm_towns: StrataTowns.start(RmR.buildings(), 1000000, seed), rm_army: RmA.field(RmR.soldiers(), seed),
-      rm_faith: StrataFaith.start(gods, 60.0), rm_minds: Nil, rm_gods: List.map(List.range(0, gods), fn i -> { go_id: i, go_nature: RmR.nature(i, seed), go_out: false, go_study: RmS.start(), go_perks: StrataTowns.plain() }),
-      rm_tree: RmR.tree(), rm_next: 200000, rm_time: 0.0, rm_tick: 0, rm_won: -2, rm_holds: Nil, rm_due: Nil, rm_shows: Nil }
+      rm_faith: StrataFaith.start(gods, 60.0), rm_minds: Nil, rm_gods: List.map(List.range(0, gods), fn i -> { go_id: i, go_people: (people + i) % RmU.count(), go_nature: RmR.nature(i, seed), go_out: false, go_study: RmS.start(), go_perks: StrataTowns.plain() }),
+      rm_tree: RmR.tree(), rm_next: 200000, rm_time: 0.0, rm_tick: 0, rm_won: -2, rm_holds: Nil, rm_due: Nil, rm_shows: Nil, rm_peoples: Nil }
     let homes = far_apart(g0.gd_sites, gods)
     let others = List.filter(g0.gd_sites, fn s -> !List.any(homes, fn h -> same_spot(h, s)))
     let r1 = List.fold_left(List.enumerate(homes), r0, fn (r, p) -> match p do (i, (x, z)) -> settle(r, i, i, x, z, 9, [2, 1, 1]) end)
@@ -72,9 +75,14 @@ mod Leviathan.Realm do
       Some((s, _)) -> far_go(sites, n - 1, Cons(s, have))
     end end
   end
-  pfn settle(r : Realm, id : Int, god : Int, x : Float, z : Float, people : Int, with_ : List(Int)) : Realm do
-    match StrataTowns.found(r.rm_towns, r.rm_land, id, god, RmR.village(id, r.rm_seed), x, z, people, with_) do
-      (ts, evs) -> town_events({ r with rm_towns: ts, rm_faith: StrataFaith.town(r.rm_faith, id, god, x, z, people) }, evs)
+  pfn settle(r0 : Realm, id : Int, whose : Int, x : Float, z : Float, people : Int, with_ : List(Int)) : Realm do
+    let who = match god(r0, whose) do
+      Some(g) -> g.go_people
+      None -> (Strata.Seed.cell(r0.rm_seed, 613, id, 0, 0) / 64) % RmU.count()
+    end
+    let r = { r0 with rm_peoples: Cons((id, who), r0.rm_peoples) }
+    match StrataTowns.found(r.rm_towns, r.rm_land, id, whose, RmU.village(who, id, r.rm_seed), x, z, people, with_) do
+      (ts, evs) -> town_events({ r with rm_towns: ts, rm_faith: StrataFaith.town(r.rm_faith, id, whose, x, z, people) }, evs)
     end
   end
   pfn hatch(r : Realm, god : Int, body : Int, x : Float, z : Float) : Realm do
@@ -119,6 +127,20 @@ mod Leviathan.Realm do
       None -> false
     end end
   end
+  doc "The people of a village, as Leviathan.Culture numbers them."
+  fn people_of(r : Realm, town : Int) : Int do
+    match List.find(r.rm_peoples, fn p -> Tuple.first(p) == town) do
+      Some((_, k)) -> k
+      None -> 0
+    end
+  end
+  doc "May a village train soldier kind [k]? Its god must know how, and a soldier of one people alone is trained only by them, from the Bronze age on."
+  fn may_train(r : Realm, t : StrataTowns.TwTown, k : Int) : Bool do
+    match RmU.whose(k) do
+      Some(who) -> people_of(r, t.tw_id) == who && era(r, t.tw_side) >= 1
+      None -> may_raise(r, t.tw_side, k)
+    end
+  end
   doc "Do two sides fight? Every god's side fights every other; those who follow none are fought only when told to."
   fn foes(a : Int, b : Int) : Bool do a != b && a >= 0 && b >= 0 end
   pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
@@ -137,7 +159,7 @@ mod Leviathan.Realm do
   fn recruit(r : Realm, town : Int, k : Int) : (Realm, String) do
     match (StrataTowns.town(r.rm_towns, town), List.nth_opt(r.rm_army.af_kinds, k)) do
       (Some(t), Some(d)) ->
-        if !may_raise(r, t.tw_side, k) do (r, "your people must learn it first")
+        if !may_train(r, t, k) do (r, if Option.is_some(RmU.whose(k)) do "only its own people can be that, from the Bronze age on" else "your people must learn it first" end)
         else if !StrataTowns.has_use(r.rm_towns, town, 5) do (r, t.tw_name ++ " has no war yard")
         else match StrataTowns.order(r.rm_towns, town, k, RmR.good(d.ak_goods, "food"), RmR.good(d.ak_goods, "wood"), RmR.good(d.ak_goods, "ore"), d.ak_time) do
           (ts, ok) -> if ok do ({ r with rm_towns: ts }, "") else (r, t.tw_name ++ " cannot spare the goods or the people") end
@@ -296,7 +318,7 @@ mod Leviathan.Realm do
   end
   pfn perks(r : Realm, side : Int) : StrataTowns.TwPerks do
     match god(r, side) do
-      Some(g) -> g.go_perks
+      Some(g) -> RmU.gifted(g.go_perks, g.go_people)
       None -> StrataTowns.plain()
     end
   end

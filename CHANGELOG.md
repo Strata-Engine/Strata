@@ -13,6 +13,10 @@ ground; leviathans pound walls or step over them, and cannot cross deep water un
 its saves from before are refused. `LdGround`, `LdShape`, `LdWays` and
 `LdWalker` have new fields.
 
+**Four peoples in Leviathan.** Gods and villages belong to one of four peoples,
+each with its own village names, gift and soldier. A village keeps its people
+when it is taken.
+
 **Text after a window is opened again.** A game that closed its window and
 opened another drew no text in the second one. It does now.
 

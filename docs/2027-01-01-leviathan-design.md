@@ -107,6 +107,25 @@ When a saved type changes shape, raise `version` in `lib/saves.march`. Older
 files are then refused with a message. Kinds of soldier and building are kept
 as numbers, so add new ones at the end of their lists.
 
+## Peoples
+
+There are four peoples (`Leviathan.Culture`): Ashkar of the highlands, Ixim of
+the forests, Sumari of the marshes and Oruk of the steppe. The player picks
+one, each rival has the next, and villages that follow no god have one by the
+map's seed.
+
+| People | Gift to all their god's villages | Soldier of their own |
+|---|---|---|
+| Ashkar | builds faster, stands longer | guard: long reach, ruins riders |
+| Ixim | learns faster | jaguar warrior: quick, hits hard, unarmoured |
+| Sumari | richer fields | net thrower: holds leviathans, brings riders down |
+| Oruk | grows faster | horse archer: shoots from the saddle, weak when caught |
+
+A village keeps its people whoever rules it, and only they can train their own
+soldier, from the Bronze age on. So which village to take is a choice, and a
+god with many peoples has a richer army. The gift goes by the god's own
+people, not the village's, so it does not change as villages change hands.
+
 ## Defences
 
 Walls, gates, ditches, banks and stakes are made of square pieces 6 m across.
