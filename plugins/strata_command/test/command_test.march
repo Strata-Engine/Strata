@@ -10,6 +10,7 @@ mod StrataCommand.Test.Command do
   alias StrataCommand.View as CtV
   alias StrataCommand.Hand as CtH
   alias StrataCommand.Form as CtF
+  alias StrataCommand.Array as CtA
 
   pfn flat(_x : Float, _z : Float) : Float do 0.0 end
   pfn v0() : StrataCommand.View.CmView do CtV.step(CtV.view(10.0, -20.0, 60.0, 200.0), 0.0, 0.0, 0.0, 0.0, None, false, 1280.0, 800.0, 0.016, flat) end
@@ -147,6 +148,61 @@ mod StrataCommand.Test.Command do
             None -> 0.0
           end
           Test.assert_true(z(2) > z(1) && z(3) > z(4) && x(2) > x(3) && x(4) > x(1), "front rank ahead, sides kept")
+      end
+    end
+  end
+
+  -- roles in these tests: 0 foot, 1 bows, 2 riders, 3 spears who can stand in for foot
+  pfn body(id : Int, kind : Int, x : Float, z : Float) : StrataCommand.Array.CmBody do { mb_id: id, mb_kind: kind, mb_roles: if kind == 3 do [3, 0] else [kind] end, mb_x: x, mb_z: z, mb_wide: 8.0, mb_deep: 4.0 } end
+  pfn found(ss : List(StrataCommand.Array.CmStand), id : Int) : (Float, Float) do
+    match List.find(ss, fn s -> s.ms_id == id) do
+      Some(s) -> (s.ms_x, s.ms_z)
+      None -> (999.0, 999.0)
+    end
+  end
+  pfn same(a : (Float, Float), b : (Float, Float)) : Bool do match (a, b) do ((ax, az), (bx, bz)) -> Math.abs(ax -. bx) < 0.01 && Math.abs(az -. bz) < 0.01 end end
+
+  describe "Array" do
+    test "a front drawn with the right button: where, which way, how wide, and only with something picked" do
+      let drag = [(Nil, [1], (500.0, 400.0)), (Nil, [1], (600.0, 400.0)), (Nil, [1], (800.0, 400.0)), (Nil, Nil, (800.0, 400.0))]
+      match feed(CtH.pick(CtH.hand(), [1]), input(), drag) do
+        (_, es) -> match List.filter_map(es, fn e -> CtH.line_parts(e)) do
+          Cons((a, b), Nil) -> match CtH.front(a, b) do
+            (x, z, yaw, wide) ->
+              -- drawn from left to right in the window, they face away from the one who drew it
+              match CtV.eye(v0()) do (ex, _, ez) -> Test.assert_true(wide > 5.0 && (x -. ex) *. Math.sin(yaw) +. (z -. ez) *. Math.cos(yaw) > 0.0, "facing away") end
+          end
+          _ -> Test.assert_true(false, "one front")
+        end
+      end
+      match feed(CtH.pick(CtH.hand(), [1]), input(), [([342, 54], Nil, (1.0, 1.0)), (Nil, Nil, (1.0, 1.0)), ([342, 341, 55], Nil, (1.0, 1.0))]) do
+        (h, es) -> Test.assert_eq(([(6, false, 6), (6, true, 7)], [1]), (List.map(es, fn e -> match CtH.event_parts(e) do (k, _, _, _, _, keep, n) -> (k, keep, n) end), h.ch_picked), "alt and a number: a formation, and the picked stay")
+      end
+    end
+    test "rows: foot in front, bows behind, riders on both wings" do
+      let p = CtA.plan("Line", [CtA.row([0, 3], false, 0.0, -1), CtA.row([1], false, 0.0, 4), CtA.row([2], true, 2.0, -1)])
+      let bs = [body(1, 0, 0.0, 0.0), body(2, 1, 3.0, 9.0), body(3, 2, 20.0, 0.0), body(4, 2, -20.0, 0.0), body(5, 0, 5.0, 0.0), body(6, 3, 9.0, 1.0)]
+      let ss = CtA.draw_up(p, bs, 100.0, 50.0, 0.0, 2.0, 0.0)
+      Test.assert_true(same(found(ss, 5), (100.0, 50.0)) && Tuple.first(found(ss, 1)) < 91.0 && Tuple.first(found(ss, 6)) > 109.0, "the foot keep their order")
+      Test.assert_true(Tuple.second(found(ss, 2)) < 45.0 && Tuple.first(found(ss, 3)) > 115.0 && Tuple.first(found(ss, 4)) < 85.0, "bows behind, a rider on each side he came from")
+      let drawn = CtA.draw_up(p, bs, 100.0, 50.0, 0.0, 2.0, 56.0)
+      Test.assert_true(Math.abs(Tuple.first(found(drawn, 6)) -. Tuple.first(found(drawn, 1)) -. 36.0) < 0.1, "twice as wide a front")
+    end
+    test "an arrangement kept is set again: on the same army, turned, and on another one by role" do
+      let bs = [body(1, 0, 0.0, 10.0), body(2, 1, 0.0, 0.0), body(3, 2, -15.0, 5.0)]
+      let p = CtA.keep("Mine", bs, 0.0, fn id -> (0.0, 8.0, id, 1))
+      let again = CtA.draw_up(p, bs, 0.0, 10.0, 0.0, 2.0, 0.0)
+      Test.assert_true(same(found(again, 1), (0.0 +. 5.0, 10.0)) && same(found(again, 2), (5.0, 0.0)) && same(found(again, 3), (-10.0, 5.0)), "as it stood")
+      let turned = CtA.draw_up(p, bs, 0.0, 0.0, 1.5707963, 2.0, 0.0)
+      Test.assert_true(Tuple.first(found(turned, 2)) < -9.9 && Tuple.first(found(turned, 1)) > -0.1, "bows behind, whichever way it faces")
+      -- spears stand in for foot; a second body of bows has no place, and stands behind; nobody takes the riders' place
+      let other = [body(11, 3, 0.0, 0.0), body(12, 1, 5.0, 0.0), body(13, 1, 30.0, 0.0)]
+      let ss = CtA.draw_up(p, other, 0.0, 10.0, 0.0, 2.0, 0.0)
+      Test.assert_eq(3, List.length(ss), "all have a place")
+      Test.assert_true(same(found(ss, 11), (5.0, 10.0)) && Tuple.second(found(ss, 13)) < -3.0 || Tuple.second(found(ss, 12)) < -3.0, "by role, and the rest behind")
+      match StrataCommand.Saved.to_plan(StrataCommand.Saved.of_plan(p)) do
+        Some(q) -> Test.assert_true(Strata.Pack.encode(StrataCommand.Saved.of_plan(q)) == Strata.Pack.encode(StrataCommand.Saved.of_plan(p)) && q.mn_name == "Mine", "the same from a file")
+        None -> Test.assert_true(false, "read back")
       end
     end
   end
