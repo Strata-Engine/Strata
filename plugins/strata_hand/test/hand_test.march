@@ -1,0 +1,95 @@
+-- A press that is held picks up and a quicker one does not, a swing throws,
+-- thrown things skip, roll and stop, and the hand is where it points.
+mod StrataHand.Test.Hand do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataCommand.View as HtV
+  alias StrataHand.Grab as HtG
+  alias StrataHand.Flight as HtF
+  alias StrataHand.Pose as HtP
+
+  pfn flat(_x : Float, _z : Float) : Float do 0.0 end
+  pfn v0() : StrataCommand.View.CmView do HtV.step(HtV.view(10.0, -20.0, 60.0, 200.0), 0.0, 0.0, 0.0, 0.0, None, false, 1280.0, 800.0, 0.016, flat) end
+  -- frames of a twentieth of a second with the pointer at each x and the button down, over thing 7; the last one lets go if [off]
+  pfn go(xs : List(Float), off : Bool) : (List(Int), StrataHand.Grab.HgGrab, Float) do
+    let n = List.length(xs)
+    match List.fold_left(List.enumerate(xs), (Nil, HtG.hand(), 0.0), fn (acc, e) -> match (acc, e) do
+      ((did, h, v), (i, x)) -> match HtG.step(h, v0(), i == 0, !(off && i == n - 1), (x, 420.0), 7, 40.0, 0.05, flat) do (h2, k, _, vx, vz) -> (if k == 0 do did else Cons(k, did) end, h2, Math.max_float(v, Math.sqrt(vx *. vx +. vz *. vz))) end
+    end) do (did, h, v) -> (List.reverse(did), h, v) end
+  end
+  pfn ball() : StrataHand.Flight.HfFeel do { hf_pull: 20.0, hf_fastest: 40.0, hf_hops: 2, hf_least: 12.0, hf_steep: 1.0, hf_keep: 0.7, hf_rise: 0.4, hf_drag: 7.0 } end
+  pfn roll(b : StrataHand.Flight.HfBody, slope : Float, n : Int) : (Float, Int) do
+    match HtF.rolled(ball(), b, 1.0, 0.02, fn (x, _) -> x *. slope) do
+      None -> (b.hb_x, n)
+      Some(c) -> if n > 400 do (c.hb_x, n) else roll(c, slope, n + 1) end
+    end
+  end
+
+  describe "Grab" do
+    test "a quick click and a drag begun at once pick nothing up" do
+      match go([600.0, 600.0, 600.0], true) do (did, h, _) -> Test.assert_true(List.is_empty(did) && !HtG.holding(h), "a click") end
+      match go([600.0, 630.0, 660.0, 690.0, 720.0, 750.0], true) do (did, h, _) -> Test.assert_true(List.is_empty(did) && !HtG.holding(h), "a box") end
+    end
+    test "a press held still takes the thing, and letting go without moving may have been a click" do
+      match go([600.0, 600.0, 600.0, 600.0, 600.0, 600.0], false) do (did, h, _) ->
+        Test.assert_eq([1], did, "taken")
+        Test.assert_true(HtG.holding(h) && h.hg_id == 7, "held") end
+      match go([600.0, 600.0, 600.0, 600.0, 600.0, 600.0, 600.0], true) do (did, _, _) -> Test.assert_eq([1, 4], did, "a slow click") end
+    end
+    test "a stop before letting go puts it down, and a swing throws it" do
+      match go([600.0, 600.0, 600.0, 600.0, 600.0, 700.0, 800.0, 800.0, 800.0, 800.0, 800.0, 800.0, 800.0], true) do (did, h, _) ->
+        Test.assert_eq([1, 2], did, "put down")
+        Test.assert_true(!HtG.holding(h), "empty") end
+      match go([600.0, 600.0, 600.0, 600.0, 600.0, 640.0, 680.0, 720.0, 760.0], true) do (did, h, v) ->
+        Test.assert_eq([1, 3], did, "thrown")
+        Test.assert_true(v > 20.0 && v <= 40.01 && h.hg_flick > 0.0, "fast: " ++ float_to_string(v)) end
+    end
+  end
+
+  describe "Flight" do
+    test "a thrown body comes down, and skips only if it is low and fast" do
+      let b = HtF.thrown(0.0, 5.0, 0.0, 30.0, 0.0)
+      let far = List.fold_left(List.range(0, 200), b, fn (a, _) -> if a.hb_y < 0.0 do a else HtF.flown(ball(), a, 0.02) end)
+      Test.assert_true(far.hb_y < 0.0 && far.hb_x > 25.0 && far.hb_x < 80.0, "lands " ++ float_to_string(far.hb_x))
+      Test.assert_true(Option.is_some(HtF.hopped(ball(), { b with hb_vy: -10.0 }, 1.0)), "skips")
+      Test.assert_true(Option.is_none(HtF.hopped(ball(), { b with hb_vy: -40.0 }, 1.0)) && Option.is_none(HtF.hopped(ball(), { b with hb_hops: 2 }, 1.0)), "does not")
+    end
+    test "a lobbed body lands where it was meant to" do
+      let b = HtF.lobbed(ball(), 0.0, 14.0, 0.0, 50.0, 0.0, 20.0)
+      let t = 53.8516 /. 30.0
+      let e = HtF.flown(ball(), b, t)
+      Test.assert_true(Math.abs(e.hb_x -. 50.0) +. Math.abs(e.hb_y) +. Math.abs(e.hb_z -. 20.0) < 0.1, "there")
+    end
+    test "a round one rolls on and stops, further downhill, and not through a step" do
+      match HtF.rolling(ball(), { HtF.still(0.0, 1.0, 0.0) with hb_vx: 20.0, hb_vy: -9.0 }, 1.0) do
+        None -> panic("it did not roll")
+        Some(b) -> match (roll(b, 0.0, 0), roll(b, -0.2, 0)) do ((x, _), (down, _)) ->
+          Test.assert_true(x > 8.0 && x < 20.0, "level " ++ float_to_string(x))
+          Test.assert_true(down > x +. 4.0, "downhill " ++ float_to_string(down)) end
+      end
+      Test.assert_true(Option.is_none(HtF.rolled(ball(), { HtF.still(0.0, 1.0, 0.0) with hb_vx: 20.0, hb_rolls: true }, 1.0, 0.05, fn (x, _) -> if x > 0.5 do 2.0 else 0.0 end)), "a step")
+      Test.assert_true(Option.is_none(HtF.rolling({ ball() with hf_drag: 0.0 }, { HtF.still(0.0, 1.0, 0.0) with hb_vx: 20.0 }, 1.0)), "a flat thing")
+    end
+  end
+
+  describe "Pose" do
+    test "the hand is sound at every size, with a clip for each pose" do
+      let bad = List.filter(List.range(0, HtP.sizes()), fn i -> match HtP.rig(i, (0.1, 0.3, 0.9)) do r -> Strata.Rig.refused(r) > 0 || List.any(HtP.clips(r), fn c -> Strata.Clip.refused(c) > 0) || List.length(HtP.clips(r)) != 4 end)
+      Test.assert_eq(Nil, bad, Strata.Rig.why(HtP.rig(0, (0.1, 0.3, 0.9))))
+    end
+    test "it lies nearer the viewer than what it points at, so it does not cover it" do
+      let v = v0()
+      let q = HtP.turned(v.cv_yaw, 0.12, 0.0, 0.0, 60.0)
+      match HtP.pointing(q, HtP.size_for(60.0), 10.0, 0.0, -20.0) do (x, y, z) ->
+        match (HtV.to_window(v, 10.0, 0.0, -20.0), HtV.to_window(v, x, y, z)) do
+          (Some((ax, ay)), Some((bx, by_))) -> Test.assert_true(by_ > ay +. 15.0 && bx > ax +. 8.0, "below and to the right: " ++ float_to_string(bx -. ax) ++ ", " ++ float_to_string(by_ -. ay))
+          _ -> panic("out of sight")
+        end end
+    end
+  end
+end

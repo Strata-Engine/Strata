@@ -50,6 +50,9 @@ mod Leviathan do
   alias Leviathan.Signs as LvW
   alias Leviathan.Trails as LvT
   alias StrataCommand.Throw as LvTh
+  alias StrataHand.Grab as LvGr
+  alias Leviathan.Grasp as LvGs
+  alias Leviathan.Loose as LvL2
   alias StrataWeather.Sky as LvY
   alias Strata.Weather as LvAir
 
@@ -62,7 +65,9 @@ mod Leviathan do
                   -- the shape being drawn, the shapes there are, and which it looks like so far
                   lg_pen : StrataGesture.GsPen, lg_shapes : List(StrataGesture.GsShape), lg_guess : String, lg_trail : Leviathan.Trails.TrAir, lg_air : Strata.Weather.Weather,
                   -- a fireball in the hand, and its swing once the button is down
-                  lg_ball : Option((Float, Float, Float)), lg_swing : Option(StrataCommand.Throw.CmSwing) }
+                  lg_ball : Option((Float, Float, Float)), lg_swing : Option(StrataCommand.Throw.CmSwing),
+                  -- the hand: what it is doing, whether it is over something it can take, and the figures of it and of what it has thrown
+                  lg_grab : StrataHand.Grab.HgGrab, lg_over : Bool, lg_figs : Leviathan.Grasp.GrShow }
   -- what a scripted run is asked for: frames, seconds to warp, what to look at, from how far, which panel
   type LvScript = { ls_frames : Int, ls_warp : Int, ls_look : Int, ls_dist : Int, ls_show : Int, ls_cast : Int, ls_hour : Int, ls_save : Int }
 
@@ -306,7 +311,7 @@ mod Leviathan do
       Some(s0) ->
         let s = match p do (px, py) -> LvTh.on(s0, g.lg_view, px, py, dt) end
         if LvI.held(inp, "command.pick") do { g with lg_swing: Some(s), lg_ball: Some(LvTh.place(s)) }
-        else match (LvTh.place(s), LvTh.speed(s, Leviathan.Fireball.fastest())) do
+        else match (LvTh.place(s), LvTh.speed(s, (LvL2.feel(0)).hf_fastest)) do
           ((x, y, z), (vx, vz)) -> match LvM.throw(g.lg_realm, 0, x, Math.max_float(y, ground(x, z) +. 2.0), z, vx, vz) do
             (r, why) ->
               let g1 = { g with lg_realm: r, lg_ball: None, lg_swing: None }
@@ -314,6 +319,79 @@ mod Leviathan do
           end
         end end
     end end
+  end
+  -- the hand's part of a frame, when it is not at work on something else ([idle]): press on a tree, a boulder or one of the people and hold still, and it is taken
+  pfn grabbed(g0 : LvGame, inp : Strata.Input.Input, p : (Float, Float), free : Bool, idle : Bool, all : List(StrataCommand.Hand.CmThing), dt : Float, ground : Float -> Float -> Float) : LvGame do
+    let has = LvGr.holding(g0.lg_grab)
+    if g0.lg_hud.hv_menu || g0.lg_realm.rm_won > -2 || !has && Option.is_some(g0.lg_realm.rm_held) do { g0 with lg_realm: LvM.put_back(g0.lg_realm), lg_grab: LvGr.emptied(g0.lg_grab), lg_over: false }
+    -- it is gone from the hand
+    else if has && Option.is_none(g0.lg_realm.rm_held) do { g0 with lg_grab: LvGr.emptied(g0.lg_grab) }
+    else if has && (LvI.pressed(inp, "command.point") || !idle) do { g0 with lg_realm: LvM.put_down(g0.lg_realm), lg_grab: LvGr.emptied(g0.lg_grab) }
+    else
+      let over = if !free || !idle || has do -1 else match LvHand.under(g0.lg_view, p, all) do
+        Some(t) -> if t.ct_id >= LvGs.nodes_from() || t.ct_kind == 102 do t.ct_id else -1 end
+        None -> -1
+      end end
+      let most = match g0.lg_realm.rm_held do
+        Some(t) -> (LvL2.feel(t.lo_what)).hf_fastest
+        None -> 40.0
+      end
+      match LvGr.step(g0.lg_grab, g0.lg_view, idle && free && LvI.pressed(inp, "command.pick"), LvI.held(inp, "command.pick") && (idle || has), p, over, most, dt, ground) do
+        (h, did, id, vx, vz) ->
+          let g = { g0 with lg_grab: h, lg_over: over >= 0 }
+          if did == 1 do taken(g, id)
+          else if did == 2 do { g with lg_realm: LvM.put_down(g.lg_realm) }
+          else if did == 3 do { g with lg_realm: LvM.toss(g.lg_realm, vx, vz) }
+          -- a slow click: nothing is moved, and one of the people still shows their village
+          else if did == 4 do
+            let g1 = { g with lg_realm: LvM.put_back(g.lg_realm) }
+            if id >= LvGs.nodes_from() do g1 else picked({ g1 with lg_hand: LvHand.pick(g1.lg_hand, [id]) }, [id]) end
+          else if LvGr.holding(h) do followed(g, dt)
+          else g end end end end end
+      end
+    end end end
+  end
+  pfn taken(g : LvGame, id : Int) : LvGame do
+    let got = if id < LvGs.nodes_from() do LvM.lift_person(g.lg_realm, 0, id)
+      else match g.lg_grab.hg_at do
+        Some((x, _, z)) -> match List.find(LvN.near(g.lg_realm.rm_nodes, x, z, 30.0), fn n -> n.nd_id == id - LvGs.nodes_from()) do
+          Some(n) -> LvM.lift_node(g.lg_realm, 0, n)
+          None -> (g.lg_realm, "it is gone")
+        end
+        None -> (g.lg_realm, "it is gone")
+      end end
+    match got do (r, why) ->
+      -- the press was for the hand: it is neither a click nor a box
+      if why == "" do { g with lg_realm: r, lg_hand: { g.lg_hand with ch_down: None, ch_box: false } } else say({ g with lg_grab: LvGr.emptied(g.lg_grab) }, "You cannot lift that: " ++ why ++ ".") end
+    end
+  end
+  -- what is held comes after the pointer, a little behind it
+  pfn followed(g : LvGame, dt : Float) : LvGame do
+    match (g.lg_realm.rm_held, g.lg_grab.hg_at) do
+      (Some(t), Some((x, _, z))) ->
+        let k = Math.min_float(1.0, dt *. 16.0)
+        { g with lg_realm: LvM.carry(g.lg_realm, t.lo_body.hb_x +. (x -. t.lo_body.hb_x) *. k, t.lo_body.hb_z +. (z -. t.lo_body.hb_z) *. k) }
+      _ -> g
+    end
+  end
+  -- the figures of the hand, what it holds and what it has thrown
+  pfn figures(g : LvGame, shapes : List(Strata.Template.Template), part : Float, under : Option((Float, Float, Float))) : List(Leviathan.Grasp.GrWant) do
+    let r = g.lg_realm
+    let side = fn t -> match StrataTowns.Held.find(r.rm_towns, t.lo_id) do
+      Some((w, _)) -> w.tw_side
+      None -> -1
+    end
+    let yaw = g.lg_view.cv_yaw
+    let thrown = List.map(List.filter(r.rm_balls, fn t -> t.lo_what > 0), fn t -> LvGs.loose(t, side(t), LvS.midway(t, part), None, yaw))
+    let hand = match (r.rm_held, if g.lg_hud.hv_armed == 14 do g.lg_ball else None end, under) do
+      (Some(t), _, _) ->
+        let b = t.lo_body
+        [LvGs.loose(t, side(t), (b.hb_x, b.hb_y, b.hb_z), Some(g.lg_grab), yaw), LvGs.gripping(g.lg_view, g.lg_grab, b.hb_x, b.hb_y +. LvGs.tall(t, shapes), b.hb_z)]
+      (None, Some((x, y, z)), _) -> [LvGs.gripping(g.lg_view, g.lg_grab, x, y +. 2.0, z)]
+      (None, None, Some((x, y, z))) -> if g.lg_hud.hv_menu do Nil else [LvGs.pointing(g.lg_view, g.lg_grab, x, y, z, g.lg_over)] end
+      _ -> Nil
+    end
+    List.append(hand, thrown)
   end
   pfn speed(g : LvGame, n : Int) : LvGame do match g.lg_hud do h -> hud(g, { h with hv_speed: Math.max_int(0, Math.min_int(4, n)) }) end end
   pfn panels(g : LvGame, techs : Bool, help : Bool) : LvGame do match g.lg_hud do h -> hud(g, { h with hv_techs: techs, hv_help: help, hv_menu: false }) end end
@@ -330,7 +408,7 @@ mod Leviathan do
   pfn as_saved(g : LvGame) : Leviathan.Saves.SvGame do
     let p = g.lg_pick
     let v = g.lg_view
-    { sg_realm: g.lg_realm, sg_pick: (p.lp_seed, p.lp_size, p.lp_rivals, p.lp_beast, p.lp_keen), sg_view: (v.cv_x, v.cv_z, v.cv_dist, v.cv_yaw), sg_time: g.lg_time, sg_form: g.lg_hud.hv_form, sg_groups: g.lg_hand.ch_groups }
+    { sg_realm: LvM.put_back(g.lg_realm), sg_pick: (p.lp_seed, p.lp_size, p.lp_rivals, p.lp_beast, p.lp_keen), sg_view: (v.cv_x, v.cv_z, v.cv_dist, v.cv_yaw), sg_time: g.lg_time, sg_form: g.lg_hud.hv_form, sg_groups: g.lg_hand.ch_groups }
   end
   pfn kept(g : LvGame, slot : Int) : LvGame do
     if g.lg_realm.rm_won > -2 do say(g, "This war is over; there is nothing to save.")
@@ -502,7 +580,12 @@ mod Leviathan do
         end end
       None -> Nil
     end
-    List.append(LvS.flights(s, r, part), List.append(soldiers, List.append(beasts, List.append(town, List.append(held, List.append(planned(r), List.append(aim, List.append(in_hand_drawn(g), LvT.lines(g.lg_trail)))))))))
+    -- where what is held would come down, gold at a store that would take it
+    let over = match r.rm_held do
+      Some(t) -> LvS.ring(land, t.lo_body.hb_x, t.lo_body.hb_z, 1.8, 0.3, if LvM.welcome(r) do (1.0, 0.8, 0.25, 1.0) else (0.9, 0.95, 1.0, 0.8) end)
+      None -> Nil
+    end
+    List.append(over, List.append(LvS.flights(s, r, part), List.append(soldiers, List.append(beasts, List.append(town, List.append(held, List.append(planned(r), List.append(aim, List.append(in_hand_drawn(g), LvT.lines(g.lg_trail))))))))))
   end
   pfn beast_is(p : Leviathan.Hud.HdPick, side : Int) : Bool do
     match p do
@@ -564,14 +647,21 @@ mod Leviathan do
   -- ── The loop ─────────────────────────────────────────────────────────────
   -- as many steps as the time passed asks for, four at most in a frame
   pfn steps(g : LvGame, s : Leviathan.Scene.Scene, left : Int) : (LvGame, Leviathan.Scene.Scene) do
-    if g.lg_acc < LvM.tick() do (g, s)
-    else if left <= 0 do ({ g with lg_acc: 0.0 }, s)
+    if g.lg_acc < LvM.tick() do flushed(g, s)
+    else if left <= 0 do flushed({ g with lg_acc: 0.0 }, s)
     else match LvM.take_shows(Leviathan.Bench.played(LvM.step(g.lg_realm), false, g.lg_keen)) do
-      (r, shows) ->
-        let g1 = List.fold_left(shows, { g with lg_realm: r, lg_acc: g.lg_acc -. LvM.tick() }, fn (a, w) -> match LvM.shown(w) do (what, _, _, _, _, _, words) -> if what == 4 do say(a, words) else a end end)
-        let g2 = if List.any(shows, fn w -> match LvM.shown(w) do (what, k, x, z, _, _, _) -> what == 2 && k == 15 && Math.abs(x -. g.lg_view.cv_x) +. Math.abs(z -. g.lg_view.cv_z) < 220.0 end) do { g1 with lg_air: { g1.lg_air with flash: 0.85 } } else g1 end
-        steps({ g2 with lg_cues: List.append(LvQ.cues(r, shows, g.lg_view.cv_x, g.lg_view.cv_z), g2.lg_cues) }, LvS.stepped(s, r, shows), left - 1)
+      (r, shows) -> match seen({ g with lg_realm: r, lg_acc: g.lg_acc -. LvM.tick() }, s, shows) do (g1, s1) -> steps(g1, s1, left - 1) end
     end end end
+  end
+  -- what the hand did since the last step shows at once, paused or not
+  pfn flushed(g : LvGame, s : Leviathan.Scene.Scene) : (LvGame, Leviathan.Scene.Scene) do
+    match LvM.take_shows(g.lg_realm) do (r, shows) -> if List.is_empty(shows) do (g, s) else seen({ g with lg_realm: r }, s, shows) end end
+  end
+  pfn seen(g : LvGame, s : Leviathan.Scene.Scene, shows : List(Leviathan.Realm.RmShow)) : (LvGame, Leviathan.Scene.Scene) do
+        let r = g.lg_realm
+        let g1 = List.fold_left(shows, g, fn (a, w) -> match LvM.shown(w) do (what, _, _, _, _, _, words) -> if what == 4 do say(a, words) else a end end)
+        let g2 = if List.any(shows, fn w -> match LvM.shown(w) do (what, k, x, z, _, _, _) -> what == 2 && k == 15 && Math.abs(x -. g.lg_view.cv_x) +. Math.abs(z -. g.lg_view.cv_z) < 220.0 end) do { g1 with lg_air: { g1.lg_air with flash: 0.85 } } else g1 end
+        ({ g2 with lg_cues: List.append(LvQ.cues(r, shows, g.lg_view.cv_x, g.lg_view.cv_z), g2.lg_cues) }, LvS.stepped(s, r, shows))
   end
   pfn apply(st : Strata.Stream.Stream, cells : List((Int, Int, Int, Int))) : Strata.Stream.Stream do
     if List.is_empty(cells) do st else Strata.Stream.apply(st, Strata.Edit.set_many(Strata.Stream.world(st), cells)) end
@@ -589,7 +679,7 @@ mod Leviathan do
   end
 
   -- the player's part of a frame: panels, then the hand, then the view
-  pfn hands(g0 : LvGame, t : Strata.Gui.GTheme, dt : Float, live : Bool) : (LvGame, Strata.Gui.GResult, Option((Float, Float, Float))) do
+  pfn hands(g0 : LvGame, t : Strata.Gui.GTheme, dt : Float, live : Bool, shapes : List(Strata.Template.Template)) : (LvGame, Strata.Gui.GResult, Option((Float, Float, Float))) do
     let inp = LvI.step(g0.lg_input, if live do Strata.Render.input(g0.lg_input, 0) else LvI.idle() end)
     let g1 = keys({ g0 with lg_input: inp })
     let w = int_to_float(LvK.win_w())
@@ -607,17 +697,24 @@ mod Leviathan do
         let under = match p do (px, py) -> if free do LvView.ground_under(g2.lg_view, px, py, ground) else None end end
         let g3 = match on_map do
           -- a drag begun on the land may cross the small map without moving the view
-          Some((x, z)) -> if LvK.mouse_button(0) && Option.is_none(g2.lg_hand.ch_down) do { g2 with lg_view: LvView.look(g2.lg_view, x, z) } else g2 end
+          Some((x, z)) -> if LvK.mouse_button(0) && Option.is_none(g2.lg_hand.ch_down) && !LvGr.holding(g2.lg_grab) do { g2 with lg_view: LvView.look(g2.lg_view, x, z) } else g2 end
           None -> g2
         end
         -- with a miracle armed a click works it; otherwise the hand has the pointer
         let armed_ = g3.lg_hud.hv_armed >= 0
         let lays = g3.lg_hud.hv_work >= 0
-        let g3b = if live && !armed_ && !lays do penned(g3, inp, p, free, ground) else g3 end
+        let g3b = if live && !armed_ && !lays && !LvGr.holding(g3.lg_grab) do penned(g3, inp, p, free, ground) else g3 end
         let draws = g3b.lg_hud.hv_draw || g3.lg_hud.hv_draw
         let g4 = if lays do (if LvI.pressed(inp, "command.point") do laying(g3, -1) else drawn(g3, inp, under) end) else if g3.lg_hud.hv_armed == 14 do (if live do juggled(g3, inp, p, free, ground, dt) else g3 end) else if armed_ do (if LvI.pressed(inp, "command.point") do armed(g3, -1) else if LvI.pressed(inp, "command.pick") do worked(g3, under) else g3 end end) else { g3b with lg_ball: None, lg_swing: None } end end end
-        let g5 = match LvHand.step(g4.lg_hand, g4.lg_view, inp, if armed_ || lays || draws do None else here end, things(g4.lg_realm), dt, ground) do (hd, evs) -> List.fold_left(evs, { g4 with lg_hand: hd }, handed) end
-        let v = LvView.step(g5.lg_view, LvI.value(inp, "command.right"), LvI.value(inp, "command.ahead"), LvI.value(inp, "command.turn"), if free do LvK.scroll_y() else 0.0 end, if live && !g5.lg_pen.pn_on && Option.is_none(g5.lg_swing) do Some(p) else None end, live, w, h, dt, ground)
+        let all = things(g4.lg_realm)
+        let idle = live && !armed_ && !lays && !draws && !g4.lg_pen.pn_on && !LvHand.pushing(g4.lg_hand)
+        let near_ = match under do
+          Some((x, _, z)) -> if idle do LvGs.holds(g4.lg_realm, shapes, x, z) else Nil end
+          None -> Nil
+        end
+        let g4b = if live do grabbed(g4, inp, p, free, idle, List.append(near_, all), dt, ground) else g4 end
+        let g5 = match LvHand.step(g4b.lg_hand, g4b.lg_view, inp, if armed_ || lays || draws || LvGr.holding(g4b.lg_grab) || LvGr.holding(g4.lg_grab) do None else here end, all, dt, ground) do (hd, evs) -> List.fold_left(evs, { g4b with lg_hand: hd }, handed) end
+        let v = LvView.step(g5.lg_view, LvI.value(inp, "command.right"), LvI.value(inp, "command.ahead"), LvI.value(inp, "command.turn"), if free do LvK.scroll_y() else 0.0 end, if live && !g5.lg_pen.pn_on && Option.is_none(g5.lg_swing) && !LvGr.holding(g5.lg_grab) do Some(p) else None end, live, w, h, dt, ground)
         (prune({ g5 with lg_view: v }), res, under)
     end
   end
@@ -666,7 +763,7 @@ mod Leviathan do
       let t0 = System.monotonic_ns() / 1000
       let live = sc.ls_frames == 0
       let dt = if live do Math.max_float(0.001, Math.min_float(0.1, now -. last)) else 1.0 /. 30.0 end
-      match hands(g0, t, dt, live) do
+      match hands(g0, t, dt, live, s0.sc_shapes) do
         (g00, res, under) ->
           let g1 = if live do autosaved(g00, false) else g00 end
           let fast = if g1.lg_hud.hv_menu do 0.0 else if g1.lg_realm.rm_won > -2 do 1.0 else int_to_float(g1.lg_hud.hv_speed) end end
@@ -675,7 +772,8 @@ mod Leviathan do
             (g2, s1) -> match LvS.take_edits(s1) do
               (s2, cells) ->
                 let part = Math.min_float(1.0, g2.lg_acc /. LvM.tick())
-                match LvS.frame(snowed(s2, g2, fast), rd0, part, if fast == 0.0 do 0.0 else dt end) do
+                let s2b = snowed(s2, g2, fast)
+                match LvGs.frame(g2.lg_figs, s2b.sc_anim, rd0, s2b.sc_shapes, figures(g2, s2b.sc_shapes, part, if live do under else None end)) do (figs, moved, rd0b) -> match LvS.frame({ s2b with sc_anim: moved }, rd0b, part, if fast == 0.0 do 0.0 else dt end) do
                   (s3, rd1) ->
                     let v = g2.lg_view
                     let st1 = Strata.Stream.tick(if strayed(g2) do Strata.Stream.set_focus(apply(st0, cells), [(v.cv_x, v.cv_y, v.cv_z)]) else apply(st0, cells) end)
@@ -692,9 +790,9 @@ mod Leviathan do
                         let cost = g2.lg_cost + System.monotonic_ns() / 1000 - t0
                         if !live && g2.lg_frame == sc.ls_frames - 3 do LvK.request_shot() else () end
                         let n = if Strata.Render.draw(1.0) do g2.lg_frame + 1 else g2.lg_frame end
-                        play(st2, rd2, s3, { g2 with lg_air: air_, lg_frame: n, lg_cost: cost, lg_cues: Nil, lg_focus: if strayed(g2) do (v.cv_x, v.cv_z) else g2.lg_focus end }, t, now, sc, b, snd1, patches, fl)
+                        play(st2, rd2, s3, { g2 with lg_figs: figs, lg_air: air_, lg_frame: n, lg_cost: cost, lg_cues: Nil, lg_focus: if strayed(g2) do (v.cv_x, v.cv_z) else g2.lg_focus end }, t, now, sc, b, snd1, patches, fl)
                     end
-                end
+                end end
             end
           end end
       end
@@ -852,7 +950,7 @@ mod Leviathan do
           Some(s) -> s.sg_time
           None -> 0.0
         end
-        let g = { lg_realm: r1, lg_air: LvAir.settled(p.lp_seed, sky_drawn(LvY.at(r1.rm_sky, v.cv_x, v.cv_z), false)), lg_view: v, lg_hand: LvHand.hand(), lg_hud: { clear_hud() with hv_saves: LvD.held() }, lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_go: LvOn, lg_pick: p, lg_slot: if p.lp_load > 0 do p.lp_load else 1 end, lg_saved: began, lg_time: began, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil, lg_line: None, lg_pen: LvP.pen(), lg_shapes: LvW.shapes(), lg_guess: "", lg_trail: LvT.air(), lg_ball: None, lg_swing: None }
+        let g = { lg_realm: r1, lg_air: LvAir.settled(p.lp_seed, sky_drawn(LvY.at(r1.rm_sky, v.cv_x, v.cv_z), false)), lg_view: v, lg_hand: LvHand.hand(), lg_hud: { clear_hud() with hv_saves: LvD.held() }, lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_go: LvOn, lg_pick: p, lg_slot: if p.lp_load > 0 do p.lp_load else 1 end, lg_saved: began, lg_time: began, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil, lg_line: None, lg_pen: LvP.pen(), lg_shapes: LvW.shapes(), lg_guess: "", lg_trail: LvT.air(), lg_ball: None, lg_swing: None, lg_grab: LvGr.hand(), lg_over: false, lg_figs: LvGs.show() }
         let g0 = if sc.ls_cast < 0 || sc.ls_cast >= 8 do g else { g with lg_realm: { r1 with rm_due: [{ du_what: sc.ls_cast, du_x: v.cv_x, du_z: v.cv_z, du_left: 0.25, du_god: 0 }] } } end
         let g1 = match kept_ do
           Some(s) -> say(picked_up(g0, s), "You were away. They noticed.")

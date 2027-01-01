@@ -31,6 +31,29 @@ mod Leviathan.Test.Game do
     List.fold_left(List.range(0, n), r, fn (a, i) -> { a with rm_next: a.rm_next + 1, rm_army: GtA.raise(a.rm_army, a.rm_next, k, side, x +. int_to_float(i % 4) *. 1.5, z +. int_to_float(i / 4) *. 1.5, 0) })
   end
 
+  -- a tree (0) or a boulder (1) that a village can see
+  pfn near_node(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown, kind : Int) : StrataLand.Nodes.LdNode do
+    match StrataLand.Nodes.nearest(r.rm_nodes, kind, t.tw_x, t.tw_z, 90.0, fn n -> StrataFaith.reaches(r.rm_faith, 0, n.nd_x, n.nd_z)) do
+      Some(n) -> n
+      None -> panic("none in reach")
+    end
+  end
+  -- level open land near a village, with nothing on it
+  pfn clearing(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown) : (Float, Float) do
+    let spots = List.flat_map([18.0, 23.0, 28.0, 33.0, 38.0], fn d -> List.map(List.range(0, 16), fn i -> (t.tw_x +. d *. Math.cos(int_to_float(i) *. 0.3927), t.tw_z +. d *. Math.sin(int_to_float(i) *. 0.3927))))
+    let open_ = fn p -> match p do (x, z) -> StrataFaith.reaches(r.rm_faith, 0, x, z) && StrataLand.Ground.dry(r.rm_land, x, z) && List.is_empty(StrataLand.Nodes.near(r.rm_nodes, x, z, 5.0))
+      && !List.any(r.rm_towns.ts_places, fn b -> Math.abs(b.tp_x -. x) < b.tp_w && Math.abs(b.tp_z -. z) < b.tp_d) && (match StrataLand.Ground.relief(r.rm_land, x, z, 4.0) do (a, b) -> Math.abs(int_to_float(a - b)) < 3.0 end) end
+    match List.find(spots, open_) do
+      Some(p) -> p
+      None -> panic("no open land")
+    end
+  end
+  -- a fresh boulder in the hand over a place
+  pfn held_boulder(r : Leviathan.Realm.Realm, x : Float, z : Float) : Leviathan.Realm.Realm do
+    { r with rm_held: Some(Leviathan.Loose.taken(1, 999999, 0, 0, 260.0, x, StrataLand.Ground.y_at(r.rm_land, x, z) +. 14.0, z)) }
+  end
+  pfn until_down(r : Leviathan.Realm.Realm, n : Int) : Leviathan.Realm.Realm do if n <= 0 || List.is_empty(r.rm_balls) do r else until_down(run(r, 1), n - 1) end end
+
   describe "Rules" do
     test "the tree of technology is sound, and what it unlocks is there" do
       Test.assert_eq("", String.join(GtT.problems(GtR.tree()), "; "), "no faults")
@@ -38,6 +61,114 @@ mod Leviathan.Test.Game do
       let bad = List.filter(List.append(List.map(GtR.buildings(), fn b -> b.tk_wants), List.map(GtR.miracles(), fn m -> m.mi_wants)), fn w -> w != "" && !String.contains(GtR.tree_text(), w))
       Test.assert_eq("", String.join(bad, ", "), "all wanted things are in the tree")
       Test.assert_eq(15, List.length(r.rm_army.af_kinds), "soldiers")
+    end
+  end
+
+  describe "The hand" do
+    test "a tree lifted leaves the land, and is the same tree where it is put down" do
+      let r = small()
+      let t = first(r, 0)
+      let n = near_node(r, t, 0)
+      match GtM.lift_node(r, 0, n) do (r1, why) ->
+        Test.assert_eq("", why, "lifted")
+        Test.assert_true(Option.is_none(StrataLand.Nodes.now(r1.rm_nodes, n)) && Option.is_some(r1.rm_held), "off the land and in the hand")
+        Test.assert_eq("your hand is full", Tuple.second(GtM.lift_node(r1, 0, near_node(r1, t, 0))), "one at a time")
+        let at = clearing(r1, t)
+        let r2 = match at do (x, z) -> GtM.put_down(GtM.carry(r1, x, z)) end
+        let back = match at do (x, z) -> List.filter(StrataLand.Nodes.near(r2.rm_nodes, x, z, 14.0), fn m -> m.nd_kind == 0 && m.nd_look >= 100) end
+        match back do
+          Cons(m, Nil) ->
+            Test.assert_eq(GtL.shape_of(r.rm_land, n), GtL.shape_of(r2.rm_land, m), "its shape")
+            Test.assert_true(m.nd_left == n.nd_left && Option.is_none(r2.rm_held), "its wood")
+          _ -> panic("it took no root")
+        end
+        -- and back where it was, as a save has it
+        let r3 = GtM.put_back(r1)
+        Test.assert_eq(r.rm_nodes.ns_count, r3.rm_nodes.ns_count, "none lost")
+        Test.assert_true(List.any(StrataLand.Nodes.near(r3.rm_nodes, n.nd_x, n.nd_z, 0.5), fn m -> m.nd_kind == 0), "where it was")
+      end
+    end
+    test "nothing is lifted beyond the god's influence, nor carried there" do
+      let r = small()
+      let far = first(r, 1)
+      match far.tw_people do
+        Cons(p, _) -> Test.assert_eq("that is beyond your influence", Tuple.second(GtM.lift_person(r, 0, p.pe_id)), "theirs")
+        Nil -> panic("nobody there")
+      end
+      let t = first(r, 0)
+      let r1 = GtM.carry(Tuple.first(GtM.lift_node(r, 0, near_node(r, t, 0))), far.tw_x, far.tw_z)
+      match r1.rm_held do
+        Some(h) -> Test.assert_true(Math.abs(h.lo_body.hb_x -. far.tw_x) +. Math.abs(h.lo_body.hb_z -. far.tw_z) > 40.0, "it stays")
+        None -> panic("let go")
+      end
+    end
+    test "a store takes in a tree" do
+      let r = small()
+      let t = first(r, 0)
+      let n = near_node(r, t, 0)
+      let r1 = GtM.carry(Tuple.first(GtM.lift_node(r, 0, n)), t.tw_x, t.tw_z)
+      Test.assert_true(GtM.welcome(r1), "it would")
+      let r2 = GtM.put_down(r1)
+      Test.assert_true(Math.abs((first(r2, 0)).tw_wood -. t.tw_wood -. n.nd_left) < 0.01, "its wood")
+    end
+    test "a boulder crushes soldiers it lands on, and lies there after, smaller" do
+      let r0 = small()
+      let t = first(r0, 0)
+      match clearing(r0, t) do (x, z) ->
+        let r = soldiers_at(r0, 1, 1, 4, x, z)
+        let r1 = held_boulder(r, x, z)
+        let r2 = until_down(GtM.toss(r1, 0.0, 0.0), 60)
+        Test.assert_true(List.length(List.filter(r2.rm_army.af_units, fn u -> u.au_side == 1)) < 4, "crushed")
+        let left = List.filter(StrataLand.Nodes.near(r2.rm_nodes, x, z, 16.0), fn m -> m.nd_kind == 1 && m.nd_left == 200.0)
+        Test.assert_eq(1, List.length(left), "a boulder still")
+      end
+    end
+    test "a boulder breaks a building, and its own god's too" do
+      let r = small()
+      let t = first(r, 0)
+      let hp = fn a -> List.fold_left(List.filter(a.rm_towns.ts_places, fn p -> p.tp_town == t.tw_id), 0.0, fn (n, p) -> n +. p.tp_hp)
+      match List.find(r.rm_towns.ts_places, fn p -> p.tp_town == t.tw_id && p.tp_kind != 0 && p.tp_kind != 2 && p.tp_born) do
+        None -> panic("no house")
+        Some(p) -> match until_down(GtM.toss(held_boulder(r, p.tp_x, p.tp_z), 0.0, 0.0), 60) do r2 -> Test.assert_true(hp(r2) < hp(r) -. 20.0, "hurt") end
+      end
+    end
+    test "someone put down gently is unhurt and someone hurled is not, and their people mind" do
+      let r = small()
+      let t = first(r, 0)
+      match t.tw_people do
+        Nil -> panic("nobody there")
+        Cons(p, _) ->
+          let r1 = Tuple.first(GtM.lift_person(r, 0, p.pe_id))
+          Test.assert_true(Option.is_some(r1.rm_held), "lifted")
+          let hp = fn a -> match StrataTowns.Held.find(a.rm_towns, p.pe_id) do
+            Some((_, q)) -> q.pe_hp
+            None -> 0.0
+          end
+          match clearing(r, t) do (x, z) ->
+            let r2 = GtM.put_down(GtM.carry(r1, x, z))
+            Test.assert_true(hp(r2) == p.pe_hp, "unhurt")
+            match StrataTowns.Held.find(r2.rm_towns, p.pe_id) do
+              Some((_, q)) -> Test.assert_true(!StrataTowns.Held.held(q) && Math.abs(q.pe_x -. x) +. Math.abs(q.pe_z -. z) < 6.0, "on their feet there")
+              None -> panic("lost")
+            end
+            let r3 = until_down(GtM.toss(GtM.carry(r1, x, z), 30.0, 0.0), 80)
+            Test.assert_true(hp(r3) < p.pe_hp, "hurt")
+            Test.assert_true(!List.any(List.flat_map(r3.rm_towns.ts_towns, fn w -> w.tw_people), fn q -> StrataTowns.Held.held(q)), "nobody is left in the air")
+          end
+      end
+    end
+    test "what is held and what is in the air are saved and go on as they were" do
+      let r = small()
+      let t = first(r, 0)
+      let r1 = match clearing(r, t) do (x, z) -> GtM.toss(held_boulder(r, x, z), 20.0, 5.0) end
+      let r2 = run(Tuple.first(GtM.lift_node(r1, 0, near_node(r1, t, 0))), 3)
+      match GtS.to_game(GtS.of_game({ sg_realm: r2, sg_pick: (7, 1, 1, 0, 1), sg_view: (0.0, 0.0, 60.0, 0.0), sg_time: 1.0, sg_form: 0, sg_groups: Nil })) do
+        Ok(g) ->
+          Test.assert_true(Option.is_some(g.sg_realm.rm_held) && List.length(g.sg_realm.rm_balls) == List.length(r2.rm_balls), "all there")
+          let (a, b) = (run(r2, 40), run(g.sg_realm, 40))
+          Test.assert_eq((a.rm_nodes.ns_count, List.length(a.rm_balls)), (b.rm_nodes.ns_count, List.length(b.rm_balls)), "the same after")
+        Err(why) -> panic(why)
+      end
     end
   end
 
@@ -89,9 +220,10 @@ mod Leviathan.Test.Game do
       end
     end
     test "it skips when low and fast, twice at most" do
-      let low = { Leviathan.Fireball.thrown(0, 0.0, 1.0, 0.0, 40.0, 0.0) with fb_vy: -8.0 }
-      Test.assert_true(Option.is_some(Leviathan.Fireball.skipped(low, 0.0)), "skips")
-      Test.assert_true(Option.is_none(Leviathan.Fireball.skipped({ low with fb_vy: -30.0 }, 0.0)) && Option.is_none(Leviathan.Fireball.skipped({ low with fb_skips: 2 }, 0.0)), "bursts")
+      let low = { StrataHand.Flight.thrown(0.0, 1.0, 0.0, 40.0, 0.0) with hb_vy: -8.0 }
+      let hop = fn b -> StrataHand.Flight.hopped(Leviathan.Loose.feel(0), b, 0.0)
+      Test.assert_true(Option.is_some(hop(low)), "skips")
+      Test.assert_true(Option.is_none(hop({ low with hb_vy: -30.0 })) && Option.is_none(hop({ low with hb_hops: 2 })), "bursts")
     end
   end
 

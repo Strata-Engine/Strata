@@ -1,0 +1,64 @@
+-- Flight — how a thrown thing goes: it falls, skips off the land when it
+-- comes in low and fast, and rolls on if it is round.
+--
+-- A game steps a body itself, a little at a time, and looks for what is in
+-- its way in between. What happens when it hits something is the game's.
+mod StrataHand.Flight do
+
+  -- how one sort of thing flies: its pull (metres a second a second), the fastest it can be thrown, how many times it skips,
+  -- the slowest that skips, the steepest (fall over speed along the land), the speed kept by a skip, how much of the fall
+  -- comes back up, and what rolling costs (0: it does not roll)
+  type HfFeel = { hf_pull : Float, hf_fastest : Float, hf_hops : Int, hf_least : Float, hf_steep : Float, hf_keep : Float, hf_rise : Float, hf_drag : Float }
+  type HfBody = { hb_x : Float, hb_y : Float, hb_z : Float, hb_vx : Float, hb_vy : Float, hb_vz : Float, hb_hops : Int, hb_age : Float, hb_rolls : Bool }
+
+  doc "A body at rest at a place."
+  fn still(x : Float, y : Float, z : Float) : HfBody do { hb_x: x, hb_y: y, hb_z: z, hb_vx: 0.0, hb_vy: 0.0, hb_vz: 0.0, hb_hops: 0, hb_age: 0.0, hb_rolls: false } end
+  doc "How fast it goes, metres a second."
+  fn speed(b : HfBody) : Float do Math.sqrt(b.hb_vx *. b.hb_vx +. b.hb_vy *. b.hb_vy +. b.hb_vz *. b.hb_vz) end
+  doc "How fast it goes over the land."
+  fn along(b : HfBody) : Float do Math.sqrt(b.hb_vx *. b.hb_vx +. b.hb_vz *. b.hb_vz) end
+
+  doc "A body let go at (x, y, z), going (vx, vz) over the land: the harder the throw, the higher it goes. One let go of without a swing drops."
+  fn thrown(x : Float, y : Float, z : Float, vx : Float, vz : Float) : HfBody do
+    let v = Math.sqrt(vx *. vx +. vz *. vz)
+    if v < 4.0 do { still(x, y, z) with hb_vy: -4.0 } else { still(x, y, z) with hb_vx: vx, hb_vy: 2.0 +. v *. 0.2, hb_vz: vz } end
+  end
+  doc "A body lobbed from one place to land on another; it does not skip."
+  fn lobbed(f : HfFeel, x : Float, y : Float, z : Float, tx : Float, ty : Float, tz : Float) : HfBody do
+    let far = Math.sqrt((tx -. x) *. (tx -. x) +. (tz -. z) *. (tz -. z))
+    let t = Math.max_float(0.8, far /. 30.0)
+    { still(x, y, z) with hb_vx: (tx -. x) /. t, hb_vy: (ty -. y) /. t +. 0.5 *. f.hf_pull *. t, hb_vz: (tz -. z) /. t, hb_hops: f.hf_hops }
+  end
+  doc "The body [dt] seconds on, with nothing in its way."
+  fn flown(f : HfFeel, b : HfBody, dt : Float) : HfBody do
+    { b with hb_x: b.hb_x +. b.hb_vx *. dt, hb_y: b.hb_y +. b.hb_vy *. dt -. 0.5 *. f.hf_pull *. dt *. dt, hb_z: b.hb_z +. b.hb_vz *. dt, hb_vy: b.hb_vy -. f.hf_pull *. dt, hb_age: b.hb_age +. dt }
+  end
+  doc "The body skipped off the land, its middle then at height [y]; None when it comes down too steeply or too slowly, or has skipped as often as it can."
+  fn hopped(f : HfFeel, b : HfBody, y : Float) : Option(HfBody) do
+    let v = along(b)
+    if b.hb_hops >= f.hf_hops || v < f.hf_least || b.hb_vy < 0.0 -. f.hf_steep *. v do None
+    else Some({ b with hb_y: y, hb_vy: Math.abs(b.hb_vy) *. f.hf_rise, hb_vx: b.hb_vx *. f.hf_keep, hb_vz: b.hb_vz *. f.hf_keep, hb_hops: b.hb_hops + 1 }) end
+  end
+  doc "The body come down for the last time, its middle at height [y], and rolling on; None if it does not roll, or is too slow to."
+  fn rolling(f : HfFeel, b : HfBody, y : Float) : Option(HfBody) do
+    if f.hf_drag <= 0.0 || along(b) *. f.hf_keep < 4.0 do None
+    else Some({ b with hb_y: y, hb_vx: b.hb_vx *. f.hf_keep, hb_vy: 0.0, hb_vz: b.hb_vz *. f.hf_keep, hb_rolls: true }) end
+  end
+  doc "A rolling body [dt] seconds on over a ground, its middle [up] metres over it: it speeds up downhill, leaves the ground at an edge, and stops (None) against a step or when it is spent."
+  fn rolled(f : HfFeel, b : HfBody, up : Float, dt : Float, ground : Float -> Float -> Float needs c) : Option(HfBody) needs c do
+    let pull_x = (ground(b.hb_x +. 1.5, b.hb_z) -. ground(b.hb_x -. 1.5, b.hb_z)) /. 3.0 *. f.hf_pull *. 0.6
+    let pull_z = (ground(b.hb_x, b.hb_z +. 1.5) -. ground(b.hb_x, b.hb_z -. 1.5)) /. 3.0 *. f.hf_pull *. 0.6
+    let vx = b.hb_vx -. pull_x *. dt
+    let vz = b.hb_vz -. pull_z *. dt
+    let v = Math.sqrt(vx *. vx +. vz *. vz)
+    let k = Math.max_float(0.0, v -. f.hf_drag *. dt) /. Math.max_float(0.001, v)
+    let x = b.hb_x +. vx *. k *. dt
+    let z = b.hb_z +. vz *. k *. dt
+    let was = ground(b.hb_x, b.hb_z)
+    let y = ground(x, z)
+    if v *. k < 2.0 || y -. was > 1.2 do None
+    else if b.hb_y -. up -. y > 1.4 do Some({ b with hb_x: x, hb_z: z, hb_vx: vx *. k, hb_vz: vz *. k, hb_age: b.hb_age +. dt, hb_rolls: false })
+    -- a step of the land is taken smoothly
+    else Some({ b with hb_x: x, hb_z: z, hb_y: b.hb_y +. (y +. up -. b.hb_y) *. Math.min_float(1.0, dt *. 14.0), hb_vx: vx *. k, hb_vz: vz *. k, hb_age: b.hb_age +. dt }) end end
+  end
+end
