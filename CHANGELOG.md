@@ -13,6 +13,11 @@ replace `pointing` and `gripping`. `Grab.carried` and `Grab.flung` are for what
 a game puts in the hand itself: Leviathan's fireball lies in it. A viewer shows
 the hand doing each thing.
 
+**Four peoples, four ages.** In Leviathan, Sumari now build arched reed halls and
+Oruk felt tents and log halls, and both have dress of their own. Every people's
+buildings grow richer through the Bronze, Iron and Powder Ages and keep their
+own outline. `strata_tiles` has two new patterns, `cones` and `logs`.
+
 **A god has a sign.** A new war in Leviathan asks which of twelve emblems you go
 by. It hangs over your villages and stands by their names; rivals take others.
 Saves from before are refused.
