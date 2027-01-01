@@ -141,6 +141,10 @@ At 2560 x 1600, on the machine used for `RESULTS.md`. Targets only.
 | tops of one chunk, on its worker | 0.02 ms |
 | memory | 8 MB |
 
+Measured: memory 9.9 MB at radius 10 with five levels, over the target. Tops of
+one chunk 0.022 to 0.024 ms on a shared Linux machine, just over. The GPU
+figures wait for the target machine.
+
 The lake view already misses the 6 ms frame target at about 10 ms. If its part
 does not fit, far reflections are left out of that view first.
 
