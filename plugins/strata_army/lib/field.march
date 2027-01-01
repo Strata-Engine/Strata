@@ -1,0 +1,471 @@
+-- Field — the units in the field: orders, marching, fighting.
+--
+-- Every unit on the land is a row here, whichever side it is on. The game
+-- steps the field at a steady rate (10 times a second is plenty) and hands
+-- in the other things that can be fought: buildings, villagers, giants, as
+-- ArMark rows with ids of their own. What happens to units is done here;
+-- what happens to marks is told as events for the game to do.
+--
+-- A unit fights what is near by itself unless it is on a plain march. With
+-- the stance 0 it stands its ground, 1 it defends where it was sent and goes
+-- back, 2 it chases.
+mod StrataArmy.Field do
+
+  alias StrataArmy.Kind as FdK
+  alias StrataLand.Ways as FdW
+
+  type ArOrder = AoStand | AoGo(Float, Float) | AoPush(Float, Float) | AoHit(Int)
+  type ArUnit = { au_id : Int, au_kind : Int, au_side : Int, au_x : Float, au_z : Float, au_was_x : Float, au_was_z : Float, au_yaw : Float, au_hp : Float,
+                  au_order : ArOrder, au_later : List(ArOrder), au_way : List((Float, Float)), au_pace : Float, au_post : (Float, Float), au_stance : Int,
+                  au_foe : Int, au_cool : Float, au_act : Int, au_home : Int, au_kills : Int, au_stuck : Float }
+  -- something else that can be fought
+  type ArMark = { am_id : Int, am_side : Int, am_x : Float, am_z : Float, am_r : Float, am_armour : Float, am_tags : List(String), am_worth : Float }
+  type ArShot = { as_kind : Int, as_side : Int, as_from : Int, as_to : Int, as_x0 : Float, as_z0 : Float, as_x1 : Float, as_z1 : Float, as_t : Float, as_time : Float, as_harm : Float }
+  -- a mark hurt (id, harm, by unit, its side), a unit died, a blow or shot loosed (unit, kind, at), a shot landed (kind, place, splash, side), an order done
+  type ArEvent = AeHurt(Int, Float, Int, Int) | AeDied(ArUnit) | AeStruck(Int, Int, Float, Float) | AeLanded(Int, Float, Float, Float, Int) | AeDone(Int)
+  type ArField = { af_kinds : List(StrataArmy.Kind.ArKind), af_units : List(ArUnit), af_shots : List(ArShot), af_turn : Int, af_seed : Int }
+
+  doc "An empty field with these kinds, numbered from 0."
+  fn field(kinds : List(StrataArmy.Kind.ArKind), seed : Int) : ArField do { af_kinds: kinds, af_units: Nil, af_shots: Nil, af_turn: 0, af_seed: seed } end
+  doc "Kind number [k]; an unknown number reads as the first."
+  fn kind_of(f : ArField, k : Int) : StrataArmy.Kind.ArKind do
+    match List.nth_opt(f.af_kinds, k) do
+      Some(v) -> v
+      None -> match f.af_kinds do
+        Cons(v, _) -> v
+        Nil -> FdK.kind("none", "None")
+      end
+    end
+  end
+  doc "The hit points a unit of kind [k] is raised with."
+  fn full_hp(f : ArField, k : Int) : Float do
+    let d = kind_of(f, k)
+    d.ak_hp
+  end
+  pfn pace_of(f : ArField, k : Int) : Float do
+    let d = kind_of(f, k)
+    d.ak_speed
+  end
+  doc "The number of the kind called [id], or -1."
+  fn kind_number(f : ArField, id : String) : Int do
+    match List.find_index(f.af_kinds, fn k -> k.ak_id == id) do
+      Some(i) -> i
+      None -> -1
+    end
+  end
+  doc "A unit raised: its id (the game's, unlike any other's), kind, side, place, and [home], a number the game may keep with it."
+  fn raise(f : ArField, id : Int, kind : Int, side : Int, x : Float, z : Float, home : Int) : ArField do
+    let k = kind_of(f, kind)
+    let u = { au_id: id, au_kind: kind, au_side: side, au_x: x, au_z: z, au_was_x: x, au_was_z: z, au_yaw: 0.0, au_hp: k.ak_hp, au_order: AoStand, au_later: Nil, au_way: Nil, au_pace: k.ak_speed,
+              au_post: (x, z), au_stance: 1, au_foe: -1, au_cool: 0.0, au_act: 0, au_home: home, au_kills: 0, au_stuck: 0.0 }
+    { f with af_units: Cons(u, f.af_units) }
+  end
+  doc "The unit with this id."
+  fn unit(f : ArField, id : Int) : Option(ArUnit) do List.find(f.af_units, fn u -> u.au_id == id) end
+  doc "The side's units."
+  fn of_side(f : ArField, side : Int) : List(ArUnit) do List.filter(f.af_units, fn u -> u.au_side == side) end
+  doc "How the unit looks: 0 standing, 1 marching, 2 striking."
+  fn act(u : ArUnit) : Int do u.au_act end
+
+  -- under an order of some kind
+  pfn busy(u : ArUnit) : Bool do
+    match u.au_order do
+      AoStand -> false
+      _ -> true
+    end
+  end
+  pfn changed(f : ArField, ids : List(Int), g : ArUnit -> ArUnit) : ArField do { f with af_units: List.map(f.af_units, fn u -> if List.member(ids, u.au_id) do g(u) else u end) } end
+  doc "The units with a stance: 0 stand ground, 1 defend, 2 chase."
+  fn stance(f : ArField, ids : List(Int), s : Int) : ArField do changed(f, ids, fn u -> { u with au_stance: s }) end
+  doc "The units stopped where they are."
+  fn halt(f : ArField, ids : List(Int)) : ArField do changed(f, ids, fn u -> { u with au_order: AoStand, au_later: Nil, au_way: Nil, au_foe: -1, au_post: (u.au_x, u.au_z) }) end
+  doc "The unit [id] hurt by [harm] (before its armour), from outside the field: a miracle, a giant's foot. And what came of it."
+  fn hurt(f : ArField, id : Int, harm : Float) : (ArField, List(ArEvent)) do wound(f, [(id, harm, -1)]) end
+  doc "Every unit within [r] metres of (x, z) that [who] accepts hurt by [harm], less toward the edge, and thrown outward by [push] metres."
+  fn blast(f : ArField, x : Float, z : Float, r : Float, harm : Float, push : Float, who : ArUnit -> Bool needs c) : (ArField, List(ArEvent)) needs c do
+    let struck = List.filter(f.af_units, fn u -> (u.au_x -. x) *. (u.au_x -. x) +. (u.au_z -. z) *. (u.au_z -. z) < r *. r && who(u))
+    let f2 = if push <= 0.0 do f else changed(f, List.map(struck, fn u -> u.au_id), fn u -> thrown(u, x, z, r, push)) end
+    wound(f2, List.map(struck, fn u -> (u.au_id, harm *. (1.0 -. 0.6 *. hypot(u.au_x -. x, u.au_z -. z) /. r), -1)))
+  end
+  pfn thrown(u : ArUnit, x : Float, z : Float, r : Float, push : Float) : ArUnit do
+    let d = Math.max_float(0.3, hypot(u.au_x -. x, u.au_z -. z))
+    let k = push *. (1.0 -. d /. r) /. d
+    { u with au_x: u.au_x +. (u.au_x -. x) *. k, au_z: u.au_z +. (u.au_z -. z) *. k, au_way: Nil }
+  end
+  doc "The side's units within [r] metres of (x, z) healed by [hp]."
+  fn heal(f : ArField, x : Float, z : Float, r : Float, side : Int, hp : Float) : ArField do
+    { f with af_units: List.map(f.af_units, fn u -> if u.au_side == side && hypot(u.au_x -. x, u.au_z -. z) < r do { u with au_hp: Math.min_float(full_hp(f, u.au_kind), u.au_hp +. hp) } else u end) }
+  end
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+
+  -- ── Orders ───────────────────────────────────────────────────────────────
+  doc "The units sent to their places (id, place), all at the slowest one's pace: [push] to fight what they meet, [later] to go after the orders they have. One field is worked out for the whole group about (x, z), and each unit follows it, then steps to its own place."
+  fn march(f : ArField, w : StrataLand.Ways.LdWays, places : List((Int, (Float, Float))), x : Float, z : Float, push : Bool, later : Bool) : ArField do
+    let ids = List.map(places, fn p -> Tuple.first(p))
+    let pace = List.fold_left(List.filter(f.af_units, fn u -> List.member(ids, u.au_id)), 100.0, fn (m, u) -> Math.min_float(m, pace_of(f, u.au_kind)))
+    let fd = FdW.field(w, FdW.walker(), x, z)
+    { f with af_units: List.map(f.af_units, fn u -> match List.find(places, fn p -> Tuple.first(p) == u.au_id) do
+        None -> u
+        Some((_, (px, pz))) ->
+          let o = if push do AoPush(px, pz) else AoGo(px, pz) end
+          if later && busy(u) do { u with au_later: List.append(u.au_later, [o]), au_pace: pace }
+          else { u with au_order: o, au_later: Nil, au_foe: -1, au_pace: pace, au_post: (px, pz), au_way: way_to(w, fd, u.au_x, u.au_z, px, pz), au_stuck: 0.0 } end
+      end) }
+  end
+  -- down the group's field to near its middle, then over to the unit's own place
+  pfn way_to(w : StrataLand.Ways.LdWays, fd : StrataLand.Ways.LdField, x : Float, z : Float, px : Float, pz : Float) : List((Float, Float)) do
+    let k = FdW.walker()
+    if FdW.clear(w, k, (x, z), (px, pz)) do [(px, pz)]
+    else
+      let way = FdW.follow(w, k, fd, x, z)
+      if List.is_empty(way) do Nil else join_place(w, k, way, Nil, px, pz) end
+    end
+  end
+  -- the way cut at the first corner that sees the place
+  pfn join_place(w : StrataLand.Ways.LdWays, k : StrataLand.Ways.LdWalker, way : List((Float, Float)), done : List((Float, Float)), px : Float, pz : Float) : List((Float, Float)) do
+    match way do
+      Nil -> List.reverse(done)
+      Cons(c, rest) ->
+        if FdW.clear(w, k, c, (px, pz)) do List.reverse(Cons((px, pz), Cons(c, done))) else join_place(w, k, rest, Cons(c, done), px, pz) end
+    end
+  end
+  doc "The units sent after one thing, a unit or a mark, until it is gone."
+  fn attack(f : ArField, ids : List(Int), target : Int, later : Bool) : ArField do
+    changed(f, ids, fn u -> if later && busy(u) do { u with au_later: List.append(u.au_later, [AoHit(target)]) }
+      else { u with au_order: AoHit(target), au_later: Nil, au_foe: target, au_way: Nil, au_pace: pace_of(f, u.au_kind), au_stuck: 0.0 } end)
+  end
+
+  -- ── What can be fought ───────────────────────────────────────────────────
+  type ArSeen = { ax_all : Map(Int, ArMark), ax_near : Map(Int, List(ArMark)) }
+  pfn lt(a : Int) do fn b -> a < b end
+  pfn sq(v : Float) : Int do float_to_int(Math.floor(v /. 12.0)) end
+  pfn key(i : Int, j : Int) : Int do (j + 4096) * 8192 + i + 4096 end
+  pfn mark_of(f : ArField, u : ArUnit) : ArMark do
+    let k = kind_of(f, u.au_kind)
+    { am_id: u.au_id, am_side: u.au_side, am_x: u.au_x, am_z: u.au_z, am_r: k.ak_radius, am_armour: k.ak_armour, am_tags: k.ak_tags, am_worth: 1.0 }
+  end
+  pfn seen(f : ArField, marks : List(ArMark)) : ArSeen do
+    let all = List.append(List.map(f.af_units, fn u -> mark_of(f, u)), marks)
+    { ax_all: List.fold_left(all, Map.empty(), fn (m, a) -> Map.insert(m, a.am_id, a, lt)), ax_near: List.fold_left(all, Map.empty(), fn (m, a) -> file(m, a)) }
+  end
+  -- a wide mark is filed in every square it touches
+  pfn file(m : Map(Int, List(ArMark)), a : ArMark) : Map(Int, List(ArMark)) do
+    let i0 = sq(a.am_x -. a.am_r)
+    let j0 = sq(a.am_z -. a.am_r)
+    let nx = sq(a.am_x +. a.am_r) - i0 + 1
+    let nz = sq(a.am_z +. a.am_r) - j0 + 1
+    List.fold_left(List.range(0, nx * nz), m, fn (acc, q) -> put(acc, key(i0 + q % nx, j0 + q / nx), a))
+  end
+  pfn put(m : Map(Int, List(ArMark)), k : Int, a : ArMark) : Map(Int, List(ArMark)) do Map.insert(m, k, Cons(a, Map.get_or(m, k, Nil, lt)), lt) end
+  pfn gap(u : ArUnit, a : ArMark) : Float do hypot(a.am_x -. u.au_x, a.am_z -. u.au_z) -. a.am_r end
+
+  -- the best thing to fight within [r]: the nearest, a mark of little worth counting as further off
+  pfn best_foe(s : ArSeen, u : ArUnit, least : Float, r : Float, foes : Int -> Int -> Bool) : Int do
+    let i0 = sq(u.au_x -. r)
+    let j0 = sq(u.au_z -. r)
+    let nx = sq(u.au_x +. r) - i0 + 1
+    let nz = sq(u.au_z +. r) - j0 + 1
+    match List.fold_left(List.range(0, nx * nz), (-1, 1000000.0), fn (b, q) -> best_in(Map.get_or(s.ax_near, key(i0 + q % nx, j0 + q / nx), Nil, lt), u, least, r, foes, b)) do
+      (id, _) -> id
+    end
+  end
+  pfn best_in(xs : List(ArMark), u : ArUnit, least : Float, r : Float, foes : Int -> Int -> Bool, b : (Int, Float)) : (Int, Float) do
+    match xs do
+      Nil -> b
+      Cons(a, rest) ->
+        if a.am_side == u.au_side do best_in(rest, u, least, r, foes, b)
+        else if !foes(u.au_side, a.am_side) do best_in(rest, u, least, r, foes, b)
+        else
+          let g = gap(u, a)
+          if g > r || g < least do best_in(rest, u, least, r, foes, b)
+          else match b do
+            (_, d) -> let s = g +. (1.0 -. a.am_worth) *. 20.0
+              best_in(rest, u, least, r, foes, if s < d do (a.am_id, s) else b end)
+          end end
+        end end
+    end
+  end
+
+  -- ── A step ───────────────────────────────────────────────────────────────
+  doc "The field [dt] seconds on: over these ways and ground, with these other marks, [foes] saying which sides fight. Answers the field and what happened."
+  fn step(f0 : ArField, w : StrataLand.Ways.LdWays, marks : List(ArMark), foes : Int -> Int -> Bool needs c, dt : Float) : (ArField, List(ArEvent)) needs c do
+    let f = { f0 with af_turn: f0.af_turn + 1 }
+    let s = seen(f, marks)
+    match List.fold_left(f.af_units, (Nil, Nil, Nil, Nil), fn (acc, u) -> one(f, w, s, foes, dt, acc, u)) do
+      (us, evs, hits, shots) ->
+        let f1 = { f with af_units: List.reverse(us), af_shots: List.append(shots, f.af_shots) }
+        match fly(f1, s, foes, dt) do
+          (f2, e2, h2) -> match wound(f2, List.append(List.filter(hits, fn h -> Tuple.first(split3(h)) >= 0), h2)) do
+            (f3, e3) -> (f3, List.append(List.reverse(evs), List.append(e2, e3)))
+          end
+        end
+    end
+  end
+  pfn split3(h : (Int, Float, Int)) : (Int, Float) do match h do (a, b, _) -> (a, b) end end
+
+  -- one unit's step. acc: units done, events, harm to units (id, harm, by), shots loosed
+  pfn one(f : ArField, w : StrataLand.Ways.LdWays, s : ArSeen, foes : Int -> Int -> Bool, dt : Float, acc : (List(ArUnit), List(ArEvent), List((Int, Float, Int)), List(ArShot)), u0 : ArUnit) : (List(ArUnit), List(ArEvent), List((Int, Float, Int)), List(ArShot)) do
+    match acc do
+      (us, evs, hits, shots) ->
+        let k = kind_of(f, u0.au_kind)
+        let u1 = { u0 with au_was_x: u0.au_x, au_was_z: u0.au_z, au_cool: Math.max_float(0.0, u0.au_cool -. dt) }
+        let u2 = mind(f, w, s, foes, k, u1)
+        match Map.get(s.ax_all, u2.au_foe, lt) do
+          Some(a) ->
+            let g = gap(u2, a)
+            if g <= k.ak_reach && g >= k.ak_least do
+              let yaw = Math.atan2(a.am_x -. u2.au_x, a.am_z -. u2.au_z)
+              let u3 = settle(s, k, { u2 with au_yaw: turn_to(u2.au_yaw, yaw, dt *. 9.0), au_act: 2, au_stuck: 0.0 }, dt, w)
+              if u3.au_cool > 0.0 do (Cons(u3, us), evs, hits, shots)
+              else
+                let harm = k.ak_harm *. FdK.factor(k, a.am_tags)
+                let u4 = { u3 with au_cool: k.ak_every }
+                let said = Cons(AeStruck(u4.au_id, u4.au_kind, a.am_x, a.am_z), evs)
+                if k.ak_shot > 0.0 do (Cons(u4, us), said, hits, Cons(shoot(f, u4, k, a, harm), shots))
+                else if Option.is_some(unit_mark(f, a)) do (Cons(u4, us), said, Cons((a.am_id, harm, u4.au_id), hits), shots)
+                else (Cons(u4, us), Cons(AeHurt(a.am_id, FdK.through(harm, a.am_armour), u4.au_id, u4.au_side), said), hits, shots) end end
+              end
+            else match chase(w, k, u2, a, dt) do
+              u3 -> (Cons(settle(s, k, u3, dt, w), us), evs, hits, shots)
+            end end
+          None -> match advance(w, k, u2, dt) do
+            (u3, done) -> (Cons(settle(s, k, u3, dt, w), us), if done do Cons(AeDone(u3.au_id), evs) else evs end, hits, shots)
+          end
+        end
+    end
+  end
+  -- a mark that is a unit of the field: units' ids are found in the field's own list
+  pfn unit_mark(f : ArField, a : ArMark) : Option(Int) do if a.am_worth == 1.0 do (if List.any(f.af_units, fn u -> u.au_id == a.am_id) do Some(a.am_id) else None end) else None end end
+
+  -- whom to fight, and what to do when an order is over
+  pfn mind(f : ArField, w : StrataLand.Ways.LdWays, s : ArSeen, foes : Int -> Int -> Bool, k : StrataArmy.Kind.ArKind, u : ArUnit) : ArUnit do
+    let gone = u.au_foe >= 0 && Option.is_none(Map.get(s.ax_all, u.au_foe, lt))
+    let u1 = if gone do { u with au_foe: -1, au_way: Nil } else u end
+    match u1.au_order do
+      AoHit(t) ->
+        if Option.is_none(Map.get(s.ax_all, t, lt)) do next_order(w, { u1 with au_foe: -1, au_post: (u1.au_x, u1.au_z) }) else { u1 with au_foe: t } end
+      AoGo(_, _) -> { u1 with au_foe: -1 }
+      AoPush(x, z) ->
+        let u2 = look_out(f, s, foes, k, u1, k.ak_sight)
+        -- the fight on the way is over: on with the march
+        if u2.au_foe < 0 && List.is_empty(u2.au_way) && hypot(x -. u2.au_x, z -. u2.au_z) > 2.0 do { u2 with au_way: FdW.route(w, FdW.walker(), u2.au_x, u2.au_z, x, z, 400.0) } else u2 end
+      AoStand ->
+        let r = if u1.au_stance == 0 do k.ak_reach else if u1.au_stance == 1 do Math.min_float(k.ak_sight, Math.max_float(16.0, k.ak_reach)) else k.ak_sight end end
+        let u2 = look_out(f, s, foes, k, u1, r)
+        match u2.au_post do
+          (px, pz) ->
+            let off = hypot(px -. u2.au_x, pz -. u2.au_z)
+            -- a defender does not follow far
+            if u1.au_stance == 1 && u2.au_foe >= 0 && off > 26.0 do { u2 with au_foe: -1, au_way: FdW.route(w, FdW.walker(), u2.au_x, u2.au_z, px, pz, 80.0) }
+            else if u2.au_foe < 0 && List.is_empty(u2.au_way) && off > 3.0 && u2.au_stuck < 3.0 do { u2 with au_way: FdW.route(w, FdW.walker(), u2.au_x, u2.au_z, px, pz, 80.0) }
+            else u2 end end
+        end
+    end
+  end
+  -- looks for a foe every few turns, its own turn in the round; keeps the one it has while it is in sight
+  pfn look_out(f : ArField, s : ArSeen, foes : Int -> Int -> Bool, k : StrataArmy.Kind.ArKind, u : ArUnit, r : Float) : ArUnit do
+    if (f.af_turn + u.au_id) % 5 != 0 do u
+    else
+      let b = best_foe(s, u, k.ak_least, r, foes)
+      if b == u.au_foe do u else if b < 0 && u.au_foe < 0 do u else { u with au_foe: b, au_way: Nil } end end
+    end
+  end
+  pfn next_order(w : StrataLand.Ways.LdWays, u : ArUnit) : ArUnit do
+    match u.au_later do
+      Nil -> { u with au_order: AoStand, au_way: Nil }
+      Cons(AoGo(x, z), rest) -> { u with au_order: AoGo(x, z), au_later: rest, au_post: (x, z), au_way: FdW.route(w, FdW.walker(), u.au_x, u.au_z, x, z, 400.0) }
+      Cons(AoPush(x, z), rest) -> { u with au_order: AoPush(x, z), au_later: rest, au_post: (x, z), au_way: FdW.route(w, FdW.walker(), u.au_x, u.au_z, x, z, 400.0) }
+      Cons(AoHit(t), rest) -> { u with au_order: AoHit(t), au_later: rest, au_foe: t, au_way: Nil }
+      Cons(AoStand, rest) -> next_order(w, { u with au_later: rest })
+    end
+  end
+
+  -- after a foe out of reach; an engine waits for it, and a unit too near to shoot steps back
+  pfn chase(w : StrataLand.Ways.LdWays, k : StrataArmy.Kind.ArKind, u : ArUnit, a : ArMark, dt : Float) : ArUnit do
+    let g = gap(u, a)
+    let ordered = match u.au_order do
+      AoHit(_) -> true
+      AoPush(_, _) -> true
+      _ -> false
+    end
+    if g < k.ak_least do
+      let d = Math.max_float(0.1, hypot(a.am_x -. u.au_x, a.am_z -. u.au_z))
+      walk_to(w, k, { u with au_way: [(u.au_x -. (a.am_x -. u.au_x) /. d *. 6.0, u.au_z -. (a.am_z -. u.au_z) /. d *. 6.0)] }, k.ak_speed, dt)
+    else if u.au_stance == 0 && !ordered do { u with au_foe: -1, au_act: 0 }
+    else
+      -- head straight when it is clear; else a way, kept until the foe has moved from its end
+      let stale = match List.head_opt(List.reverse(u.au_way)) do
+        Some((ex, ez)) -> hypot(ex -. a.am_x, ez -. a.am_z) > a.am_r +. 6.0
+        None -> true
+      end
+      let u1 = if stale do { u with au_way: FdW.route(w, FdW.walker(), u.au_x, u.au_z, a.am_x, a.am_z, 60.0 +. g) } else u end
+      if List.is_empty(u1.au_way) do { u1 with au_act: 0, au_foe: (if ordered do u1.au_foe else -1 end), au_stuck: u1.au_stuck +. dt } else walk_to(w, k, u1, k.ak_speed, dt) end
+    end end
+  end
+  pfn advance(w : StrataLand.Ways.LdWays, k : StrataArmy.Kind.ArKind, u : ArUnit, dt : Float) : (ArUnit, Bool) do
+    if List.is_empty(u.au_way) do
+      match u.au_order do
+        AoStand -> ({ u with au_act: 0 }, false)
+        _ -> (next_order(w, { u with au_act: 0, au_post: (u.au_x, u.au_z) }), true)
+      end
+    else
+      let marching = match u.au_order do
+        AoStand -> k.ak_speed
+        _ -> Math.min_float(k.ak_speed, u.au_pace)
+      end
+      (walk_to(w, k, u, marching, dt), false)
+    end
+  end
+  -- along its way at [speed]; held up for two seconds, it gives the way up
+  pfn walk_to(w : StrataLand.Ways.LdWays, k : StrataArmy.Kind.ArKind, u : ArUnit, speed : Float, dt : Float) : ArUnit do
+    match u.au_way do
+      Nil -> { u with au_act: 0 }
+      Cons((x, z), rest) ->
+        let dx = x -. u.au_x
+        let dz = z -. u.au_z
+        let d = hypot(dx, dz)
+        let go = speed *. dt
+        let near = if List.is_empty(rest) do 0.25 else 1.2 end
+        if d <= Math.max_float(go, near) do
+          (if List.is_empty(rest) do { u with au_x: x, au_z: z, au_way: Nil, au_act: 1 } else walk_to(w, k, { u with au_way: rest }, speed, dt) end)
+        else
+          let nx = u.au_x +. dx /. d *. go
+          let nz = u.au_z +. dz /. d *. go
+          if FdW.open_at(w, FdW.walker(), nx, nz) || !FdW.open_at(w, FdW.walker(), u.au_x, u.au_z) do { u with au_x: nx, au_z: nz, au_yaw: turn_to(u.au_yaw, Math.atan2(dx, dz), dt *. 8.0), au_act: 1 }
+          else if u.au_stuck > 2.0 do { u with au_way: Nil, au_act: 0, au_stuck: 0.0 }
+          -- a blocked cell clipped at a corner: round it one axis at a time
+          else if FdW.open_at(w, FdW.walker(), nx, u.au_z) && Math.abs(dx) > 0.3 do { u with au_x: nx, au_stuck: u.au_stuck +. dt, au_act: 1 }
+          else if FdW.open_at(w, FdW.walker(), u.au_x, nz) do { u with au_z: nz, au_stuck: u.au_stuck +. dt, au_act: 1 }
+          else { u with au_stuck: u.au_stuck +. dt, au_act: 0 } end end end end
+        end
+    end
+  end
+  pfn turn_to(a : Float, b : Float, most : Float) : Float do
+    let d0 = b -. a
+    let d = d0 -. 6.283185307 *. Math.floor((d0 +. 3.141592654) /. 6.283185307)
+    a +. Math.max_float(0.0 -. most, Math.min_float(most, d))
+  end
+
+  -- units pushed out of each other, softly; engines stay put
+  pfn settle(s : ArSeen, k : StrataArmy.Kind.ArKind, u : ArUnit, dt : Float, w : StrataLand.Ways.LdWays) : ArUnit do
+    if k.ak_steady do u
+    else match List.fold_left(Map.get_or(s.ax_near, key(sq(u.au_x), sq(u.au_z)), Nil, lt), (0.0, 0.0), fn (p, a) -> shove(p, u, k.ak_radius, a)) do
+      (px, pz) ->
+        let m = hypot(px, pz)
+        if m < 0.02 do u
+        else
+          let most = Math.min_float(m, 2.0 *. dt) /. m
+          let x = u.au_x +. px *. most
+          let z = u.au_z +. pz *. most
+          if FdW.open_at(w, FdW.walker(), x, z) do { u with au_x: x, au_z: z } else u end
+        end
+    end end
+  end
+  pfn shove(p : (Float, Float), u : ArUnit, r : Float, a : ArMark) : (Float, Float) do
+    -- only things of a unit's size push
+    if a.am_id == u.au_id || a.am_r > 2.0 do p
+    else match p do
+      (px, pz) ->
+        let dx = u.au_x -. a.am_x
+        let dz = u.au_z -. a.am_z
+        let d = hypot(dx, dz)
+        let want = r +. a.am_r
+        if d >= want do p
+        else if d < 0.01 do (px +. int_to_float(u.au_id % 3 - 1) *. 0.1, pz +. 0.1)
+        else (px +. dx /. d *. (want -. d) *. 0.5, pz +. dz /. d *. (want -. d) *. 0.5) end end
+    end end
+  end
+
+  -- ── Shots ────────────────────────────────────────────────────────────────
+  -- aimed where the foe will be if it is a unit on the move, a little off by distance
+  pfn shoot(f : ArField, u : ArUnit, k : StrataArmy.Kind.ArKind, a : ArMark, harm : Float) : ArShot do
+    let d = hypot(a.am_x -. u.au_x, a.am_z -. u.au_z)
+    let h = Strata.Seed.cell(f.af_seed, 61, u.au_id, f.af_turn, 0)
+    let off = d *. 0.03
+    { as_kind: u.au_kind, as_side: u.au_side, as_from: u.au_id, as_to: a.am_id, as_x0: u.au_x, as_z0: u.au_z,
+      as_x1: a.am_x +. (Strata.Seed.unit(h) -. 0.5) *. off, as_z1: a.am_z +. (Strata.Seed.unit(Strata.Seed.next(h)) -. 0.5) *. off, as_t: 0.0, as_time: Math.max_float(0.05, d /. k.ak_shot), as_harm: harm }
+  end
+  pfn fly(f : ArField, s : ArSeen, foes : Int -> Int -> Bool, dt : Float) : (ArField, List(ArEvent), List((Int, Float, Int))) do
+    match List.partition(List.map(f.af_shots, fn a -> { a with as_t: a.as_t +. dt }), fn a -> a.as_t < a.as_time) do
+      (still, landed) -> match List.fold_left(landed, (Nil, Nil), fn (acc, a) -> land(f, s, foes, acc, a)) do
+        (evs, hits) -> ({ f with af_shots: still }, evs, hits)
+      end
+    end
+  end
+  pfn land(f : ArField, s : ArSeen, foes : Int -> Int -> Bool, acc : (List(ArEvent), List((Int, Float, Int))), a : ArShot) : (List(ArEvent), List((Int, Float, Int))) do
+    let k = kind_of(f, a.as_kind)
+    match acc do
+      (evs, hits) ->
+        let said = Cons(AeLanded(a.as_kind, a.as_x1, a.as_z1, k.ak_splash, a.as_side), evs)
+        if k.ak_splash > 0.0 do
+          let r = k.ak_splash
+          let near = List.filter(Map.values(s.ax_all), fn m -> m.am_side != a.as_side && foes(a.as_side, m.am_side) && hypot(m.am_x -. a.as_x1, m.am_z -. a.as_z1) -. m.am_r < r)
+          List.fold_left(near, (said, hits), fn (c, m) -> harm_one(f, c, m, a, a.as_harm /. FdK.factor(k, tags_of(s, a.as_to)) *. FdK.factor(k, m.am_tags)))
+        else match Map.get(s.ax_all, a.as_to, lt) do
+          -- a plain shot hits if its mark is still about where it was aimed
+          Some(m) -> if hypot(m.am_x -. a.as_x1, m.am_z -. a.as_z1) -. m.am_r < 1.0 do harm_one(f, (said, hits), m, a, a.as_harm) else (said, hits) end
+          None -> (said, hits)
+        end end
+    end
+  end
+  pfn tags_of(s : ArSeen, id : Int) : List(String) do
+    match Map.get(s.ax_all, id, lt) do
+      Some(m) -> m.am_tags
+      None -> Nil
+    end
+  end
+  pfn harm_one(f : ArField, acc : (List(ArEvent), List((Int, Float, Int))), m : ArMark, a : ArShot, harm : Float) : (List(ArEvent), List((Int, Float, Int))) do
+    match acc do
+      (evs, hits) -> if Option.is_some(unit_mark(f, m)) do (evs, Cons((m.am_id, harm, a.as_from), hits)) else (Cons(AeHurt(m.am_id, FdK.through(harm, m.am_armour), a.as_from, a.as_side), evs), hits) end
+    end
+  end
+
+  -- harm done to units: (id, harm before armour, by); the dead leave the field
+  pfn wound(f : ArField, hits : List((Int, Float, Int))) : (ArField, List(ArEvent)) do
+    if List.is_empty(hits) do (f, Nil)
+    else
+      let sums = List.fold_left(hits, Map.empty(), fn (m, h) -> match h do (id, v, from) -> Map.insert(m, id, Cons((v, from), Map.get_or(m, id, Nil, lt)), lt) end)
+      let after = List.map(f.af_units, fn u -> match Map.get(sums, u.au_id, lt) do
+        None -> u
+        Some(vs) -> List.fold_left(vs, u, fn (a, v) -> struck_by(a, kind_of(f, u.au_kind), v))
+      end)
+      match List.partition(after, fn u -> u.au_hp > 0.0) do
+        (live, dead) ->
+          let killers = List.flat_map(dead, fn u -> List.take(List.map(Map.get_or(sums, u.au_id, Nil, lt), fn v -> Tuple.second(v)), 1))
+          ({ f with af_units: if List.is_empty(killers) do live else List.map(live, fn u -> if List.member(killers, u.au_id) do { u with au_kills: u.au_kills + 1 } else u end) end }, List.map(dead, fn u -> AeDied(u)))
+      end
+    end
+  end
+  -- hurt; a unit standing with no foe turns on who did it
+  pfn struck_by(u : ArUnit, k : StrataArmy.Kind.ArKind, v : (Float, Int)) : ArUnit do
+    match v do
+      (harm, from) ->
+        let u1 = { u with au_hp: u.au_hp -. FdK.through(harm, k.ak_armour) }
+        if u1.au_foe >= 0 || from < 0 || u1.au_stance == 0 do u1
+        else match u1.au_order do
+          AoGo(_, _) -> u1
+          _ -> { u1 with au_foe: from }
+        end end
+    end
+  end
+
+  doc "An event as plain values, for a game that cannot match another package's constructors (GAPS S33): (0 a mark hurt: its id, harm, x and z 0, by unit, its side; 1 a unit died: its id, 0, its place, its kind, its side; 2 a blow or shot loosed: the unit, 0, where at, its kind; 3 a shot landed: its kind, its splash, its place, -1, its side; 4 an order done: the unit)."
+  fn event_parts(e : ArEvent) : (Int, Int, Float, Float, Float, Int, Int) do
+    match e do
+      AeHurt(id, harm, from, side) -> (0, id, harm, 0.0, 0.0, from, side)
+      AeDied(u) -> (1, u.au_id, 0.0, u.au_x, u.au_z, u.au_kind, u.au_side)
+      AeStruck(id, kind, x, z) -> (2, id, 0.0, x, z, kind, -1)
+      AeLanded(kind, x, z, r, side) -> (3, kind, r, x, z, -1, side)
+      AeDone(id) -> (4, id, 0.0, 0.0, 0.0, -1, -1)
+    end
+  end
+  doc "Is the unit standing with nothing to do?"
+  fn idle(u : ArUnit) : Bool do
+    match u.au_order do
+      AoStand -> u.au_foe < 0
+      _ -> false
+    end
+  end
+  doc "Is the unit inside the fight: with a foe, or ordered at one?"
+  fn fighting(u : ArUnit) : Bool do u.au_foe >= 0 end
+end

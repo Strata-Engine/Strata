@@ -1,0 +1,120 @@
+-- Units marching, fighting each other and marks, and orders in turn.
+mod StrataArmy.Test.Army do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataArmy.Kind as AtK
+  alias StrataArmy.Field as AtF
+  alias StrataLand.Ways as AtW
+
+  pfn flat() : StrataLand.Ways.LdWays do
+    let n = 256
+    let a = NativeArray.make_int(n * n, 20)
+    AtW.make({ gd_n: n, gd_scale: 0.5, gd_sea: 16, gd_seed: 1, gd_limit: 12, gd_made: a, gd_h: a, gd_skin: NativeArray.make_int(n * n, 0), gd_sites: Nil })
+  end
+  pfn kinds() : List(StrataArmy.Kind.ArKind) do
+    [AtK.kind("club", "Club"), AtK.shooting(AtK.striking(AtK.kind("bow", "Bow"), 8.0, 1.5), 22.0, 30.0, 0.0), AtK.against(AtK.kind("spear", "Spear"), "giant", 4.0),
+     AtK.engine(AtK.splashing(AtK.shooting(AtK.striking(AtK.kind("stone", "Stone thrower"), 30.0, 4.0), 40.0, 20.0, 10.0), 4.0))]
+  end
+  pfn start() : StrataArmy.Field.ArField do AtF.field(kinds(), 5) end
+  pfn war(a : Int, b : Int) : Bool do a != b end
+  pfn run(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, marks : List(StrataArmy.Field.ArMark), n : Int, evs : List(StrataArmy.Field.ArEvent)) : (StrataArmy.Field.ArField, List(StrataArmy.Field.ArEvent)) do
+    if n <= 0 do (f, evs) else match AtF.step(f, w, marks, war, 0.1) do (f2, e) -> run(f2, w, marks, n - 1, List.append(evs, e)) end end
+  end
+  pfn place(f : StrataArmy.Field.ArField, id : Int) : (Float, Float) do
+    match AtF.unit(f, id) do
+      Some(u) -> (u.au_x, u.au_z)
+      None -> (999.0, 999.0)
+    end
+  end
+  pfn near(a : (Float, Float), b : (Float, Float), r : Float) : Bool do match (a, b) do ((ax, az), (bx, bz)) -> Math.abs(ax -. bx) < r && Math.abs(az -. bz) < r end end
+  pfn hut(id : Int, side : Int, x : Float, z : Float) : StrataArmy.Field.ArMark do { am_id: id, am_side: side, am_x: x, am_z: z, am_r: 3.0, am_armour: 1.0, am_tags: ["building"], am_worth: 0.3 } end
+  pfn harm_to(evs : List(StrataArmy.Field.ArEvent), id : Int) : Float do
+    List.fold_left(evs, 0.0, fn (m, e) -> match AtF.event_parts(e) do (w, i, h, _, _, _, _) -> if w == 0 && i == id do m +. h else m end end)
+  end
+
+  describe "Field" do
+    test "a march ends at the places, round a wall" do
+      let w = AtW.block_box(flat(), -2.0, -30.0, 2.0, 30.0, true)
+      let f = AtF.raise(AtF.raise(start(), 1, 0, 0, -20.0, 0.0, 0), 2, 1, 0, -20.0, 3.0, 0)
+      match run(AtF.march(f, w, [(1, (20.0, 0.0)), (2, (20.0, 3.0))], 20.0, 1.0, false, false), w, Nil, 500, Nil) do
+        (g, evs) ->
+          Test.assert_true(near(place(g, 1), (20.0, 0.0), 0.6) && near(place(g, 2), (20.0, 3.0), 0.6), "both there")
+          Test.assert_eq(2, List.length(List.filter(evs, fn e -> match AtF.event_parts(e) do (k, _, _, _, _, _, _) -> k == 4 end)), "two orders done")
+      end
+    end
+    test "orders given for later are done in turn" do
+      let w = flat()
+      let f0 = AtF.raise(start(), 1, 0, 0, 0.0, 0.0, 0)
+      let f = AtF.march(AtF.march(f0, w, [(1, (10.0, 0.0))], 10.0, 0.0, false, false), w, [(1, (10.0, 10.0))], 10.0, 10.0, false, true)
+      match (run(f, w, Nil, 32, Nil), run(f, w, Nil, 90, Nil)) do
+        ((a, _), (b, _)) -> Test.assert_true(Tuple.second(place(a, 1)) < 1.0 && near(place(b, 1), (10.0, 10.0), 0.5), "first along, then up")
+      end
+    end
+    test "three beat one, and the dead leave the field" do
+      let f = AtF.raise(AtF.raise(AtF.raise(AtF.raise(start(), 1, 0, 0, -6.0, 0.0, 0), 2, 0, 0, -6.0, 2.0, 0), 3, 0, 0, -6.0, -2.0, 0), 4, 0, 1, 6.0, 0.0, 0)
+      match run(f, flat(), Nil, 200, Nil) do
+        (g, _) -> Test.assert_eq((3, 0), (List.length(AtF.of_side(g, 0)), List.length(AtF.of_side(g, 1))), "side 0 holds")
+      end
+    end
+    test "archers hit from afar and standing ground does not chase" do
+      let f = AtF.stance(AtF.raise(AtF.raise(start(), 1, 1, 0, 0.0, 0.0, 0), 2, 0, 1, 18.0, 0.0, 0), [1, 2], 0)
+      match run(f, flat(), Nil, 40, Nil) do
+        (g, _) -> match AtF.unit(g, 2) do
+          Some(u) -> Test.assert_true(u.au_hp < 40.0 && near((u.au_x, u.au_z), (18.0, 0.0), 0.1), "hurt where it stands")
+          None -> Test.assert_true(false, "not dead yet")
+        end
+      end
+    end
+    test "a plain march walks past a foe, a push stops to fight" do
+      let w = flat()
+      let f = AtF.stance(AtF.raise(AtF.raise(start(), 1, 0, 0, 0.0, 0.0, 0), 2, 0, 1, 15.0, 6.0, 0), [2], 0)
+      match (run(AtF.march(f, w, [(1, (30.0, 0.0))], 30.0, 0.0, false, false), w, Nil, 110, Nil), run(AtF.march(f, w, [(1, (30.0, 0.0))], 30.0, 0.0, true, false), w, Nil, 110, Nil)) do
+        ((a, _), (b, _)) -> match (AtF.unit(a, 2), AtF.unit(b, 2)) do
+          (Some(u), v) -> Test.assert_true(u.au_hp == 40.0 && near(place(a, 1), (30.0, 0.0), 1.0) && (match v do
+            Some(x) -> x.au_hp < 40.0
+            None -> true
+          end), "one passed by, one fought")
+          _ -> Test.assert_true(false, "the foe stands")
+        end
+      end
+    end
+    test "marks are hurt by events: an ordered attack on a building, more against a tag, and a splash" do
+      let w = flat()
+      let f = AtF.attack(AtF.raise(start(), 1, 0, 0, 0.0, 0.0, 0), [1], 900, false)
+      match run(f, w, [hut(900, 1, 12.0, 0.0)], 100, Nil) do
+        (_, evs) -> Test.assert_true(harm_to(evs, 900) >= 20.0, "blows of 6 less 1")
+      end
+      let giant = { am_id: 901, am_side: 1, am_x: 4.0, am_z: 0.0, am_r: 2.0, am_armour: 0.0, am_tags: ["giant"], am_worth: 0.9 }
+      match (run(AtF.raise(start(), 1, 2, 0, 0.0, 0.0, 0), w, [giant], 30, Nil), run(AtF.raise(start(), 1, 0, 0, 0.0, 0.0, 0), w, [giant], 30, Nil)) do
+        ((_, a), (_, b)) -> Test.assert_true(harm_to(b, 901) > 0.0 && harm_to(a, 901) == harm_to(b, 901) *. 4.0, "a spear does four times")
+      end
+      match run(AtF.raise(start(), 1, 3, 0, 0.0, 0.0, 0), w, [hut(900, 1, 25.0, 0.0), hut(902, 1, 25.0, 6.0)], 60, Nil) do
+        (_, evs) -> Test.assert_true(harm_to(evs, 900) > 0.0 && harm_to(evs, 902) > 0.0, "both in the splash")
+      end
+    end
+    test "a blast throws and hurts, more in the middle" do
+      let f = AtF.raise(AtF.raise(start(), 1, 0, 0, 1.0, 0.0, 0), 2, 0, 0, 5.0, 0.0, 0)
+      match AtF.blast(f, 0.0, 0.0, 6.0, 20.0, 4.0, fn _ -> true) do
+        (g, _) -> match (AtF.unit(g, 1), AtF.unit(g, 2)) do
+          (Some(a), Some(b)) -> Test.assert_true(a.au_hp < b.au_hp && a.au_x > 3.0, "nearer is worse")
+          _ -> Test.assert_true(false, "both live")
+        end
+      end
+    end
+    test "two hundred units at war step quickly" do
+      let w = flat()
+      let f = List.fold_left(List.range(0, 200), start(), fn (a, i) -> AtF.raise(a, i + 1, i % 2, i % 2, int_to_float(i % 20) *. 2.0 -. 20.0, (if i % 2 == 0 do -12.0 else 12.0 end) +. int_to_float(i / 20), 0))
+      let t0 = System.monotonic_time()
+      match run(f, w, Nil, 100, Nil) do
+        (g, _) ->
+          let ms = System.monotonic_time() - t0
+          Test.assert_true(List.length(g.af_units) < 200 && ms < 4000, int_to_string(ms) ++ " ms for 100 steps, " ++ int_to_string(List.length(g.af_units)) ++ " left")
+      end
+    end
+  end
+end
