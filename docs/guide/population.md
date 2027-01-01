@@ -21,10 +21,13 @@ of declaration, each its own namespace of names:
   base density a square metre times a curve of each of some fields, passing
   only inside some zones and outside others.
 
-There are three placers. A **cover** layer rolls a block onto each floor of
+There are six placers. A **cover** layer rolls a block onto each floor of
 a column. A **scatter** layer stamps a template (or one block) at a hashed
 place in each cell, by `Strata.Feature`'s cells. A **site** layer stamps a
 template at each of its sites and draws the ground to the site's floor.
+**hang**, **attach** and **climb** layers grow on surfaces that are not
+floors: ceilings, the instances of a scatter layer, and walls ("Growth on
+surfaces" below).
 Layers run in declaration order, except that a layer runs after every layer
 whose cover it reads. Every placement is a function of world position and
 seed alone, so a chunk comes out the same from any Ground that holds it,
@@ -73,7 +76,7 @@ let hs2 = Pq.adapt_with(plan, x0, z0, n, voxel, hs)
 let ruled = Pq.adapted_with(plan, x0, z0, n, voxel)
 -- the Ground takes the world's scale and the level, and works out voxel itself
 let g = Pq.ground(x0, z0, n, scale, level, tops, waters)
-  |> Pq.with_surfaces(counts, ys, kinds)              -- optional: every floor and ceiling
+  |> Pq.with_surfaces(counts, ys, kinds)              -- optional: every floor and ceiling (a hang layer needs it)
   |> Pq.with_field(1, slope)
 let t = Pq.fields_with(plan, seed, g)                 -- every field, zone and density, once
 let c2 = Pq.place_with(plan, seed, k, c, g, t)
@@ -105,7 +108,7 @@ masks from `cell_places`.
 **What a game holds.** `Pop`, `Frozen`, `Ground`, `PopPlan` and `Table`
 are opaque: a game makes them only through the calls above (`new` and the
 builders, `freeze` and `fit_all`, `ground` with `with_surfaces` and
-`with_field`, `plan`, and `fields`, `fields_with`, `fields_for`,
+`with_field` and `with_density`, `plan`, and `fields`, `fields_with`, `fields_for`,
 `fields_at` or `table_for`; `Strata.PopulationFile.read` and `read_into`
 also make a `Pop`), so none skips freeze's checks, `problems` or a Table's
 identity. March has no package-private visibility, so the `Frozen` readers
@@ -113,8 +116,9 @@ identity. March has no package-private visibility, so the `Frozen` readers
 like) are public; a game needs the names, indices and counts
 (`layer_names`, `layer_index`, `layer_count` and theirs for fields, zones
 and shape sets), the layer readers and `shape_set_templates`. A layer's
-placer is asked by name: `is_cover(f, l)`, `is_scatter(f, l)` and
-`is_site(f, l)` (each false for no such layer).
+placer is asked by name: `is_cover(f, l)`, `is_scatter(f, l)`,
+`is_site(f, l)`, `is_hang(f, l)`, `is_attach(f, l)` and `is_climb(f, l)`
+(each false for no such layer).
 `freeze_subject` (which declaration a freeze message is about) and
 `PopulationFile.ground_fields` (the ten built-in fields, for `read_into`)
 are public for games; `default_seen` and `walk_ok` only because
@@ -136,6 +140,8 @@ wrong with a Ground. Its size:
   `ceil(reach / voxel) + 1`, where `reach` is the widest template's
   half-width in metres, and more for each cover field a layer reads
   (`ceil(radius / voxel)` a hop, adding up along chains);
+- with a climb layer, its length and its cell's side in columns, and with a
+  hang layer of templates, half the widest;
 - above level 0 the pad is counted in that level's columns, which is why
   `plan_pad` takes the level's voxel size, not the world's scale.
 
@@ -195,17 +201,77 @@ top), and they stand as shapes (see [Shapes](shapes.md)). Above level 0 the laye
 stamps coarse as before, and in a world at the detail scale or finer it is
 an ordinary stamp layer, so one declaration serves both.
 
-**Limits (stages 1 and 4).**
+**Growth on surfaces.** Design: `docs/2026-12-31-surface-growth-design.md`.
+Three placers put things on ceilings, trunks and walls. They write only into
+air, at level 0 only, and what grows is a function of the seed and the place
+like everything else.
+
+```
+[shapes roots]      kind = blocks  ids = 28
+[shapes root_tip]   kind = blocks  ids = 29
+[shapes moss]       kind = blocks  ids = 30       # the first of six ids (Blocks.register_growth)
+[shapes ivy]        kind = blocks  ids = 36
+[layer cave_roots]  kind = hang    blocks = roots  tip = root_tip  base = 0.3
+                    length = 2..9  salt = 31
+[layer trunk_moss]  kind = attach  host = forest  where = side  shapes = moss
+                    count = 0..4  height = 0.1..0.6  salt = 32
+[layer ivy]         kind = climb   blocks = ivy  base = 0.01  inside = cliff
+                    cell = 8  length = 24  up = 0.6  light = 0.2  wander = 0.4
+                    branch = 0.1  salt = 33
+```
+
+- **hang** rolls its density on each ceiling and lays a run of blocks down
+  from it, `length` long, stopping at anything that is not air; `tip` is the
+  last block of a run that reached its full length. With `shapes = SET` in
+  place of `blocks` it hangs a template by its top row. The ceilings are the
+  kind 1 surfaces of `with_surfaces`, and a run hangs from a chunk above, so
+  the Ground gives `Pq.hang_rows(plan)` rows of them over the chunk's top. The
+  game says it does so with `Pn.ground_ceilings(p)`; `freeze` refuses a hang
+  layer without it.
+- **attach** puts guests on every instance of the scatter layer `host`:
+  `count` of them, on its sides, its top or its undersides, at a `height` that
+  is a share of the host's own. A guest is a template (for a side, its back at
+  z = 0) or a growth block. Guests of guests are refused.
+- **climb** starts a walk at the foot of a wall in each cell and goes from
+  block to block over the ground's faces, round its corners, for `length`
+  blocks (32 at most). `up`, `light` (open air above and outside) and `wander`
+  weigh the ways on. The Ground says what is solid:
+  `Pq.with_density(g, fn (x, y, z) -> Bool)`, for any voxel within a walk's
+  length of the chunk, the same from every chunk; `Pn.ground_solid(p)` promises
+  it to `freeze`.
+  It is asked about 200 times a walk, so a density made of noise should be
+  sampled beforehand over the steep columns (the viewer's `walk_noise`).
+
+A file with hang or climb is read with `read_into(Pn.new() |>
+Pn.ground_ceilings() |> Pn.ground_solid(), text, named)`, since `read`
+freezes a `Pop` that promises neither.
+
+A growth block (`Strata.Blocks.register_growth(registry, texture)`, which
+answers the first of six ids, one a face) lies flat on the block behind it and
+does not collide. An edit that takes that block away takes it too, through
+`Strata.Edit.unsupported`.
+
+When the host is a prop layer the attach layer must be one as well
+(`props = SET` on both, at one voxel size). `Pq.prop_guests(plan, host,
+variant, rot, hash)` lists one prop's guests and `Strata.Shapes.with_guests`
+stands them (see [Shapes](shapes.md)).
+
+**Limits (stages 1 and 4, and growth).**
 
 - Props are scatter layers only (a site layer cannot be one yet), and a
   prop draws no template probabilities: every instance of a variant shares
   one grid.
 - No shape generators (templates are the game's own or `.vox` files), no
-  polygon zones, and only the cover, scatter and site placers.
+  polygon zones.
 - A cover field of a scatter layer counts its instances: one 6 m cover
   field is about 0.1 ms a chunk, the whole budget for fields. Two cover
   layers together are about 0.19 ms against 0.1 ms.
 - Scatter instances stand on the column's top, never on a cave floor.
+- A climb walk starts from a column's top, so it climbs cliffs and not cave
+  walls. It reads the ground, not what was stamped: it does not climb a trunk
+  or a ruin.
+- Growth reads the generator, not the edited world: a chunk made after a dig
+  next door still shows ivy on the wall that was dug away there.
 - Above level 0, ground slots and regions zones are read at the coarse
   column, so an instance whose rule reads one can differ from level 0's.
   A level-L chunk costs about 4^L level-0 chunks of stamps.

@@ -121,7 +121,7 @@ static inline int en_ground_find(const EnWorld *w, const double p[3], const doub
     if (!en_box_voxels(sc, p, h, v0, v1) || !isfinite(b)) return 0;
     double fu = ceil(b), fd = floor(b);
     if (fu == fd) fd -= 1;
-    EnChunkCache cc = {NULL, 0, 0, 0, 0};
+    EnChunkCache cc = {NULL, 0, 0, 0, 0, NULL, NULL};
     for (;;) {
         double du = fu - b, dd = b - fd;
         int up = du <= dd;

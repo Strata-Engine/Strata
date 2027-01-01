@@ -16,6 +16,23 @@ vec3 class_tint(uint c) {
     return 0.25 + 0.75 * fract((p.xxy + p.yzz) * p.zyx);
 }
 
+// The far map itself, on the ground it stands for: each column in its class's colour, tinted by its level, with a grid of its
+// chunks. Red where the level holds nothing there, blue where the map's top is over this point (under a roof or a tree), black
+// where it is under it (the map lags).
+vec3 far_view(vec3 at, vec3 n, int level) {
+    const vec3 TINT[5] = vec3[5](vec3(1.0), vec3(1.0, 0.8, 0.5), vec3(0.6, 1.0, 0.6), vec3(0.6, 0.8, 1.0), vec3(1.0, 0.6, 1.0));
+    float vs = float(1 << level);
+    vec3 p = (at - n * 0.5 * vs) / vs;
+    ivec2 q = ivec2(floor(p.xz));
+    FarCol c = far_col(level, q.x >> 5, q.y >> 5);
+    if (c.hi <= c.lo) return vec3(0.8, 0.0, 0.0);
+    float over = float(far_top(level, 0, q.x, q.y)) - p.y;
+    if (over <= -0.1) return vec3(0.0);
+    vec3 col = class_color(far_cls(level, q.x, q.y)) * TINT[level % 5] * (0.5 + 0.5 * max(dot(n, u.sun.xyz), 0.0));
+    if ((q.x & 31) == 0 || (q.y & 31) == 0) col *= 0.6;
+    return n.y > 0.5 && over > 1.1 ? mix(col, vec3(0.1, 0.2, 1.0), 0.6) : col;
+}
+
 void main() {
     float depth = texture(gb_depth, v_uv).r;
     int mode = int(u.light.x);
@@ -43,6 +60,7 @@ void main() {
         o_lit = vec4(hit ? class_tint(h.cls) * (0.6 + 0.4 * max(dot(n, u.sun.xyz), 0.0)) : vec3(0.0), 1.0);
         return;
     }
+    if (far_on() && u.far.z > 0.5) { o_lit = vec4(far_view(world / u.eye.w, n, figure || r8 >= 16 ? 0 : far_level(nm.g)), 1.0); return; }
     if (mode == 0) { o_lit = vec4(shade_flat(albedo, n, nm.a, world), 1.0); return; }
     float ndl = max(dot(n, u.sun.xyz), 0.0);
     // What is under the surface the eye is under gets less light the deeper it lies, and the sun's ripples.
@@ -50,11 +68,13 @@ void main() {
     vec3 dim = wet ? depth_light(world.y) : vec3(1.0);
     float ripple = wet ? caustics(world) : 1.0;
     // a chunk above level 0 (the far field) is lit by the sun and sky alone, as mode 1 lights everything:
-    // it is not in the light volume, and its rays would start inside the finer world under it
+    // it is not in the light volume, and its rays would start inside the finer world under it. With a far map its sun is
+    // gathered as the near field's is, by rays over the map, and it is lit below with the rest
     bool far = !figure && r8 < 16 && nm.g > 0.5;
-    if (mode == 1 || far) {
+    int level = far ? far_level(nm.g) : 0;
+    if (mode == 1 || (far && !far_on())) {
         vec3 flat_lit = albedo * (u.sun_color.rgb * ndl * cloud_shadow(world) * dim * ripple + sky_flat(n) * dim);
-        o_lit = vec4(fogged(weathered(flat_lit, albedo, n, world, normalize(u.eye.xyz - world), 1.0, figure), world), 1.0);
+        o_lit = vec4(fogged(weathered(flat_lit, albedo, n, world, normalize(u.eye.xyz - world), 1.0, figure, level), world), 1.0);
         return;
     }
 
@@ -113,7 +133,10 @@ void main() {
     if (wsum > 0.0) { sky = acc.rgb / wsum; sun_vis = acc.a / wsum; }
     else if (back.x >= 0) { sky = sky_flat(n); sun_vis = texelFetch(hist_cur, back, 0).a; }   // another face beside it stands in
     // nothing near at all (an edge against the sky, say): a ray of its own
-    else { sky = sky_flat(n); sun_vis = sun_visible(at, n, sun_toward(rand2(ivec2(gl_FragCoord.xy), int(u.light.z), 0))); }
+    else {
+        vec3 toward = sun_toward(rand2(ivec2(gl_FragCoord.xy), int(u.light.z), 0));
+        sky = sky_flat(n); sun_vis = far ? far_sun(at, n, level, toward) : sun_visible(at, n, toward);
+    }
     if (rays == 0) sky = sky_flat(n);
     float count = meta.r;
     // the plain figures' shadow, from this frame's map, the darker of it and the
@@ -123,7 +146,7 @@ void main() {
     // the pixel's light class: flat quads carry it; models and plants do not, and are looked up
     // a figure carries its roughness there instead, and its emission in the albedo's alpha
     uint cls = figure ? 0u : uint(nm.b * 255.0 + 0.5);
-    if (cls == 0u && !figure) cls = class_at(at - n * 0.01);
+    if (cls == 0u && !figure && !far) cls = class_at(at - n * 0.01);
     // under cloud the sun's light comes from all over the sky: shadows soften and faces turned from it still get some
     float soft = 0.65 * u.cloud.z;
     float sun_term = ndl * sun_vis * (1.0 - soft) + soft * (0.45 + 0.55 * max(n.y, 0.0)) * mix(0.55, 1.0, sun_vis);
@@ -132,20 +155,22 @@ void main() {
     vec3 col = albedo * (u.sun_color.rgb * sun_term * dim * ripple + sky * dim);
     // the lamps: gathered with their shadows where the gather pass does that (a pixel no gathered one matches takes them unshadowed);
     // else light mode 8 alone, unshadowed
-    if (lamps_gathered) col += albedo * (wsum > 0.0 ? lacc / wsum : lamps_unshadowed(at, n)) * dim;
-    else if (mode == 8 && u.water2.z > 0.5) col += albedo * lamps_unshadowed(at, n) * dim;
-    if (mode >= 4) col += figure ? albedo * (float(fcode & 63) / 63.0) * GLOW : albedo * class_emission(cls) * GLOW;
+    // no lamp is known of in the far field
+    if (lamps_gathered && !far) col += albedo * (wsum > 0.0 ? lacc / wsum : lamps_unshadowed(at, n)) * dim;
+    else if (mode == 8 && u.water2.z > 0.5 && !far) col += albedo * lamps_unshadowed(at, n) * dim;
+    if (mode >= 4 && !far) col += figure ? albedo * (float(fcode & 63) / 63.0) * GLOW : albedo * class_emission(cls) * GLOW;
     if (mode >= 3) {
         // the sun's highlight on anything not fully rough; a mirror ray for what is smooth
         float rough = figure ? nm.b : (cls == 0u ? 1.0 : float(class_roughness(cls)) / 255.0);
         vec3 toward_eye = normalize(u.eye.xyz - world);
         if (rough < 0.25 && u.sun_color.w > 0.5) {
             float share = mirror_share(n, toward_eye, 0.12) * (1.0 - rough);
-            col = mix(col, reflected(at + n * 0.02, mirror_dir(toward_eye, n, n), -1000000), share);
+            vec3 dir = mirror_dir(toward_eye, n, n);
+            col = mix(col, far ? far_mirror(far_off_face(at, n, level), dir, level, 0.0) : reflected(at + n * 0.02, dir, -1000000), share);
         }
         col += sun_highlight(n, toward_eye, rough, sun_vis * clouded);
     }
-    col = weathered(col, albedo, n, world, normalize(u.eye.xyz - world), sun_vis * (1.0 - soft) * clouded, figure);
+    col = weathered(col, albedo, n, world, normalize(u.eye.xyz - world), sun_vis * (1.0 - soft) * clouded, figure, level);
     o_lit = vec4(fogged(col, world), 1.0);
     // light mode 5, for finding grain: lit as 4, but each pixel shows its memory: grey by how many past samples it leans on (white 64 and more),
     // red where it was made to start over this frame (an edit near it, a moving body, a moved sun), blue where a moving figure's shadow box is

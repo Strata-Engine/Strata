@@ -5,7 +5,8 @@
  * The sweep is Strata.Query.sweep, operation for operation, against the kernel's one-bit-a-voxel copy of the blocks
  * (every stopping block a whole cell): one axis at a time, y then x then z, each axis in steps no longer than the box
  * is thick (at least 0.05 voxels), stopping 1e-4 voxels short of the nearest face met. Contraction is off here as in
- * the rest of strata_ent.h, so on a world without model blocks the two agree to the last bit.
+ * the rest of strata_ent.h, so on a world without model blocks the two agree to the last bit. With boxes
+ * (strata_ent.h, section "boxes") it is Strata.Query.sweep_with.
  *
  * Routes. A route is n points (1..EN_ROUTE_MAX), copied at en_route into one pool of route_points points. The pool is
  * first fit over a list of free blocks kept in order of start, neighbouring free blocks joined; nothing is ever moved,
@@ -39,7 +40,7 @@
 #define EN_SWEEP_VOXELS (1 << 22)  /* voxels a swept box may cover at once; a bigger box is refused (-1) */
 
 /* ---- the sweep ---- */
-typedef struct { const EnChunk *c; int kx, ky, kz, ok; } EnChunkCache;
+typedef struct { const EnChunk *c; int kx, ky, kz, ok; const double *lo, *hi; } EnChunkCache;   /* lo, hi: where a sweep starts */
 
 /* 1 solid, 0 clear, -1 not held; the last chunk found is kept in cc */
 static inline int en_cached_solid(const EnWorld *w, EnChunkCache *cc, int vx, int vy, int vz) {
@@ -50,8 +51,29 @@ static inline int en_cached_solid(const EnWorld *w, EnChunkCache *cc, int vx, in
     return cc->c ? en_chunk_bit(cc->c, vx, vy, vz) : -1;
 }
 
+/* Strata.Query.lim_extra over the boxes of the chunks holding voxels v0 .. v0 + n - 1: the nearest face along axis of
+ * a box that (lo, hi) overlaps and the sweep's start does not, into *best if it is nearer than what is there */
+static inline int en_box_faces(const EnWorld *w, const EnChunkCache *cc, const int v0[3], const int n[3], const double lo[3],
+                               const double hi[3], int axis, int forward, int have, double *best) {
+    for (int cz = en_floor32(v0[2]); cz <= en_floor32(v0[2] + n[2] - 1); cz++)
+        for (int cy = en_floor32(v0[1]); cy <= en_floor32(v0[1] + n[1] - 1); cy++)
+            for (int cx = en_floor32(v0[0]); cx <= en_floor32(v0[0] + n[0] - 1); cx++) {
+                const EnBoxes *c = en_boxes_find(w, cx, cy, cz);
+                if (!c) continue;
+                for (int i = 0; i < c->n; i++) {
+                    const float *b = c->b + 6 * i;
+                    if (!(lo[0] < b[3] && hi[0] > b[0] && lo[1] < b[4] && hi[1] > b[1] && lo[2] < b[5] && hi[2] > b[2])) continue;
+                    const double *s0 = cc->lo, *s1 = cc->hi;
+                    if (s0 && s0[0] < b[3] && s1[0] > b[0] && s0[1] < b[4] && s1[1] > b[1] && s0[2] < b[5] && s1[2] > b[2]) continue;
+                    double f = forward ? b[axis] : b[3 + axis];
+                    if (!have || (forward && f < *best) || (!forward && f > *best)) { have = 1; *best = f; }
+                }
+            }
+    return have;
+}
+
 /* Strata.Query.obstacle: the nearest face along axis (forward: the low face of a voxel ahead, else the high face)
- * of a solid voxel the box at q overlaps. 1 found (*face), 0 none, -1 a voxel of the box's range is not held. */
+ * of a solid voxel, or a box, that the box at q overlaps. 1 found (*face), 0 none, -1 a voxel of the box's range is not held. */
 static inline int en_obstacle(const EnWorld *w, EnChunkCache *cc, double sc, const double q[3], const double h[3],
                               int axis, int forward, double *face) {
     double lo[3], hi[3], lim = (double)EN_CHUNK_COORD_MAX * 32;
@@ -78,6 +100,7 @@ static inline int en_obstacle(const EnWorld *w, EnChunkCache *cc, double sc, con
                     if (!have || (forward && f < best) || (!forward && f > best)) { have = 1; best = f; }
                 }
             }
+    if (w->boxed_used) have = en_box_faces(w, cc, v0, n, lo, hi, axis, forward, have, &best);
     if (have) *face = best;
     return have;
 }
@@ -104,7 +127,7 @@ static inline int en_move_axis(const EnWorld *w, EnChunkCache *cc, double sc, do
 }
 
 /* Move a box centred at p (metres) with half extents h by d, one axis at a time (y, then x, then z), against the
- * kernel's blocks: out its end, blocked[3] the axes a face stopped. 0; -1 if any voxel the box would reach is in a
+ * kernel's blocks and boxes: out its end, blocked[3] the axes a face stopped. 0; -1 if any voxel the box would reach is in a
  * chunk not held, a number is not finite, a half extent is negative, or the box covers more than EN_SWEEP_VOXELS
  * voxels at once, and then nothing moves (out = p, blocked all 0). */
 static inline int en_sweep(const EnWorld *w, const double p[3], const double h[3], const double d[3], double out[3], int blocked[3]) {
@@ -112,7 +135,8 @@ static inline int en_sweep(const EnWorld *w, const double p[3], const double h[3
     int b[3] = {0, 0, 0}, ok = 1;
     for (int a = 0; a < 3; a++) ok &= isfinite(p[a]) && isfinite(h[a]) && isfinite(d[a]) && h[a] >= 0;
     if (ok) {
-        EnChunkCache cc = {NULL, 0, 0, 0, 0};
+        double lo[3] = {p[0] - h[0], p[1] - h[1], p[2] - h[2]}, hi[3] = {p[0] + h[0], p[1] + h[1], p[2] + h[2]};
+        EnChunkCache cc = {NULL, 0, 0, 0, 0, lo, hi};
         double sc = w->voxel_metres;
         ok = en_move_axis(w, &cc, sc, q, h, 1, d[1], &b[1]) == 0 && en_move_axis(w, &cc, sc, q, h, 0, d[0], &b[0]) == 0 &&
              en_move_axis(w, &cc, sc, q, h, 2, d[2], &b[2]) == 0;

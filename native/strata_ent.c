@@ -16,7 +16,7 @@
  * (0, -1 for a kind or an id, 0.0). */
 /* Rewritten by stamp_ent.sh whenever strata_ent.h, strata_ent_grid.h, strata_ent_move.h, strata_ent_seen.h or strata_ent_snap.h
  * changes (GAPS S14). */
-#define STRATA_ENT_STAMP "4e3b81cc386426e3"
+#define STRATA_ENT_STAMP "f8aa8b243da4199f"
 #include <stdint.h>
 #include <time.h>
 #include "strata_ent.h"
@@ -142,6 +142,13 @@ int64_t en_x_chunk_uniform(int64_t cx, int64_t cy, int64_t cz, int64_t id) {
 int64_t en_x_chunk_drop(int64_t cx, int64_t cy, int64_t cz) {
     if (g_w && en_x_chunk_ok(cx, cy, cz)) en_chunk_drop(g_w, (int)cx, (int)cy, (int)cz);
     return 1;
+}
+/* a chunk's boxes from a NativeF32Arr of 6 floats a box (en_boxes); an empty one takes them away. 1, or 0 if refused */
+int64_t en_x_boxes(int64_t cx, int64_t cy, int64_t cz, void *boxes) {
+    if (!g_w) return 0;
+    int64_t n = en_x_len(boxes);
+    if (!en_x_chunk_ok(cx, cy, cz) || n % 6 != 0 || n / 6 > EN_BOXES_MAX) { en_refuse(g_w, EN_R_VALUE); return 0; }
+    return en_boxes(g_w, (int)cx, (int)cy, (int)cz, en_x_f32(boxes), (int)(n / 6));
 }
 /* 1 solid, 0 clear, -1 not held (or no world) */
 int64_t en_x_solid(int64_t vx, int64_t vy, int64_t vz) {

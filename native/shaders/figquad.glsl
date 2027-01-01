@@ -8,7 +8,7 @@
 // frame, which the part's instance places (origin, rotation) in the world.
 // Shared by figure.vert (the geometry pass) and figure_shadow.vert (the
 // plain figures' sun shadow map).
-struct FigInst { vec3 pos; uint flags; vec4 rot; };   // flags bit 0: the figure moved since the last frame
+struct FigInst { vec3 pos; uint flags; vec4 rot; };   // flags bit 0: the figure moved since the last frame; the rest its colour (ubo.glsl, tinted)
 layout(std430, set = 0, binding = 25) readonly buffer FigInsts { FigInst inst[]; } figs;
 layout(std430, set = 0, binding = 26) readonly buffer Quads { uint words[]; } quads;
 layout(push_constant) uniform PC { uint base; uint flags; uint first; uint n; uint inst; uint rig; float ox; float oy; float oz; float voxel; } pc;

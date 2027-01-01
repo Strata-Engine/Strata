@@ -1718,15 +1718,15 @@ static void test_two_poses(void) {
     /* the draw list: every part with volume of every figure in view, interpolated alike */
     const int32_t *rp, *fl;
     const float *xf;
-    int n = an_draw_list(w, 0.5f, &rp, &xf, &fl);
+    int n = an_draw_list(w, 0.5f, &rp, &xf, &fl, NULL);
     int match = n == 3;
     for (int i = 0; match && i < n; i++)
         if (rp[i] != rig * AN_PARTS + i || fl[i] != (f << 8) || !same_bits(xf + i * 12, m + i * 12, 12 * sizeof(float))) match = 0;
     CHECK(match, "the draw list holds the figure's three parts, its rig and part, its id, drawn as an_draw_matrices draws them");
     far_view(w);
-    CHECK(an_draw_list(w, 0.5f, &rp, &xf, &fl) == 0, "a figure outside the view is not in the draw list");
+    CHECK(an_draw_list(w, 0.5f, &rp, &xf, &fl, NULL) == 0, "a figure outside the view is not in the draw list");
     an_always(w, f, 1);
-    CHECK(an_draw_list(w, 0.5f, &rp, &xf, &fl) == 3, "unless it is always posed");
+    CHECK(an_draw_list(w, 0.5f, &rp, &xf, &fl, NULL) == 3, "unless it is always posed");
     for (int i = 0; i < 4; i++) { an_update(w, 0.01f); CHECK(an_stat(w, 1) == 1, "an always figure outside the view poses every update"); }
     an_close(w);
 }
@@ -1786,7 +1786,7 @@ static void test_drawn_steady(void) {
 static int listed_flags(AnWorld *w, int fig) {   /* -1 if fig is not in the draw list, else its flags' low byte */
     const int32_t *rp, *fl;
     const float *xf;
-    int n = an_draw_list(w, 1, &rp, &xf, &fl);
+    int n = an_draw_list(w, 1, &rp, &xf, &fl, NULL);
     for (int i = 0; i < n; i++) if ((fl[i] >> 8) == fig) return fl[i] & 255;
     return -1;
 }
@@ -1861,7 +1861,7 @@ static void test_traced_cap(void) {
     CHECK(an_stat(w, 9) == 6, "past 64 traced figures the rest are counted (stat 9)");
     const int32_t *rp, *fl;
     const float *xf;
-    int n = an_draw_list(w, 1, &rp, &xf, &fl), traced[70] = {0};
+    int n = an_draw_list(w, 1, &rp, &xf, &fl, NULL), traced[70] = {0};
     for (int i = 0; i < n; i++) if (fl[i] & 1) traced[fl[i] >> 8] = 1;
     int first = 1, rest = 0;
     for (int i = 0; i < 64; i++) if (!traced[figs[i]]) first = 0;
@@ -1869,7 +1869,7 @@ static void test_traced_cap(void) {
     CHECK(n == 210 && first && rest == 0, "the first 64 are drawn traced, the 65th and later plain");
     an_traced(w, figs[3], 0);
     CHECK(an_stat(w, 9) == 5, "one let go: a waiting figure takes its place");
-    n = an_draw_list(w, 1, &rp, &xf, &fl);
+    n = an_draw_list(w, 1, &rp, &xf, &fl, NULL);
     int t64 = 0, t3 = 0;
     for (int i = 0; i < n; i++) { if ((fl[i] >> 8) == figs[64] && (fl[i] & 1)) t64 = 1; if ((fl[i] >> 8) == figs[3] && (fl[i] & 1)) t3 = 1; }
     CHECK(t64 && !t3, "the 65th is traced now, the one let go plain");
@@ -1888,10 +1888,10 @@ static void test_draw_cap(void) {
     for (int i = 0; i < 2100; i++) an_spawn(w, rig);
     const int32_t *rp, *fl;
     const float *xf;
-    int n = an_draw_list(w, 1, &rp, &xf, &fl);
+    int n = an_draw_list(w, 1, &rp, &xf, &fl, NULL);
     CHECK(n == AN_DRAW_MAX && an_stat(w, 10) == 2100 * 8 - AN_DRAW_MAX, "past AN_DRAW_MAX parts the rest are left out of the draw list, counted in stat 10");
     for (int i = 0; i < 60; i++) an_remove(w, i);
-    CHECK(an_draw_list(w, 1, &rp, &xf, &fl) == 2040 * 8 && an_stat(w, 10) == 0, "and the count is the last list's");
+    CHECK(an_draw_list(w, 1, &rp, &xf, &fl, NULL) == 2040 * 8 && an_stat(w, 10) == 0, "and the count is the last list's");
     an_close(w);
 }
 
@@ -1913,6 +1913,121 @@ static void test_view_refusals(void) {
     an_traced(w, 77, 1);
     CHECK(an_stat(w, 3) == r + 5 && an_stat(w, 5) == AN_R_FIGURE, "always and traced on no such figure are refused");
     an_close(w);
+}
+
+/* figure fig's packed colour in the draw list (every part must carry the same), or -1 if it is not listed */
+static int64_t listed_tint(AnWorld *w, int fig) {
+    const int32_t *rp, *fl, *tn;
+    const float *xf;
+    int n = an_draw_list(w, 1, &rp, &xf, &fl, &tn);
+    int64_t got = -1;
+    for (int i = 0; i < n; i++) if ((fl[i] >> 8) == fig) {
+        if (got >= 0 && got != (int64_t)(uint32_t)tn[i]) return -2;
+        got = (uint32_t)tn[i];
+    }
+    return got;
+}
+/* what ubo.glsl's tinted makes of a colour under a packed word */
+static void drawn_colour(uint32_t t, const float col[3], float out[3]) {
+    float k = (float)((t >> 1) & 127) / 127;
+    for (int c = 0; c < 3; c++) { float q = (float)((t >> (8 + 8 * c)) & 255) / 255; out[c] = col[c] * (1 - k) + q * q * k; }
+}
+static int near3(const float *a, const float *b, float eps) { return near(a[0], b[0], eps) && near(a[1], b[1], eps) && near(a[2], b[2], eps); }
+
+/* the packed word gives back each colour and strength to within one step */
+static void test_tint_packing(void) {
+    AnWorld *w = an_open(2);
+    int f = an_spawn(w, chain(w, 0)), g = an_spawn(w, 0), ok = 1;
+    CHECK(listed_tint(w, f) == 0, "an untinted figure's word is 0");
+    for (int i = 0; i <= 100; i++) {
+        float v[4] = {i / 100.0f, 1 - i / 100.0f, (i * 37 % 101) / 100.0f, 0.02f + 0.98f * i / 100};
+        an_tint(w, f, v[0], v[1], v[2], v[3]);
+        uint32_t t = (uint32_t)listed_tint(w, f);
+        if (t & 1) ok = 0;                                    /* the renderer's bit */
+        if (!near((float)((t >> 1) & 127), v[3] * 127, 0.501f)) ok = 0;
+        for (int c = 0; c < 3; c++) if (!near((float)((t >> (8 + 8 * c)) & 255), sqrtf(v[c]) * 255, 0.51f)) ok = 0;
+    }
+    CHECK(ok, "strength and colour come back to within one step");
+    CHECK(listed_tint(w, g) == 0, "and another figure of the rig keeps its colours");
+    an_tint(w, f, 7, -3, NAN, 9);
+    CHECK(listed_tint(w, f) == (int64_t)0x0000FFFEu, "numbers out of range are clamped, one that is no number is 0");
+    an_tint(w, f, 1, 1, 1, 0);
+    CHECK(listed_tint(w, f) == 0, "no strength is no tint");
+    double refused = an_stat(w, 3);
+    an_remove(w, f);
+    an_tint(w, f, 1, 1, 1, 1); an_flash(w, f, 1, 1, 1, 1, 1); an_clear_tint(w, f);
+    CHECK(an_stat(w, 3) == refused + 3 && listed_tint(w, g) == 0, "a figure that is gone is refused and counted");
+    an_close(w);
+}
+
+/* a flash lies over the tint, fades evenly and ends on exactly the tint; what is drawn is the figure's
+ * colour, then the tint over it, then the flash over both */
+static void test_flash(void) {
+    AnWorld *w = an_open(4);
+    int rig = chain(w, 0), f = an_spawn(w, rig);
+    float own[3] = {0.2f, 0.5f, 0.1f}, red[3] = {0.9f, 0.1f, 0.05f}, got[3], want[3];
+    an_tint(w, f, red[0], red[1], red[2], 0.4f);
+    int64_t tint = listed_tint(w, f);
+    an_flash(w, f, 1, 1, 1, 0.8f, 0.12f);
+    int over = 1, fell = 1;
+    float last = 2;
+    for (int i = 0; i < 12; i++) {
+        float s = 0.8f * (1 - i / 12.0f);
+        for (int c = 0; c < 3; c++) want[c] = (own[c] * 0.6f + red[c] * 0.4f) * (1 - s) + s;
+        uint32_t t = (uint32_t)listed_tint(w, f);
+        drawn_colour(t, own, got);
+        if (!near3(got, want, 0.012f)) over = 0;
+        if (!(got[2] < last)) fell = 0;
+        last = got[2];
+        an_update(w, 0.01f);
+    }
+    CHECK(over && fell, "a flash is drawn over the tint and fades evenly");
+    CHECK(listed_tint(w, f) == tint, "after its time the figure has exactly its tint again");
+    an_clear_tint(w, f);
+    CHECK(listed_tint(w, f) == 0, "clear_tint takes the tint away");
+    /* over no tint a white flash fades as white, not through grey */
+    an_flash(w, f, 1, 1, 1, 0.8f, 1);
+    an_update(w, 0.5f);
+    CHECK(listed_tint(w, f) == (int64_t)(0xFFFFFF00u | (51u << 1)), "half way a white flash is white at half its strength");
+    an_flash(w, f, 1, 0, 0, 0.6f, 1);
+    CHECK(listed_tint(w, f) == (int64_t)(0x0000FF00u | (76u << 1)), "a new flash replaces the old one");
+    an_flash(w, f, 1, 1, 1, 1, 0);
+    CHECK(listed_tint(w, f) == 0, "one with no time ends it");
+    an_flash(w, f, 1, 1, 1, 1, -1); an_flash(w, f, 1, 1, 1, 1, NAN);
+    CHECK(listed_tint(w, f) == 0, "nor does one with a time below 0, or that is no number, show");
+    an_flash(w, f, 1, 1, 1, 1, INFINITY); an_update(w, 1);
+    CHECK((listed_tint(w, f) & 1) == 0 && listed_tint(w, f) > 0, "an endless one is a long one");
+    an_clear_tint(w, f);
+    CHECK(listed_tint(w, f) == 0, "clear_tint ends a flash");
+    /* a new figure in the slot of one that was tinted and flashing has neither */
+    an_tint(w, f, 1, 0, 0, 1); an_flash(w, f, 1, 1, 1, 1, 100);
+    int slot = an_slot(w, f);
+    an_remove(w, f);
+    int g = an_spawn(w, rig);
+    CHECK(an_slot(w, g) == slot && listed_tint(w, g) == 0, "a new figure has no colour of the one before it in its slot");
+    an_close(w);
+}
+
+/* a flash runs out on time out of view, and colour changes no hash, no mark count and no hit */
+static void test_tint_no_trace(void) {
+    AnWorld *a = an_open(4), *b = an_open(4);
+    AnWorld *ws[2] = {a, b};
+    int f[2];
+    for (int k = 0; k < 2; k++) { f[k] = an_spawn(ws[k], chain(ws[k], 0)); far_view(ws[k]); }
+    int same = 1, skipped = 0;
+    for (int i = 0; i < 20; i++) {
+        if (i == 3) { an_tint(b, f[1], 0, 0, 1, 0.5f); an_flash(b, f[1], 1, 1, 1, 1, 0.1f); }
+        for (int k = 0; k < 2; k++) an_update(ws[k], 0.01f);
+        if (an_hash(a) != an_hash(b) || a->nevents != b->nevents) same = 0;
+        skipped += (int)an_stat(b, 11);
+        if (i == 11) CHECK(b->figs[an_slot(b, f[1])].flash_t > 0, "a flash out of view still runs a step before its end");
+        if (i == 12) CHECK(b->figs[an_slot(b, f[1])].flash_t == 0, "and is over on time");
+    }
+    CHECK(skipped > 0, "(the figure was left unposed out of view)");
+    CHECK(same, "two runs that differ only in colour hash the same throughout");
+    an_always(b, f[1], 1);
+    CHECK((listed_tint(b, f[1]) >> 1 & 127) == 64 , "and the tint is there when it is drawn");
+    an_close(a); an_close(b);
 }
 
 int main(void) {
@@ -1962,6 +2077,9 @@ int main(void) {
     test_draw_cap();
     test_view_refusals();
     test_draw_sun();
+    test_tint_packing();
+    test_flash();
+    test_tint_no_trace();
     if (fails == 0) printf("anim_test: ok\n");
     return fails == 0 ? 0 : 1;
 }

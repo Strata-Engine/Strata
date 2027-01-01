@@ -31,7 +31,10 @@ void main() {
     bool figure = fcode < 128;
     vec4 nm = texelFetch(gb_nm, fp, 0);
     int r8 = int(nm.r * 255.0 + 0.5);
-    if (!figure && r8 < 16 && nm.g > 0.5) return;         // the far field: lit by the sun and sky alone
+    // the far field: lit by the sun and sky alone, or by rays over the far map where there is one
+    bool far = !figure && r8 < 16 && nm.g > 0.5;
+    if (far && !far_on()) return;
+    int level = far ? far_level(nm.g) : 0;
     vec3 n = r8 < 16 ? NORMALS[min(r8, 5)] : oct_dec(vec2(float(r8 - 16) / 239.0, nm.g));
     int face = r8 < 16 ? min(r8, 5) : nearest_face(n);
     vec3 world = world_at(uv, depth);
@@ -50,6 +53,7 @@ void main() {
         vec4 om = texture(meta_prev, puv);
         if (abs(om.g - pc.w) < 0.02 * pc.w + 0.05 && int(om.b + 0.5) == face) {
             kept = min(om.r, float(u.vol.w));
+            if (far) kept = min(kept, 16.0);        // no edit box tells a far pixel that the ground about it changed: a short memory finds out
             skyc = mode == 5 ? kept * 0.25 : om.a;
             old = texture(hist_prev, puv);
             had = true;
@@ -102,7 +106,8 @@ void main() {
     vec3 sky = rays > 0 ? (had || full_sky ? old.rgb : sky_flat(n)) : sky_flat(n);
     float count = kept;
     if (sample_now || shade_moves) {
-        float sun_now = sun_visible(at, n, sun_toward(rand2(px, frame, 0)));
+        vec3 toward = sun_toward(rand2(px, frame, 0));
+        float sun_now = far ? far_sun(at, n, level, toward) : sun_visible(at, n, toward);
         // while an edit settles, a pixel whose new sample contradicts its memory starts again
         if (settling && abs(old.a - sun_now) > 0.6) kept = 0.0;
         // in a moving figure's shadow box the sun leans on 2 past samples, and none when the new one contradicts them
@@ -113,13 +118,14 @@ void main() {
         if (sample_now) count = kept + 1.0;
     }
     if (rays > 0 && sky_now) {
-        sky = mix(old.rgb, sky_light(at, n, px, frame, rays), full_sky ? 1.0 / (kept + 1.0) : 1.0 / (skyc + 1.0));
+        vec3 found = far ? sky_flat(n) * far_sky(at, n, level, rand2(px, frame, 1)) : sky_light(at, n, px, frame, rays);
+        sky = mix(old.rgb, found, full_sky ? 1.0 / (kept + 1.0) : 1.0 / (skyc + 1.0));
         skyc = min(skyc + 1.0, 64.0);
     }
     // The lamps' light, where it is gathered here: every lamp its cell lists, one of the shadow-casting ones by a ray (lamp_gather).
     // Its memory is its own. Where a lamp moves it leans on 3 past samples and takes one every frame, so a headlight's pool
     // follows the car; under standing lamps alone it settles like the sun's shadow and keeps the sun's turn.
-    if (u.lamps.x > 0.5 && u.water2.z > 0.5) {
+    if (u.lamps.x > 0.5 && u.water2.z > 0.5 && !far) {
         ivec3 cell = wrap(ivec3(floor(at)) >> 5, u.vol.xyz);
         uint standing = lamp_entry(cell, false).y, roving = lamp_entry(cell, true).y;
         if (standing + roving > 0u) {

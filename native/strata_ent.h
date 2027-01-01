@@ -14,7 +14,8 @@
  * Threads: one. Every call on an EnWorld runs on the same thread, in order.
  * Nothing here allocates after en_open except the block masks: 4,096 bytes
  * for each held chunk that is neither all solid nor all clear, the chunk
- * table, which doubles as it fills (section "blocks"), and the copy of the
+ * table, which doubles as it fills (section "blocks"), the boxes of each
+ * chunk that has some and their table (section "boxes"), and the copy of the
  * focus points, which grows to the most a tick has been given (section "parts
  * of seen entities"), and a restore's check, which borrows a scratch array for
  * the length of the call (strata_ent_snap.h).
@@ -39,7 +40,7 @@
  *
  * Sections: kinds; rows and ids; slots and parts; each and columns; hash and
  * stats; blocks (the kernel's one-bit-a-voxel copy of the loaded chunks);
- * the ray; events; the grid, near, the entity ray and touch pairs (in
+ * boxes (what stands among the blocks and is none); the ray; events; the grid, near, the entity ray and touch pairs (in
  * strata_ent_grid.h, included here); the sweep, walking and routes (in
  * strata_ent_move.h, included here); seen and unseen, and setting on the
  * ground (in strata_ent_seen.h, included here); the tick; parts of seen
@@ -69,6 +70,7 @@
 #define EN_EVENTS 65536            /* events a tick, and removals queued between ticks, at most */
 #define EN_BLOCK_IDS 65536         /* block ids are sixteen bits */
 #define EN_CHUNK_COORD_MAX (1 << 25) /* |chunk coordinate| at most: its voxels fit an int */
+#define EN_BOXES_MAX 65536         /* boxes a chunk at most */
 #define EN_CELL 4.0                /* the grid's cell, metres */
 #define EN_CELL_MAX 1000000000.0   /* |grid cell coordinate| at most; farther positions share the last cell */
 #define EN_ROUTE_MAX 256           /* points a route at most */
@@ -113,6 +115,12 @@ typedef struct {
     int32_t cx, cy, cz, state;
     uint8_t *mask;               /* 4096 bytes, bit Coord.index(x, y, z) is bit i % 8 of byte i / 8; state 4 only */
 } EnChunk;
+
+/* a chunk's boxes: state 0 empty slot, 1 deleted slot, 2 held */
+typedef struct {
+    int32_t cx, cy, cz, state, n;
+    float *b;                    /* 6 a box: low x, y, z, high x, y, z, world metres */
+} EnBoxes;
 
 /* an entity in the grid, as the last tick left it (strata_ent_grid.h) */
 typedef struct {
@@ -163,6 +171,7 @@ struct EnWorld {
     /* blocks */
     uint8_t *stops;              /* EN_BLOCK_IDS: 1 where a block id stops as its whole cell */
     EnChunk *chunks; int chunk_cap, chunk_used, chunk_dead;   /* open addressing, chunk_cap a power of 2 */
+    EnBoxes *boxed; int boxed_cap, boxed_used, boxed_dead;    /* the same for boxes; NULL until a chunk has some */
     /* events */
     int64_t *ev_ints;            /* 7 an event: code, a, b, i0, i1, i2, i3 */
     double *ev_floats;           /* 3 an event: x, y, z */
@@ -214,6 +223,8 @@ static inline void en_close(EnWorld *w) {
     free(w->rel_code); free(w->rel_id); free(w->focus); free(w->want);
     if (w->chunks) for (int i = 0; i < w->chunk_cap; i++) free(w->chunks[i].mask);
     free(w->chunks);
+    for (int i = 0; i < w->boxed_cap; i++) free(w->boxed[i].b);
+    free(w->boxed);
     free(w);
 }
 
@@ -763,6 +774,68 @@ static inline int en_solid(const EnWorld *w, int vx, int vy, int vz) {
     return c ? en_chunk_bit(c, vx, vy, vz) : -1;
 }
 
+/* ---- boxes ---- */
+/* What stands among the blocks and is none of them (Strata.Shapes' props): for a chunk, the axis-aligned boxes that
+ * touch it, in world metres. They stop sweeps and rays as blocks do, in a chunk whose blocks are held. A box that the
+ * swept box overlaps, or that the ray's start is inside, where the move begins does not stop it, so what a box appears
+ * on can leave it (Strata.Query.sweep_with has the same rule). A chunk's boxes are kept whether or not its blocks are
+ * held, and stay until replaced. */
+static inline const EnBoxes *en_boxes_find(const EnWorld *w, int cx, int cy, int cz) {
+    if (w->boxed_used == 0) return NULL;
+    uint32_t m = (uint32_t)w->boxed_cap - 1;
+    for (uint32_t i = en_chunk_hash(cx, cy, cz) & m;; i = (i + 1) & m) {
+        const EnBoxes *c = &w->boxed[i];
+        if (c->state == 0) return NULL;
+        if (c->state == 2 && c->cx == cx && c->cy == cy && c->cz == cz) return c;
+    }
+}
+/* rehash into cap slots (a power of 2); 0 if memory ran out (the table is unchanged) */
+static inline int en_boxes_rehash(EnWorld *w, int cap) {
+    EnBoxes *t = (EnBoxes *)calloc((size_t)cap, sizeof *t);
+    if (!t) return 0;
+    uint32_t m = (uint32_t)cap - 1;
+    for (int j = 0; j < w->boxed_cap; j++) {
+        EnBoxes *c = &w->boxed[j];
+        if (c->state != 2) continue;
+        uint32_t i = en_chunk_hash(c->cx, c->cy, c->cz) & m;
+        while (t[i].state != 0) i = (i + 1) & m;
+        t[i] = *c;
+    }
+    free(w->boxed);
+    w->boxed = t; w->boxed_cap = cap; w->boxed_dead = 0;
+    return 1;
+}
+/* Chunk (cx, cy, cz) has these n boxes, 6 floats each (low x, y, z, high x, y, z, world metres), in place of any it
+ * had; n 0 takes them away. List a box in every chunk it touches. 1, or 0 with nothing changed: n outside
+ * 0..EN_BOXES_MAX, a number not finite or a low above its high (EN_R_VALUE), or no memory (EN_R_FULL). */
+static inline int en_boxes(EnWorld *w, int cx, int cy, int cz, const float *boxes, int n) {
+    if (n < 0 || n > EN_BOXES_MAX || (n > 0 && !boxes) || !en_chunk_coord_ok(cx, cy, cz)) { en_refuse(w, EN_R_VALUE); return 0; }
+    for (int i = 0; i < n; i++)
+        for (int a = 0; a < 3; a++) {
+            float lo = boxes[6 * i + a], hi = boxes[6 * i + 3 + a];
+            if (!isfinite(lo) || !isfinite(hi) || lo > hi) { en_refuse(w, EN_R_VALUE); return 0; }
+        }
+    EnBoxes *c = (EnBoxes *)en_boxes_find(w, cx, cy, cz);
+    if (n == 0) {
+        if (c) { free(c->b); c->b = NULL; c->n = 0; c->state = 1; w->boxed_used--; w->boxed_dead++; }
+        return 1;
+    }
+    float *b = (float *)malloc((size_t)n * 6 * sizeof *b);
+    if (!b) { en_refuse(w, EN_R_FULL); return 0; }
+    memcpy(b, boxes, (size_t)n * 6 * sizeof *b);
+    if (c) { free(c->b); c->b = b; c->n = n; return 1; }
+    if ((w->boxed_used + w->boxed_dead + 1) * 2 > w->boxed_cap) {
+        int cap = w->boxed_cap == 0 ? 64 : (w->boxed_used + 1) * 4 > w->boxed_cap ? w->boxed_cap * 2 : w->boxed_cap;
+        if (cap > (1 << 28) || !en_boxes_rehash(w, cap)) { free(b); en_refuse(w, EN_R_FULL); return 0; }
+    }
+    uint32_t m = (uint32_t)w->boxed_cap - 1, i = en_chunk_hash(cx, cy, cz) & m;
+    while (w->boxed[i].state == 2) i = (i + 1) & m;
+    if (w->boxed[i].state == 1) w->boxed_dead--;
+    w->boxed_used++;
+    w->boxed[i] = (EnBoxes){cx, cy, cz, 2, n, b};
+    return 1;
+}
+
 /* ---- the ray ---- */
 /* Strata.Query.raycast's walk, step for step, in doubles: voxels in voxel units (metres / voxel_metres), the
  * face entered by (0 +y, 1 -y, 2 +x, 3 -x, 4 +z, 5 -z), the face facing back along the strongest axis for a
@@ -775,8 +848,30 @@ static inline double en_ray_cross(double p, double u, int v) {
     return u > 0 ? ((double)(v + 1) - p) / u : ((double)v - p) / u;
 }
 
-/* the first solid voxel along the ray from o (metres) along d (any length) for at most max metres. out: voxel
- * x, y, z and the face; *t the distance in metres. 1 hit, 0 miss (also a zero direction, max <= 0, a number
+/* the nearest box of c the ray o + u t (u a unit vector, metres) enters at 0 <= t < *best: 1 with *best its t and
+ * *face the face met. A box the ray starts inside is passed over. */
+static inline int en_ray_boxes(const EnBoxes *c, const double o[3], const double u[3], double *best, int *face) {
+    int found = 0;
+    for (int i = 0; i < c->n; i++) {
+        const float *b = c->b + 6 * i;
+        double t0 = -1e30, t1 = 1e30;
+        int axis = -1, miss = 0;
+        for (int a = 0; a < 3 && !miss; a++) {
+            double lo = b[a], hi = b[3 + a];
+            if (fabs(u[a]) < 0.000000000001) { miss = !(o[a] > lo && o[a] < hi); continue; }
+            double x0 = ((u[a] > 0 ? lo : hi) - o[a]) / u[a], x1 = ((u[a] > 0 ? hi : lo) - o[a]) / u[a];
+            if (x0 > t0) { t0 = x0; axis = a; }
+            if (x1 < t1) t1 = x1;
+        }
+        if (miss || axis < 0 || t0 < 0 || t0 >= t1 || t0 >= *best) continue;
+        *best = t0; *face = en_ray_face(axis, u[axis]); found = 1;
+    }
+    return found;
+}
+
+/* the first solid voxel, or box, along the ray from o (metres) along d (any length) for at most max metres. out: voxel
+ * x, y, z and the face (for a box, the voxel holding the point where it is entered, which may be clear); *t the
+ * distance in metres. 1 hit, 0 miss (also a zero direction, max <= 0, a number
  * not finite), -1 the ray entered a chunk not held before hitting anything. */
 static inline int en_ray(const EnWorld *w, const double o[3], const double d[3], double max, int32_t out[4], double *t) {
     double sc = w->voxel_metres;
@@ -796,12 +891,21 @@ static inline int en_ray(const EnWorld *w, const double o[3], const double d[3],
     double fsteps = 3 * floor(tmax) + 8;
     int64_t steps = fsteps > 4e18 ? INT64_MAX : (int64_t)fsteps;
     const EnChunk *c = NULL; int ccx = 0, ccy = 0, ccz = 0;
+    double bt = max, u[3] = {ux, uy, uz};   /* the nearest box so far, metres; each chunk's are asked as it is entered */
+    int bface = 0, boxed = 0;
     for (;;) {
+        if (boxed && (tv * sc >= bt || tv > tmax)) {
+            for (int a = 0; a < 3; a++) out[a] = (int32_t)floor((o[a] + u[a] * (bt + sc * 0.0001)) / sc);
+            out[3] = bface; *t = bt;
+            return 1;
+        }
         if (tv > tmax || steps <= 0) return 0;
         int kx = en_floor32(vx), ky = en_floor32(vy), kz = en_floor32(vz);
         if (!c || kx != ccx || ky != ccy || kz != ccz) {
             c = en_chunk_find(w, kx, ky, kz); ccx = kx; ccy = ky; ccz = kz;
             if (!c) return -1;
+            const EnBoxes *bx = en_boxes_find(w, kx, ky, kz);
+            if (bx && en_ray_boxes(bx, o, u, &bt, &bface)) boxed = 1;
         }
         if (en_chunk_bit(c, vx, vy, vz)) {
             out[0] = vx; out[1] = vy; out[2] = vz; out[3] = face;

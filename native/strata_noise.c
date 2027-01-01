@@ -2,8 +2,8 @@
  * interface. A field call fills a caller-owned native float array in one go,
  * so a generator pays the FFI crossing once per field and not once per voxel.
  *
- * Everything is a pure function of its arguments: no state survives a call,
- * so calls are safe from any number of worker tasks at once. Build with
+ * Everything about noise is a pure function of its arguments: no state survives
+ * a call, so calls are safe from any number of worker tasks at once. Build with
  * -ffp-contract=off so the same seed gives the same field on every compiler
  * and architecture.
  *
@@ -17,6 +17,14 @@
 #include <stdint.h>
 #define FNL_IMPL
 #include "FastNoiseLite.h"
+
+/* Rewritten by stamp_water.sh whenever strata_water.h changes (GAPS S14). The
+ * fluid's pressure search has nothing to do with noise: it is here because
+ * this is the one C source every program that uses Strata already lists. */
+#define STRATA_WATER_STAMP "e946d821bff1dcba"
+#ifndef __wasm__   /* the browser build has no C library and no fluid */
+#include "strata_water.h"
+#endif
 
 #define NARR_HDR 32
 static inline int64_t narr_len(void *a)  { return *(int64_t *)((char *)a + 16); }

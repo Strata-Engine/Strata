@@ -16,7 +16,7 @@ layout(push_constant) uniform PC { uint base; uint flags; } pc;
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec3 v_world;
 layout(location = 2) flat out uint v_w1;
-layout(location = 3) flat out uint v_face;        // 0, plus 8 above level 0 (quad.vert)
+layout(location = 3) flat out uint v_face;        // 0, plus 8 and the level above level 0 (quad.vert)
 layout(location = 5) flat out vec4 v_rot;
 layout(location = 4) out vec2 v_tex;
 
@@ -45,6 +45,6 @@ void main() {
     v_tex = vec2(cu, 1.0 - cv);
     v_world = world;
     v_w1 = uint(blocks.rows[id].tex[2]) | (255u << 16);
-    v_face = (ol.w & 255) > 0 ? 8u : 0u;    // lit as an upward surface
+    v_face = (ol.w & 255) > 0 ? 8u | (uint(min(ol.w & 255, 8)) << 8) : 0u;    // lit as an upward surface
     gl_Position = to_clip(u.vp * vec4(world, 1.0));
 }

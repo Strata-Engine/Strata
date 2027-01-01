@@ -1800,6 +1800,116 @@ static void test_snapshot_refusals(void) {
     en_close(d);
 }
 
+/* ---- boxes ---- */
+/* the boxes of chunk (cx, cy, cz) from a list of m in world metres: each box in every chunk it touches */
+static void send_boxes(EnWorld *w, const float *all, int m, int cx, int cy, int cz) {
+    float mine[6 * 64], c[3] = {cx * 3.2f, cy * 3.2f, cz * 3.2f};
+    int n = 0;
+    for (int i = 0; i < m; i++) {
+        const float *b = all + 6 * i;
+        int in = 1;
+        for (int a = 0; a < 3; a++) in &= b[a] <= c[a] + 3.21f && b[3 + a] >= c[a] - 0.01f;
+        if (in) memcpy(mine + 6 * n++, b, 6 * sizeof *b);
+    }
+    en_boxes(w, cx, cy, cz, mine, n);
+}
+static void test_boxes(void) {
+    EnWorld *w = world(16);
+    flat_floor(w, 0, 1);
+    uint64_t before = en_hash(w);
+    /* a post over the seam between chunks x 0 and 1, 2 m tall */
+    float post[6] = {3.1f, 0, 1.5f, 3.5f, 2, 1.9f};
+    send_boxes(w, post, 1, 0, 0, 0); send_boxes(w, post, 1, 1, 0, 0);
+    CHECK(en_hash(w) == before, "boxes, like blocks, are not in the hash");
+    double h[3] = {0.3, 0.9, 0.3}, p[3] = {1.6, 0.95, 1.7}, east[3] = {3, 0, 0}, out[3]; int b[3];
+    CHECK(en_sweep(w, p, h, east, out, b) == 0 && b[0] && fabs(out[0] - ((double)3.1f - 0.3 - 0.00001)) < 1e-12, "a box stops a sweep 1e-4 voxels short");
+    double q[3] = {5.0, 0.95, 1.7}, west[3] = {-3, 0, 0};
+    CHECK(en_sweep(w, q, h, west, out, b) == 0 && b[0] && fabs(out[0] - (3.5 + 0.3 + 0.00001)) < 1e-12, "... and from the next chunk");
+    double over[3] = {3.3, 4, 1.7}, down[3] = {0, -3, 0};
+    CHECK(en_sweep(w, over, h, down, out, b) == 0 && b[1] && fabs(out[1] - 2.90001) < 1e-9, "its top holds");
+    double in[3] = {3.3, 0.95, 1.7};
+    double near_[3] = {2, 0, 0};
+    CHECK(en_sweep(w, in, h, near_, out, b) == 0 && !b[0] && fabs(out[0] - 5.3) < 1e-12, "a sweep that starts in it leaves it");
+    double o[3] = {1, 1, 1.7}, t; int32_t hit[4];
+    CHECK(en_ray(w, o, east, 10, hit, &t) == 1 && fabs(t - ((double)3.1f - 1)) < 1e-9 && hit[0] == 31 && hit[1] == 10 && hit[2] == 17 && hit[3] == 3, "a ray meets it");
+    CHECK(en_ray(w, o, east, 2, hit, &t) == 0, "... not past its length");
+    CHECK(en_ray(w, in, east, 2, hit, &t) == 0, "... and not from inside");
+    /* walkers and flyers */
+    int k = walk_kind(w, 0.6f, 1), fk = fly_kind(w, 0, 0, 0);
+    int64_t id = en_add(w, k, 1.6, 0.95, 1.7, 0), shot = en_add(w, fk, 1.0, 1.0, 1.7, 0);
+    double v[3] = {4, 0, 0}, sv[3] = {30, 0, 0};
+    seen_ticks(w, id, 2);
+    en_set(w, shot, 1, sv);
+    int stopped = 0;
+    for (int i = 0; i < 60; i++) {
+        en_set(w, id, 1, v); seen_ticks(w, id, 1);
+        int64_t e[7 * 64]; double f[3 * 64];
+        int n = en_events(w, 64, e, f);
+        for (int j = 0; j < n; j++) if (e[7 * j] == EN_E_BLOCK && e[7 * j + 1] == shot) stopped = fabs(f[3 * j] - 3.1) < 1e-5;
+    }
+    double at[3]; en_get(w, id, 0, at);
+    CHECK(fabs(at[0] - (3.1 - 0.3 - 0.00001)) < 1e-5 && en_grounded(w, id), "a walker is stopped by the post");
+    CHECK(stopped, "a shot is stopped by it, with event 2");
+    /* taken away and refused */
+    double was = en_stat(w, 3);
+    float bad[6] = {1, 0, 0, 0, 1, 1}, nan[6] = {0, 0, 0, NAN, 1, 1};
+    CHECK(en_boxes(w, 0, 0, 0, bad, 1) == 0 && en_boxes(w, 0, 0, 0, nan, 1) == 0 && en_boxes(w, 0, 0, 0, NULL, 1) == 0 && en_boxes(w, 0, 0, 0, post, -1) == 0 && en_stat(w, 3) == was + 4, "bad boxes are refused and counted");
+    CHECK(en_sweep(w, p, h, east, out, b) == 0 && b[0], "... and change nothing");
+    en_boxes(w, 0, 0, 0, NULL, 0); en_boxes(w, 1, 0, 0, NULL, 0);
+    CHECK(en_sweep(w, p, h, east, out, b) == 0 && !b[0] && w->boxed_used == 0, "an empty list takes them away");
+    for (int i = 0; i < 500; i++) en_boxes(w, i, 9, -i, post, 1);
+    for (int i = 0; i < 500; i += 2) en_boxes(w, i, 9, -i, NULL, 0);
+    int held = 0;
+    for (int i = 0; i < 500; i++) held += en_boxes_find(w, i, 9, -i) != NULL;
+    CHECK(held == 250 && w->boxed_used == 250, "the table grows and forgets");
+    en_close(w);
+}
+/* boxes on whole voxels stop sweeps and rays exactly as the same voxels do */
+static void test_boxes_as_voxels(void) {
+    EnWorld *a = en_open(16, 64, 8, 160.0, 32.0, 1.0), *c = en_open(16, 64, 8, 160.0, 32.0, 1.0);   /* 1 m voxels: whole in a float */
+    en_block_table(a, 3, three_blocks); en_block_table(c, 3, three_blocks);
+    static int32_t ids[2][32768];
+    float all[6 * 40]; int m = 0;
+    rng_state = 99;
+    memset(ids, 0, sizeof ids);
+    for (; m < 40; m++) {
+        int lo[3] = {20 + (int)(rng() % 24), (int)(rng() % 20), (int)(rng() % 20)}, n[3] = {1 + (int)(rng() % 3), 1 + (int)(rng() % 3), 1 + (int)(rng() % 3)};
+        for (int i = 0; i < 3; i++) { all[6 * m + i] = (float)lo[i]; all[6 * m + 3 + i] = (float)(lo[i] + n[i]); }
+        for (int x = lo[0]; x < lo[0] + n[0]; x++) for (int y = lo[1]; y < lo[1] + n[1]; y++) for (int z = lo[2]; z < lo[2] + n[2]; z++)
+            ids[x >> 5][(x & 31) + 32 * (z + 32 * y)] = 1;
+    }
+    for (int cx = 0; cx < 2; cx++) {
+        en_chunk(a, cx, 0, 0, ids[cx]); en_chunk_uniform(c, cx, 0, 0, 0);
+        float mine[6 * 40]; int n = 0;
+        for (int i = 0; i < m; i++) if (all[6 * i] <= 32 * cx + 32 && all[6 * i + 3] >= 32 * cx) memcpy(mine + 6 * n++, all + 6 * i, 6 * sizeof *all);
+        en_boxes(c, cx, 0, 0, mine, n);
+    }
+    int sweeps = 0, stops = 0, rays = 0, hits = 0, wrong = 0, ties = 0;
+    for (int i = 0; i < 20000; i++) {
+        double p[3] = {18 + rng() % 2600 * 0.01, 3 + rng() % 1500 * 0.01, 3 + rng() % 1500 * 0.01}, h[3] = {0.3, 0.9, 0.3};
+        double d[3] = {(rng() % 400) * 0.01 - 2, (rng() % 400) * 0.01 - 2, (rng() % 400) * 0.01 - 2}, oa[3], oc[3];
+        int ba[3], bc[3], inside = 0;
+        for (int j = 0; j < m; j++) {
+            const float *b = all + 6 * j;
+            inside |= p[0] - h[0] < b[3] && p[0] + h[0] > b[0] && p[1] - h[1] < b[4] && p[1] + h[1] > b[1] && p[2] - h[2] < b[5] && p[2] + h[2] > b[2];
+        }
+        if (inside) continue;
+        int ra = en_sweep(a, p, h, d, oa, ba), rc = en_sweep(c, p, h, d, oc, bc);
+        sweeps++; stops += ba[0] || ba[1] || ba[2];
+        wrong += ra != rc || memcmp(oa, oc, sizeof oa) != 0 || memcmp(ba, bc, sizeof ba) != 0;
+        double ta = 0, tc = 0; int32_t ha[4] = {0}, hc[4] = {0};
+        ra = en_ray(a, p, d, 12, ha, &ta); rc = en_ray(c, p, d, 12, hc, &tc);
+        rays++; hits += ra == 1;
+        wrong += ra != rc || (ra == 1 && fabs(ta - tc) > 1e-9);
+        ties += ra == 1 && rc == 1 && memcmp(ha, hc, sizeof ha) != 0;   /* a ray through an edge has two faces to choose from */
+    }
+    CHECK(sweeps > 5000 && stops > 500 && hits > 500, "the random scene is a test");
+    if (wrong) printf("  %d of %d sweeps and %d rays differ\n", wrong, sweeps, rays);
+    CHECK(ties < 10, "... a ray's voxel and face are the same but through an edge");
+    CHECK(wrong == 0, "boxes on whole voxels stop a sweep and a ray as the voxels do");
+    en_close(a); en_close(c);
+}
+
 int main(void) {
     test_kinds();
     test_add_and_read();
@@ -1825,6 +1935,8 @@ int main(void) {
     test_event_overflow();
     test_removal_in_loop();
     test_sweep();
+    test_boxes();
+    test_boxes_as_voxels();
     test_walking();
     test_routes();
     test_divisor();

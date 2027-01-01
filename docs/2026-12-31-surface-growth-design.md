@@ -1,6 +1,24 @@
 # Growth on surfaces (attach, hang, climb): design
 
-Status: proposed, not built. Date: 2026-12-31.
+Status: built (hang, the face block, attach on stamped hosts and on props,
+climb), at level 0. Date: 2026-12-31. The guide is `guide/population.md`,
+"Growth on surfaces". Not built: attach on props in the viewer, which shows
+stamped hosts only, and the cache of 8-voxel cubes for climb: the viewer
+takes the way "Risks" names instead and samples its noise once over the steep
+columns of a chunk column. Built differently from the text below:
+
+- `blocks` and `tip` name shape sets, as every layer does, not block names.
+  A tip ends only a run that reached its full length.
+- `freeze` cannot see a Ground, so the game promises ceilings with
+  `ground_ceilings` and `with_density` with `ground_solid`.
+- `register_growth(registry, texture)` takes no name: the registry has none.
+- attach takes growth blocks as well as templates, and picks variants evenly.
+- A climb step has four ways on, one a direction of the face, and each has one
+  outcome: straight on, round an outer corner, or onto an inner one. `light`
+  counts open air above and outside the block: the generator knows no sun.
+- A walk starts at the foot of a wall of two voxels or more beside a column's
+  top. A walk and its branches lay at most four times `length`.
+- A guest of a prop that is cut itself comes off its host, whole or in parts.
 Follows: `2026-11-12-population-design.md` section 7 and its stage 5, and
 `2026-11-19-shapes-design.md` section 12.
 

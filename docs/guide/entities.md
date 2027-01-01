@@ -31,7 +31,9 @@ let e3 = Strata.Entities.set_column(e2, 0, Strata.Entities.col_velocity(), vel)
 | Call | Does |
 |---|---|
 | `Strata.Entities.blocks(e, stream)` | hands the kernel the chunks loaded, edited and unloaded since the last call; once a frame after `Strata.Stream.tick` |
+| `Strata.Entities.shapes(e, shapes)` | hands the kernel the boxes of the [standing shapes](shapes.md) whose chunks changed since the last call, if the game has any; after `blocks` |
 | `Strata.Entities.tick(e, w, p, a, s, focus, dt)` | the frame's step (ages, lifetimes, movement, seen and unseen, the grid, touches), then figures, bodies and voices given, placed and freed |
+| `Strata.Entities.tick_past(e, shapes, w, p, a, s, focus, dt)` | `tick`, the driven bodies of bodied kinds stopped by standing shapes too |
 | `Strata.Entities.step(e, focus, dt)` | the step alone, without parts |
 | `Strata.Entities.events(e, w)` | what the last step reported: touches, block hits, entered and left view, routes finished, removals, bodies lost, blocked walkers |
 | `Strata.Entities.route(e, points)`, `follow(e, id, route, speed, loops)` | a shared route of up to 256 points, and a walker following it |

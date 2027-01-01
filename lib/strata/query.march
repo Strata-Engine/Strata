@@ -235,7 +235,7 @@ mod Strata.Query do
     end
   end
 
-  pfn obstacle(w : Strata.World.World, r : Strata.Blocks.Registry, sc : Float, x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float, axis : Int, forward : Bool) : Lim do
+  pfn obstacle(w : Strata.World.World, r : Strata.Blocks.Registry, sc : Float, ex : Extra, x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float, axis : Int, forward : Bool) : Lim do
     let x0 = x -. hx
     let y0 = y -. hy
     let z0 = z -. hz
@@ -245,14 +245,67 @@ mod Strata.Query do
     let vx0 = floor_int(x0 /. sc)
     let vy0 = floor_int(y0 /. sc)
     let vz0 = floor_int(z0 /. sc)
-    lim_cells(Lim(false, 0.0), w, r, sc, vx0, vy0, vz0, floor_int(x1 /. sc) - vx0 + 1, floor_int(y1 /. sc) - vy0 + 1, floor_int(z1 /. sc) - vz0 + 1, 0, x0, y0, z0, x1, y1, z1, axis, forward)
+    let start = match ex do
+        QyNone -> Lim(false, 0.0)
+        QyBoxes(a, n) -> lim_extra(Lim(false, 0.0), a, 0, n, x0, y0, z0, x1, y1, z1, axis, forward)
+      end
+    lim_cells(start, w, r, sc, vx0, vy0, vz0, floor_int(x1 /. sc) - vx0 + 1, floor_int(y1 /. sc) - vy0 + 1, floor_int(z1 /. sc) - vz0 + 1, 0, x0, y0, z0, x1, y1, z1, axis, forward)
+  end
+
+  -- ── Boxes that are not voxels ────────────────────────────────────────────
+  -- What else stops a sweep: nothing, or boxes packed six floats each (low
+  -- x, y, z, high x, y, z, in metres) and how many.
+  type Extra = QyNone | QyBoxes(NativeF32Arr, Int)
+
+  doc "Nothing but the world stops a sweep."
+  fn no_boxes() : Extra do QyNone end
+  doc "The boxes packed in [a], six 32-bit floats each: low x, y, z, then high x, y, z, in world metres (`Strata.Shapes.boxes_near` packs them)."
+  fn boxes(a : NativeF32Arr) : Extra do
+    let n = NativeArray.length_f32(a) / 6
+    if n < 1 do QyNone else QyBoxes(a, n) end
+  end
+
+  pfn over(a : NativeF32Arr, k : Int, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : Bool do
+    x0 < NativeArray.get_f32(a, k + 3) && x1 > NativeArray.get_f32(a, k) && y0 < NativeArray.get_f32(a, k + 4) && y1 > NativeArray.get_f32(a, k + 1) && z0 < NativeArray.get_f32(a, k + 5) && z1 > NativeArray.get_f32(a, k + 2)
+  end
+  -- the limit so far with the packed boxes' faces, as `lim_boxes` does with a cell's
+  pfn lim_extra(l : Lim, a : NativeF32Arr, i : Int, n : Int, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float, axis : Int, forward : Bool) : Lim do
+    if i >= n do l
+    else if !over(a, i * 6, x0, y0, z0, x1, y1, z1) do lim_extra(l, a, i + 1, n, x0, y0, z0, x1, y1, z1, axis, forward)
+    else
+      let face = NativeArray.get_f32(a, i * 6 + axis + (if forward do 0 else 3 end))
+      match l do
+        Lim(have, cur) ->
+          let better = !have || (forward && face < cur) || (!forward && face > cur)
+          lim_extra(if better do Lim(true, face) else l end, a, i + 1, n, x0, y0, z0, x1, y1, z1, axis, forward)
+      end
+    end end
+  end
+  pfn copy6(from : NativeF32Arr, i : Int, to : NativeF32Arr, k : Int, j : Int) : NativeF32Arr do
+    if j >= 6 do to else copy6(from, i, NativeArray.set_f32(to, k * 6 + j, NativeArray.get_f32(from, i * 6 + j)), k, j + 1) end
+  end
+  pfn apart(a : NativeF32Arr, i : Int, n : Int, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float, out : NativeF32Arr, k : Int) : Extra do
+    if i >= n do (if k < 1 do QyNone else QyBoxes(out, k) end)
+    else if over(a, i * 6, x0, y0, z0, x1, y1, z1) do apart(a, i + 1, n, x0, y0, z0, x1, y1, z1, out, k)
+    else apart(a, i + 1, n, x0, y0, z0, x1, y1, z1, copy6(a, i, out, k, 0), k + 1) end end
+  end
+  pfn any_over(a : NativeF32Arr, i : Int, n : Int, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : Bool do
+    if i >= n do false else if over(a, i * 6, x0, y0, z0, x1, y1, z1) do true else any_over(a, i + 1, n, x0, y0, z0, x1, y1, z1) end end
+  end
+  -- the boxes a sweep from here can be stopped by: one it starts inside does not hold it, so what a trunk settled on can get out
+  pfn outside(ex : Extra, x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float) : Extra do
+    match ex do
+      QyNone -> QyNone
+      QyBoxes(a, n) ->
+        if any_over(a, 0, n, x -. hx, y -. hy, z -. hz, x +. hx, y +. hy, z +. hz) do apart(a, 0, n, x -. hx, y -. hy, z -. hz, x +. hx, y +. hy, z +. hz, NativeArray.make_f32(Strata.Size.of(6 * n), 0.0), 0) else ex end
+    end
   end
 
   type Moved = Moved(Float, Bool)
 
   -- Move the box along one axis by [left], in steps no longer than the box
   -- is thick on that axis, so it cannot pass through anything.
-  pfn move_axis(w : Strata.World.World, r : Strata.Blocks.Registry, sc : Float, x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float, axis : Int, left : Float, steps : Int) : Moved do
+  pfn move_axis(w : Strata.World.World, r : Strata.Blocks.Registry, sc : Float, ex : Extra, x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float, axis : Int, left : Float, steps : Int) : Moved do
     let p = if axis == 0 do x else if axis == 1 do y else z end end
     if absf(left) < 0.000000000001 || steps <= 0 do Moved(p, false)
     else
@@ -264,25 +317,31 @@ mod Strata.Query do
       let nx = if axis == 0 do q else x end
       let ny = if axis == 1 do q else y end
       let nz = if axis == 2 do q else z end
-      match obstacle(w, r, sc, nx, ny, nz, hx, hy, hz, axis, step > 0.0) do
+      match obstacle(w, r, sc, ex, nx, ny, nz, hx, hy, hz, axis, step > 0.0) do
         Lim(hit, face) ->
           if hit do Moved(if step > 0.0 do face -. h -. sc *. 0.0001 else face +. h +. sc *. 0.0001 end, true)
-          else move_axis(w, r, sc, nx, ny, nz, hx, hy, hz, axis, left -. step, steps - 1) end
+          else move_axis(w, r, sc, ex, nx, ny, nz, hx, hy, hz, axis, left -. step, steps - 1) end
       end
     end
   end
 
   doc "Move a box centred at (x, y, z) with half extents (hx, hy, hz) by (dx, dy, dz), all in metres, one axis at a time (y, then x, then z), stopping against anything that collides. Returns where it ends up and which axes were blocked."
   fn sweep(w : Strata.World.World needs capture, x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float, dx : Float, dy : Float, dz : Float) : Swept do
+    sweep_with(w, QyNone, x, y, z, hx, hy, hz, dx, dy, dz)
+  end
+
+  doc "As `sweep`, stopping against the boxes of [ex] (`boxes`) too, by the same rule: on each axis the nearest face of a voxel or a box, whichever it is. A box that the swept one overlaps where it starts does not stop it."
+  fn sweep_with(w : Strata.World.World needs capture, ex0 : Extra, x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float, dx : Float, dy : Float, dz : Float) : Swept do
+    let ex = outside(ex0, x, y, z, hx, hy, hz)
     let r = Wq.registry(w)
     let sc = Wq.scale(w)
     if sc <= 0.0 do Swept(x, y, z, false, false, false)
     else
-      match move_axis(w, r, sc, x, y, z, hx, hy, hz, 1, dy, 100000) do
+      match move_axis(w, r, sc, ex, x, y, z, hx, hy, hz, 1, dy, 100000) do
         Moved(y2, by2) ->
-          match move_axis(w, r, sc, x, y2, z, hx, hy, hz, 0, dx, 100000) do
+          match move_axis(w, r, sc, ex, x, y2, z, hx, hy, hz, 0, dx, 100000) do
             Moved(x2, bx2) ->
-              match move_axis(w, r, sc, x2, y2, z, hx, hy, hz, 2, dz, 100000) do
+              match move_axis(w, r, sc, ex, x2, y2, z, hx, hy, hz, 2, dz, 100000) do
                 Moved(z2, bz2) -> Swept(x2, y2, z2, bx2, by2, bz2)
               end
           end

@@ -16,6 +16,7 @@ mod Strata.Test.Shapes do
   alias Strata.Shapes as Shs
   alias Strata.Shape as Shp
   alias Strata.Body as Bg
+  alias Strata.ShapeBoxes as Bx9
   alias Strata.Blocks as B
   alias Strata.World as Wd
   alias Strata.Coord as Cd
@@ -224,6 +225,78 @@ mod Strata.Test.Shapes do
     end
   end
 
+  -- prototype 1: a pad 2 wide, 4 high and 1 deep. The first post has one on its foot, one where `cut` cuts it and one on its top, all on its +z side
+  pfn mossy(props : List(Strata.Terrain.PropAt)) : Strata.Shapes.Shapes do Shs.add_chunk(mossy_none(), Cd.key(0, 0, 0), props) end
+  pfn mossy_none() : Strata.Shapes.Shapes do
+    match Shs.add_proto(fresh(), filled(Bg.grid(2, 4, 1), 2, 4, 1, 0), 0.25) do
+      (s, pad) ->
+        let on = fn (h, y) -> Shs.guest(pad, h, (0, y + 1, 1), (0, y, 2))
+        Shs.with_guests(s, fn (pr, h) -> if pr == 0 && h == 111 do [on(901, 0), on(902, 4), on(903, 9)] else Nil end)
+    end
+  end
+  pfn again(s : Strata.Shapes.Shapes) : Strata.Shapes.Shapes do Shs.add_chunk(Shs.drop_chunk(s, Cd.key(0, 0, 0)), Cd.key(0, 0, 0), two_posts()) end
+  -- how many shapes stand as unedited pads
+  pfn pads(s : Strata.Shapes.Shapes) : Int do List.length(List.filter(Shs.ids_in(s, Cd.key(0, 0, 0)), fn id -> Shs.proto_of(s, id) == 1)) end
+
+  describe "Shapes with guests on them" do
+    test "a prop's guests stand on it and leave with its chunk" do
+      let s = mossy(two_posts())
+      Test.assert_eq_int(Shs.count(s), 5, "two posts and three pads")
+      Test.assert_eq_int(pads(s), 3, "the pads are instances of their prototype")
+      match Shs.raycast(s, 4.25, 0.1, 9.0, 0.0, 0.0, -1.0, 50.0, fn id -> any(id)) do
+        (h, id) -> Test.assert_true(Shs.proto_of(s, id) == 1 && near(Qy.hit_dist(h), 4.25, 0.0001), "the lowest is met on the post's side")
+      end
+      Test.assert_eq_int(Shs.count(Shs.drop_chunk(s, Cd.key(0, 0, 0))), 0, "gone with the chunk")
+    end
+    test "when the host is cut a guest stays, falls or leaves with the part it sits on" do
+      match cut(mossy(two_posts())) do
+        (s2, loose_, taken, crumbs_) ->
+          Test.assert_eq_int(taken, 8, "the post alone is cut")
+          Test.assert_eq_int(crumbs_, 0, "no crumbs")
+          Test.assert_eq_int(pads(s2), 1, "the pad on the foot stays")
+          Test.assert_eq_int(Shs.count(s2), 3, "with two posts")
+          Test.assert_eq_int(Shs.remembered(s2), 1, "only the host is remembered")
+          match loose_ do
+            Cons(top, Cons(pad, Nil)) ->
+              Test.assert_eq_int(Shp.voxel_count(Shp.grid(top)), 48, "the top has its pad's voxels")
+              Test.assert_true(Bg.size_z(Shp.grid(top)) == 3 && Bg.grid_get(Shp.grid(top), 0, 3, 2) == 1 && Bg.grid_get(Shp.grid(top), 0, 2, 2) == 0 && near(Shp.corner_y(top), 1.5, 0.000001), "where the pad was")
+              Test.assert_eq_int(Shp.voxel_count(Shp.grid(pad)), 8, "the pad whose support was cut falls")
+              Test.assert_true(Shp.mode(pad) == Shp.dynamic() && near(Shp.corner_y(pad), 1.0, 0.000001), "from where it was")
+            _ -> Test.assert_true(false, "two loose shapes, not " ++ int_to_string(List.length(loose_)))
+          end
+          let back = again(s2)
+          Test.assert_eq_int(Shs.count(back) * 10 + pads(back), 31, "the chunk returns as it was left")
+      end
+    end
+    test "a guest that is cut comes off, and only then is remembered" do
+      match Shs.carve_sphere(mossy(two_posts()), ground(), 4.25, 0.1, 4.9, 0.31) do
+        (s2, loose_, taken, crumbs_) ->
+          Test.assert_true(taken == 2 && List.is_empty(loose_) && crumbs_ == 1, "two of its eight voxels cut, the rest a crumb")
+          Test.assert_eq_int(Shs.count(s2) * 10 + pads(s2), 42, "the posts and the other two stand")
+          Test.assert_eq_int(Shs.remembered(s2), 1, "it is remembered")
+          Test.assert_eq_int(pads(again(s2)), 2, "and does not come back")
+      end
+    end
+    test "a host dug out takes its guests, and none is held by the ground" do
+      let s = mossy(two_posts())
+      let o = Ed.set_block(ground(), 4, -1, 4, 0)
+      match Shs.unrooted(s, Ed.world(o), o) do
+        (s2, loose_) ->
+          Test.assert_eq_int(Shs.count(s2), 1, "the other post stands")
+          Test.assert_eq_int(Shs.remembered(s2), 1, "one record")
+          match loose_ do
+            Cons(sp, Nil) -> Test.assert_eq_int(Shp.voxel_count(Shp.grid(sp)), 88, "the post and its three pads, in one grid")
+            _ -> Test.assert_true(false, "one loose shape, not " ++ int_to_string(List.length(loose_)))
+          end
+          Test.assert_eq_int(Shs.count(again(s2)), 1, "the chunk returns without them")
+      end
+      let beside = Ed.set_block(ground(), 5, -1, 4, 0)
+      match Shs.unrooted(s, Ed.world(beside), beside) do
+        (s3, l3) -> Test.assert_true(List.is_empty(l3) && Shs.count(s3) == 5, "dug beside the post, nothing falls")
+      end
+    end
+  end
+
   describe "Shapes remembered" do
     test "the memory's bytes, taken in by fresh shapes, stand the same shapes" do
       match cut(stood()) do
@@ -258,6 +331,426 @@ mod Strata.Test.Shapes do
               end
           end
       end
+    end
+  end
+
+  -- the first post's top, cut loose and lying turned a quarter over and a little askew at (x, y, z), asleep in physics
+  pfn lying(x : Float, y : Float, z : Float) : (Strata.Shapes.Shapes, Strata.Physics.Physics, Int) do
+    match cut(stood()) do
+      (s2, loose_, _, _) ->
+        let g = match loose_ do
+          Cons(top, _) -> Shp.grid(top)
+          Nil -> Bg.grid(1, 1, 1)
+        end
+        let q = Strata.Math.Quat.mul(Strata.Math.Quat.from_axis_angle(0.0, 1.0, 0.0, 0.3), Strata.Math.Quat.from_axis_angle(0.0, 0.0, 1.0, 1.5707963267948966))
+        match Ph.add_shape(Ph.new(reg(), Ph.config()), Shp.make(g, 0.25, x, y, z, q, 2), Ph.dynamic()) do (p, id) -> (s2, p, id) end
+    end
+  end
+  pfn same_shape(a : Option(Strata.Shape.Shape), b : Option(Strata.Shape.Shape)) : Bool do
+    match (a, b) do
+      (Some(p), Some(q)) ->
+        let r1 = Shp.rotation(p)
+        let r2 = Shp.rotation(q)
+        Shp.corner_x(p) == Shp.corner_x(q) && Shp.corner_y(p) == Shp.corner_y(q) && Shp.corner_z(p) == Shp.corner_z(q) && Shp.voxel(p) == Shp.voxel(q)
+          && Strata.Math.Quat.x(r1) == Strata.Math.Quat.x(r2) && Strata.Math.Quat.y(r1) == Strata.Math.Quat.y(r2) && Strata.Math.Quat.z(r1) == Strata.Math.Quat.z(r2) && Strata.Math.Quat.w(r1) == Strata.Math.Quat.w(r2)
+          && Shp.voxel_count(Shp.grid(p)) == Shp.voxel_count(Shp.grid(q)) && Bg.size_y(Shp.grid(p)) == Bg.size_y(Shp.grid(q))
+      _ -> false
+    end
+  end
+  pfn last_id(s : Strata.Shapes.Shapes) : Int do List.fold_left(Shs.ids_in(s, Cd.key(0, 0, 0)), -1, fn (_, i) -> i) end
+  pfn bytes_of(s : Strata.Shapes.Shapes) : NativeU8Arr do
+    match Shs.take_dirty(s) do
+      (_, Cons((_, b), _)) -> b
+      _ -> NativeArray.make_u8(1, 0)
+    end
+  end
+  pfn patched(b : NativeU8Arr, at : Int, v : Int) : NativeU8Arr do
+    List.fold_left(List.range(0, NativeArray.length_u8(b)), NativeArray.make_u8(Strata.Size.of(NativeArray.length_u8(b)), 0), fn (a, i) -> NativeArray.set_u8(a, i, if i == at do v else NativeArray.get_u8(b, i) end))
+  end
+  pfn stepped(p : Strata.Physics.Physics, w : Strata.World.World, n : Int) : Strata.Physics.Physics do
+    if n <= 0 do p
+    else
+      match Ph.step_world(p, w, Cons((0.0, 0.0, 0.0), Nil)) do (p2, _) -> stepped(p2, w, n - 1) end
+    end
+  end
+
+  describe "Shapes settled" do
+    test "a body at rest on the ground stands as a shape where it lies, and comes back the same from the saved bytes" do
+      match lying(20.0, 0.0, 8.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do
+            (s2, p2) ->
+              Test.assert_true(!Ph.exists(p2, id), "physics has let it go")
+              Test.assert_eq_int(Shs.count(s2), 3, "the foot, the other post and the top")
+              let mine = last_id(s2)
+              Test.assert_true(Shs.settled(s2, mine) && Shs.proto_of(s2, mine) == -1 && !Shs.settled(s2, first_id(s2)), "settled, with its own grid")
+              Test.assert_eq_int(Shs.remembered(s2), 2, "the cut post and the settled top")
+              match (Ph.shape_of(p, id), Shs.shape(s2, mine)) do
+                (Some(a), Some(b)) -> Test.assert_true(near(Shp.corner_x(a), Shp.corner_x(b), 0.000001) && near(Shp.corner_z(a), Shp.corner_z(b), 0.000001) && near(Strata.Math.Quat.y(Shp.rotation(a)), Strata.Math.Quat.y(Shp.rotation(b)), 0.0000002), "where it lay")
+                _ -> Test.assert_true(false, "both shapes")
+              end
+              let b = bytes_of(s2)
+              Test.assert_eq_int(NativeArray.get_u8(b, 3), 2, "version 2")
+              match Shs.adopt(fresh(), b) do
+                Ok(f) ->
+                  let back = Shs.add_chunk(f, Cd.key(0, 0, 0), two_posts())
+                  Test.assert_eq_int(Shs.count(back), 3, "three stand after a load")
+                  Test.assert_true(same_shape(Shs.shape(back, last_id(back)), Shs.shape(s2, mine)), "the same grid at the very same pose")
+                Err(e) -> Test.assert_true(false, e)
+              end
+              let again = Shs.add_chunk(Shs.add_chunk(Shs.drop_chunk(s2, Cd.key(0, 0, 0)), Cd.key(0, 0, 0), two_posts()), Cd.key(0, -1, 0), Nil)
+              Test.assert_true(Shs.count(again) == 3 && same_shape(Shs.shape(again, last_id(again)), Shs.shape(s2, mine)), "and after the chunk left and came back")
+              match Shs.woken(again, ground()) do (_, up) -> Test.assert_eq_int(List.length(up), 0, "held, it stays") end
+          end
+      end
+    end
+    test "a body that lies on nothing stays a body; stood for a save, it falls on after the load" do
+      match lying(20.0, 6.0, 8.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do (s2, p2) -> Test.assert_true(Ph.exists(p2, id) && Shs.count(s2) == 2, "in the air: a body") end
+          match Shs.settle_moving(s, p, Ph.fine_bodies(p)) do
+            (s3, p3) ->
+              Test.assert_true(!Ph.exists(p3, id) && Shs.count(s3) == 3, "stood where it is")
+              match Shs.adopt(fresh(), bytes_of(s3)) do
+                Err(e) -> Test.assert_true(false, e)
+                Ok(f) ->
+                  let k0 = Cd.key(0, 0, 0)
+                  let alone = Shs.add_chunk(f, k0, two_posts())
+                  match Shs.woken(alone, ground()) do
+                    (s4, up) ->
+                      Test.assert_true(List.length(up) == 1 && Shs.count(s4) == 2 && Shs.remembered(s4) == 1, "it falls again and is forgotten")
+                      match Shs.woken(s4, ground()) do (_, more) -> Test.assert_eq_int(List.length(more), 0, "once") end
+                  end
+              end
+          end
+      end
+    end
+    test "a settled shape whose ground is dug away is a body again, and is not remembered" do
+      match lying(20.0, 0.0, 8.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do
+            (s2, _) ->
+              let o = Ed.fill_box(ground(), 14, -2, 4, 24, -1, 12, 0)
+              match Shs.unrooted(s2, Ed.world(o), o) do
+                (s3, loose_) ->
+                  Test.assert_eq_int(List.length(loose_), 1, "one falls")
+                  Test.assert_eq_int(Shs.remembered(s3), 1, "only the cut post is remembered")
+              end
+          end
+      end
+    end
+    test "a settled shape lying on a post comes loose when the post is cut away under it" do
+      -- askew across the second post's top, 4 m up
+      match lying(11.5, 4.0, 4.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do
+            (s2, p2) ->
+              Test.assert_true(!Ph.exists(p2, id) && Shs.count(s2) == 3, "held by the post")
+              match Shs.carve_sphere(s2, ground(), 10.25, 1.25, 4.25, 0.3) do
+                (s3, loose_, _, _) ->
+                  Test.assert_eq_int(List.length(loose_), 2, "the post's top and what lay on it")
+                  Test.assert_eq_int(Shs.count(s3), 2, "two feet stand")
+              end
+          end
+      end
+    end
+    test "a trunk that falls and comes to rest is listed as resting, and settles" do
+      match lying(20.0, 1.0, 8.0) do
+        (s, p, id) ->
+          let w = ground()
+          let p2 = stepped(p, w, 300)
+          Test.assert_true(match Ph.resting(p2) do
+            Cons(i, Nil) -> i == id
+            _ -> false
+          end, "asleep on the ground")
+          match Shs.settle(s, p2, w, Ph.resting(p2)) do (s2, p3) -> Test.assert_true(Shs.count(s2) == 3 && List.is_empty(Ph.ids(p3)), "stood, and physics holds nothing") end
+      end
+    end
+    test "a version 1 memory still reads, and hostile bytes are refused" do
+      match cut(stood()) do
+        (s1, _, _, _) ->
+          match Shs.adopt(fresh(), patched(bytes_of(s1), 3, 1)) do
+            Ok(f) -> Test.assert_eq_int(Shs.remembered(f), 1, "version 1")
+            Err(e) -> Test.assert_true(false, e)
+          end
+      end
+      match lying(20.0, 0.0, 8.0) do
+        (s, p, id) ->
+          match Shs.settle(s, p, ground(), [id]) do
+            (s2, _) ->
+              let b = bytes_of(s2)
+              let n = NativeArray.length_u8(b)
+              Test.assert_true(Result.is_err(Shs.adopt(fresh(), patched(b, 3, 3))), "version 3")
+              -- no cut and no changed byte panics; a cut is always refused
+              let cuts = List.filter(List.range(0, n), fn k -> !Result.is_err(Shs.adopt(fresh(), List.fold_left(List.range(0, k), NativeArray.make_u8(Strata.Size.of(k), 0), fn (a, i) -> NativeArray.set_u8(a, i, NativeArray.get_u8(b, i))))))
+              Test.assert_eq_int(List.length(cuts), 0, "cut short anywhere")
+              -- the settled record is the newest, so the first: its rotation's bytes are 8 + 14 + 9 + 16 on
+              Test.assert_true(Result.is_err(Shs.adopt(fresh(), patched(patched(b, 50, 127), 49, 255))), "a rotation that is not a number")
+              Test.assert_true(Result.is_err(Shs.adopt(fresh(), patched(b, 34, 255))), "voxels of kilometres")
+              let stoodup = List.filter(List.range(0, n), fn k -> match Shs.adopt(fresh(), patched(b, k, 255)) do
+                Ok(f) -> (match Shs.woken(Shs.add_chunk(f, Cd.key(0, 0, 0), two_posts()), ground()) do (s9, _) -> Shs.count(s9) < 0 end)
+                Err(_) -> false
+              end)
+              Test.assert_eq_int(List.length(stoodup), 0, "any byte changed: refused or stood, never a panic")
+          end
+      end
+    end
+  end
+
+  -- ── Boxes ────────────────────────────────────────────────────────────────
+  pfn bx_at(a : NativeF32Arr, i : Int) : Float do NativeArray.get_f32(a, i) end
+  pfn in_some(a : NativeF32Arr, x : Float, y : Float, z : Float, i : Int) : Int do
+    if i >= Bx9.count(a) do 0
+    else
+      let o = i * 6
+      let hit = x > bx_at(a, o) && x < bx_at(a, o + 3) && y > bx_at(a, o + 1) && y < bx_at(a, o + 4) && z > bx_at(a, o + 2) && z < bx_at(a, o + 5)
+      (if hit do 1 else 0 end) + in_some(a, x, y, z, i + 1)
+    end
+  end
+  -- block 1 stone, block 2 leaves: they collide and are seen through
+  pfn leafy() : Strata.Blocks.Registry do
+    match B.register(reg(), B.with_opacity(B.def(), Strata.Blocks.SeeThrough)) do
+      Ok((r, _)) -> r
+      Err(_) -> reg()
+    end
+  end
+  pfn noisy(sx : Int, sy : Int, sz : Int, seed : Int, part : Int) : Strata.Body.Grid do
+    List.fold_left(List.range(0, sx * sy * sz), Bg.grid(sx, sy, sz), fn (g, i) ->
+      let v = int_and((i * 7919 + seed * 104729) * 31 / 7 + i * i * 13, 1023)
+      if v % 10 < part do Bg.grid_set(g, i % sx, (i / sx) % sy, i / (sx * sy), if v % 7 == 0 do 2 else 1 end) else g end)
+  end
+  pfn wrong_cells(g : Strata.Body.Grid, a : NativeF32Arr) : Int do
+    let sx = Bg.size_x(g)
+    let sy = Bg.size_y(g)
+    List.length(List.filter(List.range(0, sx * sy * Bg.size_z(g)), fn i ->
+      let x = i % sx
+      let y = (i / sx) % sy
+      let z = i / (sx * sy)
+      let n = in_some(a, (int_to_float(x) +. 0.5) *. 0.25, (int_to_float(y) +. 0.5) *. 0.25, (int_to_float(z) +. 0.5) *. 0.25, 0)
+      n != (if Bg.grid_get(g, x, y, z) == 1 do 1 else 0 end)))
+  end
+  pfn walk_to(s : Strata.Shapes.Shapes, w : Strata.World.World, x : Float, z : Float, dx : Float, dz : Float, n : Int) : (Float, Float) do
+    if n <= 0 do (x, z)
+    else
+      let m = Shs.sweep(s, w, x, 0.91, z, 0.3, 0.9, 0.3, dx, 0.0, dz)
+      walk_to(s, w, Qy.swept_x(m), Qy.swept_z(m), dx, dz, n - 1)
+    end
+  end
+
+  pfn until_boxed(s : Strata.Shapes.Shapes, w : Strata.World.World, n : Int) : Strata.Shapes.Shapes do
+    if n <= 0 || Shs.boxing(s) == 0 do s else until_boxed(Shs.changed(s, w, Nil, Nil), w, n - 1) end
+  end
+
+  describe "Shapes that stop a walker" do
+    test "the boxes of a grid cover every voxel that stops, once, and no other" do
+      List.fold_left(List.range(1, 9), (), fn (_, seed) ->
+        let g = noisy(5, 6, 4, seed, 1 + seed % 3)
+        let a = Bx9.of_grid(leafy(), g, 0.25)
+        if Bx9.count(a) <= Bx9.most() do Test.assert_eq_int(wrong_cells(g, a), 0, "grid " ++ int_to_string(seed)) else () end)
+      let post = Bx9.of_grid(reg(), filled(Bg.grid(2, 16, 2), 2, 16, 2, 0), 0.25)
+      Test.assert_true(Bx9.count(post) == 1 && bx_at(post, 3) == 0.5 && bx_at(post, 4) == 4.0 && bx_at(post, 5) == 0.5, "a post is one box")
+    end
+    test "voxels finer than a cell are grouped, half full is full; many boxes become fewer, larger ones" do
+      -- 0.125 m voxels: one cell with four of eight, one with three
+      let g = List.fold_left([0, 1, 4, 5, 2, 3, 6], Bg.grid(4, 2, 2), fn (acc, i) -> Bg.grid_set(acc, i % 4, i / 4, 0, 1))
+      let a = Bx9.of_grid(reg(), g, 0.125)
+      Test.assert_true(Bx9.count(a) == 1 && bx_at(a, 0) == 0.0 && bx_at(a, 3) == 0.25, "the half full cell only")
+      let b = Bx9.of_grid(leafy(), noisy(20, 20, 20, 3, 6), 0.25)
+      Test.assert_true(Bx9.count(b) > 0 && Bx9.count(b) <= Bx9.most(), "never more than 64")
+    end
+    test "a turned shape's boxes are world cells that hold it" do
+      let q = Strata.Math.Quat.from_axis_angle(0.0, 0.0, 1.0, 0.7853981633974483)
+      let sp = Shp.make(filled(Bg.grid(2, 16, 2), 2, 16, 2, 0), 0.25, 10.0, 0.0, 4.0, q, 0)
+      let a = Bx9.of_shape(reg(), sp)
+      Test.assert_true(Bx9.count(a) > 4, "a stair of boxes")
+      -- the middle of the post, at every half metre along it, is in a box; a point a metre beside it is not
+      let missed = List.filter(List.range(1, 8), fn i -> match Shp.point(sp, 1.0, 2.0 *. int_to_float(i), 1.0) do (x, y, z) -> in_some(a, x +. 0.01, y +. 0.01, z +. 0.01, 0) != 1 || in_some(a, x +. 1.0, y +. 1.0, z, 0) != 0 end)
+      Test.assert_eq_int(List.length(missed), 0, "along its middle")
+    end
+    test "a sweep stops at a post, a post's top holds, and the world alone is as it was" do
+      let s = stood()
+      let w = ground()
+      let hit = Shs.sweep(s, w, 2.0, 0.91, 4.25, 0.3, 0.9, 0.3, 6.0, 0.0, 0.0)
+      Test.assert_true(Qy.blocked_x(hit) && near(Qy.swept_x(hit), 3.6999, 0.000001), "at its face, a ten thousandth back")
+      let bare = Qy.sweep(w, 2.0, 0.91, 4.25, 0.3, 0.9, 0.3, 6.0, 0.0, 0.0)
+      Test.assert_true(!Qy.blocked_x(bare) && near(Qy.swept_x(bare), 8.0, 0.000001), "the world's own sweep goes through")
+      let top = Shs.sweep(s, w, 4.25, 6.0, 4.25, 0.3, 0.9, 0.3, 0.0, -3.0, 0.0)
+      Test.assert_true(Qy.blocked_y(top) && near(Qy.swept_y(top), 4.9001, 0.000001), "standing on it")
+      let out = Shs.sweep(s, w, 4.0, 0.91, 4.25, 0.3, 0.9, 0.3, -1.0, 0.0, 0.0)
+      Test.assert_true(!Qy.blocked_x(out) && near(Qy.swept_x(out), 3.0, 0.000001), "one that starts inside gets out")
+      Test.assert_true(!Qy.blocked_x(Shs.sweep(s, w, 2.0, 0.91, 8.0, 0.3, 0.9, 0.3, 6.0, 0.0, 0.0)), "beside it")
+    end
+    test "a walker sent at a post from 64 directions never overlaps it" do
+      let s = stood()
+      let w = ground()
+      let bad = List.filter(List.range(0, 64), fn i ->
+        let a = int_to_float(i) *. 0.09817477042
+        match walk_to(s, w, 4.25 +. 3.0 *. Math.cos(a), 4.25 +. 3.0 *. Math.sin(a), 0.0 -. 0.11 *. Math.cos(a), 0.0 -. 0.11 *. Math.sin(a), 60) do
+          (x, z) -> (x +. 0.3 > 4.0 && x -. 0.3 < 4.5 && z +. 0.3 > 4.0 && z -. 0.3 < 4.5)
+        end)
+      Test.assert_eq_int(List.length(bad), 0, "outside it from every side")
+    end
+    test "a carved post keeps its boxes until the new ones are ready, then lets a walker by" do
+      let w = ground()
+      match Shs.carve_sphere(stood(), w, 4.25, 0.9, 4.25, 3.0) do
+        (s2, _, _, _) ->
+          -- (what is left of the post is above 3.9 m: nothing holds it, so the post is gone)
+          Test.assert_true(!Qy.blocked_x(Shs.sweep(s2, w, 2.0, 0.91, 4.25, 0.3, 0.9, 0.3, 6.0, 0.0, 0.0)), "gone at once")
+      end
+      match cut(stood()) do
+        (s3, _, _, _) ->
+          let high = fn s -> Qy.blocked_x(Shs.sweep(s, w, 2.0, 3.0, 4.25, 0.3, 0.9, 0.3, 6.0, 0.0, 0.0))
+          let low = fn s -> Qy.blocked_x(Shs.sweep(s, w, 2.0, 0.91, 4.25, 0.3, 0.9, 0.3, 6.0, 0.0, 0.0))
+          Test.assert_true(high(s3) && low(s3) && Shs.boxing(s3) == 1, "the old boxes first")
+          let s4 = until_boxed(s3, w, 100000000)
+          Test.assert_true(!high(s4) && low(s4), "then the foot's")
+      end
+    end
+    test "a settled shape stops a walker" do
+      match lying(20.0, 0.0, 8.0) do
+        (s, p, id) ->
+          let w = ground()
+          match Shs.settle(s, p, w, [id]) do
+            (s2, _) -> Test.assert_true(Qy.blocked_z(Shs.sweep(s2, w, 18.5, 0.91, 5.0, 0.3, 0.9, 0.3, 0.0, 0.0, 8.0)) && !Qy.blocked_z(Qy.sweep(w, 18.5, 0.91, 5.0, 0.3, 0.9, 0.3, 0.0, 0.0, 8.0)), "across it")
+          end
+      end
+    end
+    test "a driven body is stopped by a post and stands on it" do
+      let s = stood()
+      let w = ground()
+      match Ph.add_driven(Ph.new(reg(), Ph.config()), 2.0, 0.91, 4.25, 0.3, 0.9, 0.3) do
+        (p, me) ->
+          match Shs.drive(s, p, w, me, 60.0, 0.0, 0.0, 0.1) do (p2, sw) -> Test.assert_true(Qy.blocked_x(sw) && near(Qy.swept_x(sw), 3.6999, 0.000001) && (match Ph.position(p2, me) do (x, _, _) -> near(x, 3.6999, 0.000001) end), "the body with it") end
+          match Ph.drive(p, w, me, 60.0, 0.0, 0.0, 0.1) do (_, sw) -> Test.assert_true(!Qy.blocked_x(sw), "physics alone does not know of it") end
+      end
+      Test.assert_true(Qy.blocked_x(Shs.sweep_all(s, Ph.new(reg(), Ph.config()), w, 2.0, 0.91, 4.25, 0.3, 0.9, 0.3, 6.0, 0.0, 0.0)), "nor with bodies asked too")
+    end
+  end
+
+  pfn post() : Strata.Shapes.Shapes do Shs.add_chunk(fresh(), Cd.key(0, 0, 0), [Tn.placed(0, 111, 4.0, 0.0, 4.0)]) end
+  -- a 4 m beam over the post of `stood`, a little above its top; steps with the shapes near it in its way
+  pfn beam_over(s : Strata.Shapes.Shapes) : (Strata.Physics.Physics, Int) do
+    Ph.add_shape(Ph.new(reg(), Ph.config()), Shp.make(filled(Bg.grid(16, 2, 2), 16, 2, 2, 0), 0.25, 2.25, 4.2, 4.0, Strata.Math.Quat.identity(), 1), Ph.dynamic())
+  end
+  pfn among(s : Strata.Shapes.Shapes, p : Strata.Physics.Physics, w : Strata.World.World, n : Int) : (Strata.Shapes.Shapes, Strata.Physics.Physics) do
+    if n <= 0 do (s, p)
+    else
+      match Shs.promote(s, p) do (s2, p2) -> among(s2, stepped(p2, w, 1), w, n - 1) end
+    end
+  end
+  pfn height(p : Strata.Physics.Physics, id : Int) : Float do match Ph.position(p, id) do (_, y, _) -> y end end
+
+  describe "Shapes in the way of bodies" do
+    test "a beam dropped on a post rests on it; at rest physics has no walls of it, and never had a body more" do
+      let w = ground()
+      match beam_over(post()) do
+        (p0, id) ->
+          match Shs.promote(post(), p0) do
+            (_, p1) ->
+              Test.assert_true(Ph.stands(p1) == 1 && Ph.count(p1) == 1, "the post is a wall, and no body")
+              Test.assert_eq_int(Ph.stands(stepped(p1, w, 1)), 0, "for one step")
+              Test.assert_true(!Qy.is_hit(match Ph.raycast(p1, w, 2.0, 2.0, 4.25, 1.0, 0.0, 0.0, 10.0, fn b -> b != 0) do (h, _) -> h end), "a ray at the bodies does not meet it")
+          end
+          match among(post(), p0, w, 200) do
+            (s2, p2) ->
+              Test.assert_true(Ph.is_asleep(p2, id) && near(height(p2, id), 4.25, 0.02), "asleep on its top")
+              match Shs.promote(s2, p2) do (_, p3) -> Test.assert_true(Ph.stands(p3) == 0 && Ph.count(p3) == 1, "no walls once all sleeps") end
+          end
+          Test.assert_true(height(stepped(p0, w, 200), id) < 0.5, "without the shapes it falls through to the ground")
+      end
+    end
+    test "a beam asleep on a post falls when the post is cut away, and when a push wakes it the post is there" do
+      let w = ground()
+      match beam_over(post()) do
+        (p0, id) ->
+          match among(post(), p0, w, 200) do
+            (s2, p2) ->
+              match Shs.promote(s2, Ph.push(p2, id, 4.25, 4.25, 4.25, 0.0, 1.0, 0.0)) do (_, p3) -> Test.assert_eq_int(Ph.stands(p3), 1, "in the way of what is about to wake") end
+              match Shs.carve_sphere(s2, w, 4.25, 2.0, 4.25, 2.5) do
+                (s3, _, _, _) ->
+                  match among(s3, p2, w, 200) do (_, p4) -> Test.assert_true(height(p4, id) < 0.6, "down on the ground") end
+              end
+          end
+      end
+    end
+    test "digging under a post that is a wall gives one falling body" do
+      let w = ground()
+      match beam_over(post()) do
+        (p0, id) ->
+          match among(post(), p0, w, 20) do
+            (s1, p1) ->
+              let o = Strata.Edit.fill_box(w, 3, -3, 3, 5, -1, 5, 0)
+              match Shs.promote(s1, p1) do
+                (s1b, p1b) ->
+                  match Shs.unrooted(s1b, Strata.Edit.world(o), o) do
+                    (s2, loose_) ->
+                      Test.assert_eq_int(List.length(loose_), 1, "the post is loose")
+                      let p2 = List.fold_left(loose_, Ph.wake(p1b, o), fn (a, sp) -> match Ph.add_shape(a, sp, Ph.dynamic()) do (b, _) -> b end)
+                      match Shs.promote(s2, p2) do
+                        (s3, p3) ->
+                          Test.assert_true(Ph.stands(p3) == 0 && Ph.count(p3) == 2, "a body, and a wall no more")
+                          match among(s3, p3, Strata.Edit.world(o), 10) do (_, p4) -> Test.assert_true(Ph.count(p4) == 2 && height(p4, id) < height(p1, id), "both fall") end
+                      end
+                  end
+              end
+          end
+      end
+    end
+  end
+
+  pfn guest_voxels(s : Strata.Shapes.Shapes) : Int do
+    List.fold_left(Shs.ids_in(s, Cd.key(0, 0, 0)), 0, fn (n, id) -> match Shs.shape(s, id) do
+      Some(sp) -> if Shs.settled(s, id) && Bg.size_z(Shp.grid(sp)) == 3 do n + Shp.voxel_count(Shp.grid(sp)) else n end
+      None -> n
+    end)
+  end
+  describe "Shapes that fall with guests" do
+    test "a part that falls with a guest on it rests, is saved and loads again with it" do
+      let w = ground()
+      match cut(mossy(two_posts())) do
+        (s, loose_, _, _) ->
+          let p0 = List.fold_left(loose_, Ph.new(reg(), Ph.config()), fn (q, sp) -> match Ph.add_shape(q, sp, Ph.dynamic()) do (q2, _) -> q2 end)
+          match among(s, p0, w, 400) do
+            (s1, p1) ->
+              Test.assert_eq_int(List.length(Ph.resting(p1)), 2, "the top and the pad that fell rest")
+              match Shs.settle(s1, p1, w, Ph.resting(p1)) do
+                (s2, p2) ->
+                  Test.assert_eq_int(Ph.count(p2), 0, "physics has let both go")
+                  Test.assert_eq_int(Shs.count(s2), 5, "two posts, the pad on the foot, and the two")
+                  Test.assert_eq_int(guest_voxels(s2), 48, "the top with its pad")
+                  let back = Shs.add_chunk(Shs.adopt_or_count(mossy_none(), bytes_of(s2)), Cd.key(0, 0, 0), two_posts())
+                  Test.assert_eq_int(Shs.count(back) * 10 + pads(back), 51, "all stand after a load, one pad on its host")
+                  Test.assert_eq_int(guest_voxels(back), 48, "the top with its pad")
+                  Test.assert_true(List.is_empty(match Shs.woken(back, w) do (_, l) -> l end), "and nothing falls again")
+              end
+          end
+      end
+    end
+  end
+
+  describe "Shapes in the way of paths" do
+    test "a post blocks the cells it fills, until it is cut" do
+      -- the post stands over cell (4, 0..3, 4), a quarter of each; the other over (10, 0..3, 4)
+      let s = Shs.mapped(stood())
+      let b = Shs.blocked(s)
+      let set = List.flat_map(List.range(-2, 34), fn x -> List.flat_map(List.range(-2, 7), fn y -> List.filter(List.map(List.range(-2, 34), fn z -> (x, y, z)), fn c -> match c do (cx, cy, cz) -> b(cx, cy, cz) end)))
+      Test.assert_eq_int(List.length(set), 8, "eight cells")
+      Test.assert_true(b(4, 0, 4) && b(4, 3, 4) && b(10, 3, 4) && !b(4, 4, 4) && !b(4, -1, 4) && !b(5, 0, 4), "those the posts stand in")
+      match cut(stood()) do
+        (s2, _, _, _) ->
+          let c = Shs.blocked(Shs.mapped(until_boxed(s2, ground(), 100000000)))
+          Test.assert_true(c(4, 0, 4) && !c(4, 2, 4) && c(10, 2, 4), "the foot only, where it was cut")
+      end
+      let none = Shs.blocked(Shs.mapped(Shs.drop_chunk(s, Cd.key(0, 0, 0))))
+      Test.assert_true(!none(4, 0, 4), "none once the chunk has gone")
+    end
+    test "a way is found round a post that stands across the line" do
+      let w = ground()
+      let s = Shs.mapped(stood())
+      let k = Strata.Nav.walker(2, 1, 3)
+      let p = Strata.Nav.find_past(w, Shs.blocked(s), k, 1, 0, 4, 7, 0, 4, 2000)
+      Test.assert_true(Strata.Nav.arrived(p) && !List.any(Strata.Nav.cells(p), fn c -> match c do (x, _, z) -> x == 4 && z == 4 end), "past it, not through")
+      Test.assert_true(Strata.Nav.straight(w, k, 1, 0, 4, 7, 0, 4) && !Strata.Nav.straight_past(w, Shs.blocked(s), k, 1, 0, 4, 7, 0, 4), "blocks alone do not show it")
     end
   end
 
