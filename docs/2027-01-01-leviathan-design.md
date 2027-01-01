@@ -27,7 +27,7 @@ others' rules, and none edits the world. The game joins them.
 | `strata_command` | the selection, control groups, formations, the camera | Strata |
 | `strata_army` | kinds of soldier, and soldiers in the field | `strata_land` |
 | `strata_creature` | a creature's mind, and its body and clips | `strata_land` |
-| `strata_faith` | mana, influence, belief | Strata |
+| `strata_faith` | towns' faith, influence, belief | Strata |
 | `strata_gesture` | strokes, and which shape one is | nothing |
 | `strata_works` | the pieces of walls and ditches, and how they join | nothing |
 | `strata_weather` | the sky, how wet the soil is, and fire | Strata |
@@ -183,6 +183,21 @@ The sign hangs in the air on a sheet that faces the eye, a little over half
 way to the land (`trails.march`). It is blue until it looks like a shape, then
 gold. It falls on the land if the miracle works, and goes red and comes apart
 if not.
+
+## Faith
+
+Faith is a village's good, like food and wood. There is no pool that belongs to
+the god.
+
+- **Making it:** every villager of a god makes a little, and one at worship about
+  ten times more. A village that loves its god makes up to three times what one
+  with no love for it does.
+- **Keeping it:** a village holds 80, and 120 more for each shrine. Fewer people
+  go to worship as the store fills.
+- **Spending it:** a miracle is paid for by the village nearest to it, then the
+  next. Storm Rites and Cataclysm take faith too, as Bronze Working takes ore.
+- **Losing it:** a village taken by force brings half its store to its new god.
+  One won by belief brings all of it. Villages that follow no god have none.
 
 ## Lightning and fireballs
 

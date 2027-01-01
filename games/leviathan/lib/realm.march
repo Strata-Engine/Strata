@@ -51,7 +51,7 @@ mod Leviathan.Realm do
     let g0 = RmG.make(RmG.rivers(RmG.shape(seed, side, gods + free), if side > 400.0 do 3 else 2 end))
     let ns = RmN.outcrops(RmN.woods(RmN.empty(), g0, 0, 6, 28.0, 30.0, 0.42), g0, 1, 3, 260.0, 4, 26.0, 48.0)
     let r0 = { rm_seed: seed, rm_half: RmG.half(g0), rm_land: g0, rm_ways: RmW.make(g0), rm_nodes: ns, rm_towns: StrataTowns.start(RmR.buildings(), 1000000, seed), rm_army: RmA.field(RmR.soldiers(), seed),
-      rm_faith: StrataFaith.start(gods, 60.0), rm_minds: Nil, rm_gods: List.map(List.range(0, gods), fn i -> { go_id: i, go_people: 0, go_nature: RmR.nature(i, seed), go_out: false, go_study: RmS.start(), go_perks: StrataTowns.plain() }),
+      rm_faith: StrataFaith.start(gods), rm_minds: Nil, rm_gods: List.map(List.range(0, gods), fn i -> { go_id: i, go_people: 0, go_nature: RmR.nature(i, seed), go_out: false, go_study: RmS.start(), go_perks: StrataTowns.plain() }),
       rm_tree: RmR.tree(), rm_next: 200000, rm_time: 0.0, rm_tick: 0, rm_won: -2, rm_holds: Nil, rm_due: Nil,
       rm_sky: RmY.sky(seed, 110.0), rm_soil: RmD.soil(RmG.half(g0), 0.5, fn (x, z) -> watery(g0, x, z)), rm_fires: RmF.none(seed), rm_crops: Nil, rm_shows: Nil, rm_peoples: Nil, rm_balls: Nil }
     let homes = far_apart(g0.gd_sites, gods)
@@ -103,7 +103,7 @@ mod Leviathan.Realm do
   pfn settle(r0 : Realm, id : Int, whose : Int, who : Int, x : Float, z : Float, people : Int, with_ : List(Int)) : Realm do
     let r = { r0 with rm_peoples: Cons((id, who), r0.rm_peoples) }
     match StrataTowns.found(r.rm_towns, r.rm_land, id, whose, RmU.village(who, id, r.rm_seed), x, z, people, with_) do
-      (ts, evs) -> town_events({ r with rm_towns: ts, rm_faith: StrataFaith.town(r.rm_faith, id, whose, x, z, people) }, evs)
+      (ts, evs) -> town_events({ r with rm_towns: ts, rm_faith: StrataFaith.town(r.rm_faith, id, whose, x, z, people, if whose >= 0 do 60.0 else 0.0 end) }, evs)
     end
   end
   pfn hatch(r : Realm, god : Int, body : Int, x : Float, z : Float) : Realm do
@@ -415,13 +415,31 @@ mod Leviathan.Realm do
       (ts, evs) -> town_events({ r with rm_towns: ts }, evs)
     end
   end
-  -- what its people know, and what its fields give in this weather
-  pfn perks(r : Realm, t : StrataTowns.TwTown) : StrataTowns.TwPerks do
+  doc "What a village is better at: what its people know, what its fields give in this weather, and how much worship it wants."
+  fn perks(r : Realm, t : StrataTowns.TwTown) : StrataTowns.TwPerks do
     let p = match god(r, t.tw_side) do
       Some(g) -> RmU.gifted(g.go_perks, g.go_people)
       None -> StrataTowns.plain()
     end
-    { p with px_farm: p.px_farm *. crops(r, t.tw_id) }
+    { p with px_farm: p.px_farm *. crops(r, t.tw_id), px_pray: wanted(r, t.tw_id) }
+  end
+  -- fewer go to worship as the faith in store fills, as with wood and ore
+  pfn wanted(r : Realm, id : Int) : Float do
+    match StrataFaith.town_of(r.rm_faith, id) do
+      Some(f) -> Math.max_float(0.1, Math.min_float(1.5, 1.8 *. (1.0 -. f.ft_faith /. Math.max_float(1.0, f.ft_most))))
+      None -> 1.0
+    end
+  end
+  doc "The most faith a village can store: some at its centre, and more for each shrine standing."
+  fn holds_faith(r : Realm, t : StrataTowns.TwTown) : Float do
+    80.0 +. 120.0 *. int_to_float(List.length(List.filter(StrataTowns.places(r.rm_towns, t.tw_id), fn p -> p.tp_born && p.tp_kind == 4)))
+  end
+  doc "How much more faith than usual a side's villages make, for what it knows."
+  fn fervour(r : Realm, side : Int) : Float do
+    match god(r, side) do
+      Some(o) -> 1.0 +. RmS.bonus(r.rm_tree, o.go_study, "pray")
+      None -> 1.0
+    end
   end
   doc "What town [id]'s fields give for the weather and the soil: 1 is an ordinary yield."
   fn crops(r : Realm, id : Int) : Float do
@@ -604,12 +622,9 @@ mod Leviathan.Realm do
 
   -- once a second: worship, study, influence
   pfn step_faith(r : Realm, dt : Float) : Realm do
-    let counts = List.map(r.rm_towns.ts_towns, fn t -> (t.tw_id, StrataTowns.people(t), StrataTowns.praying(t)))
+    let counts = List.map(r.rm_towns.ts_towns, fn t -> (t.tw_id, StrataTowns.people(t), StrataTowns.praying(t), holds_faith(r, t), fervour(r, t.tw_side)))
     let f1 = List.fold_left(r.rm_minds, r.rm_faith, fn (f, c) -> StrataFaith.spheres(f, c.cr_side, if RmC.down(c) do Nil else [(c.cr_x, c.cr_z, 24.0 +. 14.0 *. c.cr_size)] end))
-    let r1 = { r with rm_faith: StrataFaith.step(f1, counts, fn g -> match god(r, g) do
-      Some(o) -> 1.0 +. RmS.bonus(r.rm_tree, o.go_study, "pray")
-      None -> 1.0
-    end, dt) }
+    let r1 = { r with rm_faith: StrataFaith.step(f1, counts, dt) }
     List.fold_left(List.map(r1.rm_gods, fn g -> g.go_id), r1, fn (a, g) -> study(a, g))
   end
   pfn study(r : Realm, g : Int) : Realm do
@@ -622,13 +637,17 @@ mod Leviathan.Realm do
           match RmS.step(r.rm_tree, o.go_study, learnt +. 0.05, fn good_ -> purse(r, g, good_), price) do
             (s2, evs) ->
               let b = fn k -> 1.0 +. RmS.bonus(r.rm_tree, s2, k)
-              let o2 = { o with go_study: s2, go_perks: { px_farm: b("farm"), px_cut: b("cut"), px_build: b("build"), px_study: b("study"), px_grow: b("grow"), px_tough: b("tough"), px_store: b("store") } }
+              let o2 = { o with go_study: s2, go_perks: { px_farm: b("farm"), px_cut: b("cut"), px_build: b("build"), px_study: b("study"), px_grow: b("grow"), px_tough: b("tough"), px_store: b("store"), px_pray: 1.0 } }
               List.fold_left(evs, { r with rm_towns: ts, rm_gods: List.map(r.rm_gods, fn q -> if q.go_id == g do o2 else q end) }, fn (a, e) -> study_event(a, g, RmS.event_parts(e)))
           end
       end
     end
   end
-  pfn purse(r : Realm, g : Int, good_ : String) : Float do List.fold_left(towns_of(r, g), 0.0, fn (m, t) -> m +. (if good_ == "ore" do t.tw_ore else if good_ == "wood" do t.tw_wood else t.tw_food end end)) end
+  doc "How much of a good (\"food\", \"wood\", \"ore\" or \"faith\") god [g]'s villages have between them."
+  fn purse(r : Realm, g : Int, good_ : String) : Float do
+    if good_ == "faith" do StrataFaith.faith(r.rm_faith, g)
+    else List.fold_left(towns_of(r, g), 0.0, fn (m, t) -> m +. (if good_ == "ore" do t.tw_ore else if good_ == "wood" do t.tw_wood else t.tw_food end end)) end
+  end
   pfn study_event(r : Realm, g : Int, e : (Int, String, Int, List((String, Float)))) : Realm do
     match e do
       (0, _, _, goods) -> List.fold_left(goods, r, fn (a, c) -> match c do (good_, v) -> pay(a, g, good_, v) end)
@@ -644,13 +663,15 @@ mod Leviathan.Realm do
     end
   end
   -- each town gives what it can until the price is met
-  pfn pay(r : Realm, g : Int, good_ : String, v : Float) : Realm do
-    Tuple.first(List.fold_left(towns_of(r, g), (r, v), fn (acc, t) -> match acc do
+  doc "The villages of god [g] the poorer by [v] of a good."
+  fn pay(r : Realm, g : Int, good_ : String, v : Float) : Realm do
+    if good_ == "faith" do { r with rm_faith: StrataFaith.spend(r.rm_faith, g, v, 0.0, 0.0) }
+    else Tuple.first(List.fold_left(towns_of(r, g), (r, v), fn (acc, t) -> match acc do
       (a, left) ->
         let have = if good_ == "ore" do t.tw_ore else if good_ == "wood" do t.tw_wood else t.tw_food end end
         let n = Math.min_float(have, left)
         ({ a with rm_towns: StrataTowns.give(a.rm_towns, t.tw_id, if good_ == "food" do 0.0 -. n else 0.0 end, if good_ == "wood" do 0.0 -. n else 0.0 end, if good_ == "ore" do 0.0 -. n else 0.0 end) }, left -. n)
-    end))
+    end)) end
   end
 
   -- towers shoot once a second at the nearest enemy soldier or leviathan; from the age of Iron their bolts trail ropes

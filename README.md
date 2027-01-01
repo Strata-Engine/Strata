@@ -94,7 +94,7 @@ parts that open a window.
 | `plugins/strata_command` | RTS hands: selection, control groups, formations, orders, a camera |
 | `plugins/strata_army` | soldiers in the field: marching, fighting, shots, sieges |
 | `plugins/strata_creature` | giant animals with needs, habits that praise and blame shape, and a leash |
-| `plugins/strata_faith` | gods' influence, mana, and villages' belief |
+| `plugins/strata_faith` | gods' influence, and villages' faith and belief |
 | `plugins/strata_gesture` | shapes drawn with a mouse, pen or finger, told apart |
 | `plugins/strata_weather` | sky, soil and fire: rain, drought and storms from a seed, how wet the ground is, fire that spreads |
 | `plugins/strata_works` | walls, ditches and other long works, piece by piece |

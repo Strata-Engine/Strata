@@ -5,6 +5,11 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Faith is kept in villages.** `StrataFaith` has no mana any more: each town
+makes, stores and spends its own faith (`faith`, `spend`, `makes`, and `give` to
+a town). `TwPerks` has `px_pray`, how much worship is wanted. Leviathan's saves
+from before are refused.
+
 **Lightning and fireballs.** Leviathan has a fireball to throw, and lightning
 from the start. `StrataCommand.Throw` is new: a thing held over the land,
 swung and let go. Leviathan's saves from before are refused.
