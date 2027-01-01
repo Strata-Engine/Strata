@@ -23,6 +23,12 @@
 -- stands higher than its depth lets it before breaking (0.78 d). Pure and
 -- deterministic: build it on a worker.
 --
+-- First arrival keeps one wave at a place, so behind an island the two halves
+-- of the swell meet in a line and neither goes on. `solve_crossing` lets them
+-- pass through each other: a second train in the same Swell, added to the
+-- first. It costs time only where there is an island, and the sea is as high
+-- as `solve_sea`'s.
+--
 -- Obstacles are depth; a game marks them in the grid it passes:
 --   * Breakwaters, moles, seawalls, solid piers and quays: depth 0, solid.
 --     Mark the cells the structure covers. One cell thick is enough for a
@@ -454,10 +460,11 @@ mod Strata.Waves do
   --              how far along the swell each end stands. One wider than half a
   --              wavelength with both ends inside the grid is an island.
   --   Ordering, Labelling   cells in the order they were reached. Water
-  --              beside an island, past the end on its side and out of the
-  --              swell's way, takes the side's label; every other cell takes the labels of the cells its
-  --              phase came from, weighed as the phase was (so the line runs
-  --              along the rays, not along the grid).
+  --              beside an island or on its shelf, past the end on its side
+  --              and out of the swell's way, takes the side's label; every
+  --              other cell takes the labels of the cells its phase came
+  --              from, weighed as the phase was (so the line runs along the
+  --              rays, not along the grid).
   --   Lining     where an island's left meets its right is its line.
   --   Measuring  each cell's distance to the nearest line, and the line's
   --              island and side: the cells near enough, and past that
@@ -492,7 +499,7 @@ mod Strata.Waves do
   -- per cell its island (0 none) and how much of it came by the left and by the right, 0..1
   type LeeLabels = LeeLabels(NativeIntArr, NativeF32Arr, NativeF32Arr)
   -- the lees: per cell 2 n + side of the lee it is in (side 0 left, 1 right; 0 no lee), its distance to the line and to
-  -- the lee's edge in cells, each train's grid (depth 0 outside where it was marched) and phase; per land its five numbers (`land_table`)
+  -- the lee's edge in cells, each train's grid (depth 0 outside where it was marched) and phase; per land its six numbers (`land_table`)
   type LeeMap = { lm_own : NativeIntArr, lm_dist : NativeF32Arr, lm_edge : NativeF32Arr, lm_land : NativeF32Arr,
     lm_left_at : NativeF32Arr, lm_left : NativeF32Arr, lm_right_at : NativeF32Arr, lm_right : NativeF32Arr }
   type Lees = Uncrossed | Crossed(LeeMap)
@@ -551,14 +558,14 @@ mod Strata.Waves do
       flood(g, setup, NativeArray.set_int(land, i, id), NativeArray.set_int(stack, 0, i), 1, i + 1, no_land(id), found, left - 1)
     end end end end
   end
-  -- Five numbers a land, from 5 * its number: 1 if it is an island that casts a lee; its middle across the swell; how far
-  -- along its left and its right end stand; and how far past its line a train is followed, in cells: as far as the island is
-  -- wide, kept to one to three wavelengths.
+  -- Six numbers a land, from 6 * its number: 1 if it is an island that casts a lee; its middle across the swell; how far
+  -- along its left and its right end stand; how far past its line a train is followed, in cells: as far as the island is
+  -- wide, kept to one to three wavelengths; and half its width.
   pfn land_table(setup : SolveSetup, cell : Float, found : List(OneLand), t : NativeF32Arr) : NativeF32Arr do
     match found do
       Nil -> t
       Cons(o, rest) ->
-        let at = 5 * o.ol_id
+        let at = 6 * o.ol_id
         let wide = o.ol_hi -. o.ol_lo +. 1.0
         let wave = setup.wavelength /. cell
         let isle = !o.ol_cut && wide > 0.5 *. wave
@@ -566,11 +573,52 @@ mod Strata.Waves do
         let t = NativeArray.set_f32(t, at + 1, 0.5 *. (o.ol_lo +. o.ol_hi))
         let t = NativeArray.set_f32(t, at + 2, o.ol_lo_at /. int_to_float(o.ol_lo_n))
         let t = NativeArray.set_f32(t, at + 3, o.ol_hi_at /. int_to_float(o.ol_hi_n))
-        land_table(setup, cell, rest, NativeArray.set_f32(t, at + 4, if wide < wave do wave else if wide > 3.0 *. wave do 3.0 *. wave else wide end end))
+        land_table(setup, cell, rest, NativeArray.set_f32(NativeArray.set_f32(t, at + 4, if wide < wave do wave else if wide > 3.0 *. wave do 3.0 *. wave else wide end end), at + 5, 0.5 *. wide))
     end
   end
   pfn any_isle(t : NativeF32Arr, k : Int) : Bool do
-    if 5 * k >= NativeArray.length_f32(t) do false else if NativeArray.get_f32(t, 5 * k) > 0.5 do true else any_isle(t, k + 1) end end
+    if 6 * k >= NativeArray.length_f32(t) do false else if NativeArray.get_f32(t, 6 * k) > 0.5 do true else any_isle(t, k + 1) end end
+  end
+
+  -- The swell slows over an island's shelf, so water that never comes near the shore is still bent in behind. Its label
+  -- starts on the shelf: out from each end of the island, straight across the swell, for as long as the swell is over 2%
+  -- shorter than it is further out. Those cells get the lee and side they start, 2 n + side, below 0 in [land].
+  pfn flanks(setup : SolveSetup, g : SeaGrid, table : NativeF32Arr, land : NativeIntArr, id : Int) : NativeIntArr do
+    if 6 * id >= NativeArray.length_f32(table) do land
+    else if NativeArray.get_f32(table, 6 * id) < 0.5 do flanks(setup, g, table, land, id + 1)
+    else flanks(setup, g, table, flank(setup, g, table, flank(setup, g, table, land, id, 0), id, 1), id + 1) end end
+  end
+  pfn flank(setup : SolveSetup, g : SeaGrid, table : NativeF32Arr, land : NativeIntArr, id : Int, side : Int) : NativeIntArr do
+    let steps = 2 * float_to_int(NativeArray.get_f32(table, 6 * id + 4))
+    shelf(setup, g, table, land, id, side, 1, steps, 1.02 *. open_k(setup, g, table, land, id, side, steps))
+  end
+  -- the water [n] half cells out from an island's end and [on] cells past it; -1 on land or off the grid
+  pfn off_end(setup : SolveSetup, g : SeaGrid, table : NativeF32Arr, land : NativeIntArr, id : Int, side : Int, n : Int, on : Float) : Int do
+    let out = NativeArray.get_f32(table, 6 * id + 5) +. 0.5 *. int_to_float(n)
+    let s = NativeArray.get_f32(table, 6 * id + 1) +. (if side == 1 do out else 0.0 -. out end)
+    let a = NativeArray.get_f32(table, 6 * id + 2 + side) +. on
+    let x = float_to_int(Math.floor(a *. setup.ux -. s *. setup.uz +. 0.5))
+    let z = float_to_int(Math.floor(a *. setup.uz +. s *. setup.ux +. 0.5))
+    if x < 0 || z < 0 || x >= g.w || z >= g.h do 0 - 1 else if NativeArray.get_int(land, x + z * g.w) > 0 do 0 - 1 else x + z * g.w end end
+  end
+  -- the wavenumber as far out as the label could start, or at the last water before land or the grid's border
+  pfn open_k(setup : SolveSetup, g : SeaGrid, table : NativeF32Arr, land : NativeIntArr, id : Int, side : Int, n : Int) : Float do
+    if n <= 0 do 1.0e30 else
+      let i = off_end(setup, g, table, land, id, side, n, 1.0)
+      if i < 0 do open_k(setup, g, table, land, id, side, n - 1) else NativeArray.get_f32(g.k, i) end
+    end
+  end
+  pfn shelf(setup : SolveSetup, g : SeaGrid, table : NativeF32Arr, land : NativeIntArr, id : Int, side : Int, n : Int, steps : Int, least : Float) : NativeIntArr do
+    if n > steps do land else
+      let i = off_end(setup, g, table, land, id, side, n, 1.0)
+      let j = off_end(setup, g, table, land, id, side, n, 2.0)
+      let shelving = if i < 0 do n < 4 else NativeArray.get_f32(g.k, i) > least end
+      if !shelving do land else
+        let v = 0 - (2 * id + side)
+        let land = if i < 0 do land else NativeArray.set_int(land, i, v) end
+        shelf(setup, g, table, if j < 0 do land else NativeArray.set_int(land, j, v) end, id, side, n + 1, steps, least)
+      end
+    end
   end
 
   pfn put_in_order(done : NativeIntArr, order : NativeIntArr, i : Int, stop : Int) : NativeIntArr do
@@ -597,7 +645,7 @@ mod Strata.Waves do
     if n >= 8 do 0 else
       let j = neighbour(g, i, n)
       let id = if j < 0 do 0 else NativeArray.get_int(land, j) end
-      if id > 0 do (if NativeArray.get_f32(table, 5 * id) > 0.5 do id else isle_beside(g, land, table, i, n + 1) end)
+      if id > 0 do (if NativeArray.get_f32(table, 6 * id) > 0.5 do id else isle_beside(g, land, table, i, n + 1) end)
       else isle_beside(g, land, table, i, n + 1) end
     end
   end
@@ -611,7 +659,7 @@ mod Strata.Waves do
     end
   end
   pfn past_end(setup : SolveSetup, g : SeaGrid, table : NativeF32Arr, id : Int, side : Int, i : Int) : Bool do
-    along(g, setup, i) > NativeArray.get_f32(table, 5 * id + 2 + side)
+    along(g, setup, i) > NativeArray.get_f32(table, 6 * id + 2 + side)
   end
   -- how much of a cell's water must have come round an island for it to be in the lee; the weighing blurs the lee's outer edge
   pfn in_lee() : Float do 0.1 end
@@ -635,11 +683,12 @@ mod Strata.Waves do
           let from_b = id > 0 && ib == id
           let l = ((if from_a do wa *. NativeArray.get_f32(lefts, a) else 0.0 end) +. (if from_b do wb *. NativeArray.get_f32(lefts, b) else 0.0 end)) /. sum
           let r = ((if from_a do wa *. NativeArray.get_f32(rights, a) else 0.0 end) +. (if from_b do wb *. NativeArray.get_f32(rights, b) else 0.0 end)) /. sum
-          -- beside an island and not yet its lee's: past the end on this side of its middle, the lee starts
-          let shore = isle_beside(g, land, table, i, 0)
-          let side = if shore > 0 do (if across(g, setup, i) > NativeArray.get_f32(table, 5 * shore + 1) do 1 else 0 end) else 0 end
+          -- on an island's shelf or beside its shore, and not yet its lee's: past the end on this side of its middle, the lee starts
+          let flank = 0 - NativeArray.get_int(land, i)
+          let shore = if flank > 0 do flank / 2 else isle_beside(g, land, table, i, 0) end
+          let side = if flank > 0 do flank % 2 else if shore > 0 do (if across(g, setup, i) > NativeArray.get_f32(table, 6 * shore + 1) do 1 else 0 end) else 0 end end
           let inside = shore == id && l +. r >= in_lee()
-          let starts = if shore > 0 && !inside do past_end(setup, g, table, shore, side, i) && land_ahead(setup, g, land, shore, i, 0, 0.0) < 0.2 else false end
+          let starts = if flank > 0 do !inside else if shore > 0 && !inside do past_end(setup, g, table, shore, side, i) && land_ahead(setup, g, land, shore, i, 0, 0.0) < 0.2 else false end end
           let id = if starts do shore else if l +. r < 0.02 do 0 else id end end
           -- along its shore the lee keeps its whole label: rays leave the shore fanning out, and would spread any loss there wide
           let whole = if shore > 0 && inside do 1.0 /. (l +. r) else 1.0 end
@@ -717,7 +766,7 @@ mod Strata.Waves do
     if i >= stop do own else
       let v = NativeArray.get_int(own, i)
       let keep = if v == 0 || !reached(g, p, i) do false
-        else if NativeArray.get_f32(dist, i) > NativeArray.get_f32(table, 5 * (v / 2) + 4) +. seam_height() do false
+        else if NativeArray.get_f32(dist, i) > NativeArray.get_f32(table, 6 * (v / 2) + 4) +. seam_height() do false
         else past_end(setup, g, table, v / 2, v % 2, i) end end
       bound(setup, g, p, table, dist, if keep do own else NativeArray.set_int(own, i, 0) end, i + 1, stop)
     end
@@ -770,7 +819,7 @@ mod Strata.Waves do
           Flooded(land, stack, sp, i, o, found) ->
             if sp > 0 || i < n do Crossing(setup, g, p, heap, Lands(done, seq, land, stack, sp, i, o, found))
             else
-              let table = land_table(setup, g.cell, if o.ol_id > 0 do Cons(o, found) else found end, NativeArray.make_f32(5 * (o.ol_id + 1), 0.0))
+              let table = land_table(setup, g.cell, if o.ol_id > 0 do Cons(o, found) else found end, NativeArray.make_f32(6 * (o.ol_id + 1), 0.0))
               if any_isle(table, 1) do Crossing(setup, g, p, heap, Ordering(done, seq, land, table, stack, 0))
               else begin_shelter(setup, g, p, Uncrossed) end
             end
@@ -779,7 +828,7 @@ mod Strata.Waves do
         let stop = grid_end(g, i, budget)
         let order = put_in_order(done, order, i, stop)
         if stop < n do Crossing(setup, g, p, heap, Ordering(done, seq, land, table, order, stop))
-        else Crossing(setup, g, p, heap, Labelling(done, seq, land, table, order, LeeLabels(NativeArray.make_int(n, 0), NativeArray.make_f32(n, 0.0), NativeArray.make_f32(n, 0.0)), 0)) end
+        else Crossing(setup, g, p, heap, Labelling(done, seq, flanks(setup, g, table, land, 1), table, order, LeeLabels(NativeArray.make_int(n, 0), NativeArray.make_f32(n, 0.0), NativeArray.make_f32(n, 0.0)), 0)) end
       Labelling(done, seq, land, table, order, labels, k) ->
         let stop = if k + budget / 4 + 1 > seq do seq else k + budget / 4 + 1 end
         let labels = label(setup, g, p, done, order, land, table, labels, k, stop)
@@ -860,7 +909,7 @@ mod Strata.Waves do
         let right = v % 2 == 1
         let d = NativeArray.get_f32(m.lm_dist, i)
         let e = NativeArray.get_f32(m.lm_edge, i)
-        let reach = NativeArray.get_f32(m.lm_land, 5 * (v / 2) + 4)
+        let reach = NativeArray.get_f32(m.lm_land, 6 * (v / 2) + 4)
         let again = NativeArray.get_f32(if right do m.lm_right else m.lm_left end, i)
         let main = if d < strip() && again < far() do again else first end
         let past = NativeArray.get_f32(if right do m.lm_left else m.lm_right end, i)
