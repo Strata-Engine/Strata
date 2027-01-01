@@ -67,7 +67,8 @@ mod Strata.Entities do
                 en_figure : Int, en_sounds : List((Int, Int, Float)), en_body : Int, en_grid : Strata.Body.Grid }
 
   -- en_table: the block table has been sent to the kernel
-  type Entities = { en_kinds : List(Kind), en_bodies : Int, en_live : Bool, en_table : Bool }
+  -- en_boxed: the standing shapes' boxes have been sent once, so from then on only what changes is
+  type Entities = { en_kinds : List(Kind), en_bodies : Int, en_live : Bool, en_table : Bool, en_boxed : Bool }
 
   doc "A placed kind with no parts, live when unseen at divisor 1, no lifetime, no slots, seen at the world's seen cap."
   fn kind() : Kind do
@@ -161,7 +162,7 @@ mod Strata.Entities do
     let made = Fen.open(cap, 262144, budget, seen_cap, chunk_metres, voxel_metres)
     let ok = if made do kinds_go(kinds, 0) else false end
     if made && !ok do Strata.Ffi.Ent.close() else () end
-    { en_kinds: kinds, en_bodies: budget, en_live: ok, en_table: false }
+    { en_kinds: kinds, en_bodies: budget, en_live: ok, en_table: false, en_boxed: false }
   end
 
   doc "Free the entity world. Its entities are gone; open again to start over. It does not free their parts: the figures, bodies and voices entities hold, and those waiting on the release list, stay in Strata.Anim, Strata.Physics and Strata.Sound. A game that gave its entities parts closes with `close_with`."
@@ -340,6 +341,24 @@ mod Strata.Entities do
     end
   end
 
+  pfn boxes_go(sh : Strata.Shapes.Shapes, ks : List(Strata.Coord.Key), n : Int) : Int do
+    match ks do
+      Nil -> n
+      Cons(k, t) -> boxes_go(sh, t, n + Fen.boxes(Strata.Coord.kx(k), Strata.Coord.ky(k), Strata.Coord.kz(k), Strata.Shapes.chunk_boxes(sh, k)))
+    end
+  end
+
+  doc "Bring the kernel's boxes up to date with the standing shapes [sh]: the boxes of each chunk whose shapes changed since the last call are sent (the first call of an entity world sends all), after which walkers are stopped by shapes, stand on them, and flying entities hit them (event 2, as a block does, naming the voxel the shape was met in). Call it each frame after `blocks`; with nothing changed it does nothing. One entity world is kept in step with one Shapes: the list of changed chunks is emptied by the call."
+  fn shapes(e : Entities, sh : Strata.Shapes.Shapes needs capture) : ((Entities, Strata.Shapes.Shapes) needs capture) needs capture do
+    if !e.en_live do (e, sh)
+    else
+      let all = if e.en_boxed do Nil else Strata.Shapes.solid_chunks(sh) end
+      let (sh1, changed) = Strata.Shapes.take_solid(sh)
+      let sent = boxes_go(sh1, changed, boxes_go(sh1, all, 0))
+      after(sent, (if e.en_boxed do e else { e with en_boxed: true } end, sh1))
+    end
+  end
+
   -- ── The tick ─────────────────────────────────────────────────────────────
   -- points as 3 Floats each into [a], from index 3 i (focus points and route points)
   pfn focus_go(a : NativeFloatArr, ps : List((Float, Float, Float)), i : Int) : NativeFloatArr do
@@ -463,21 +482,24 @@ mod Strata.Entities do
 
   -- each held body: one physics has lost is reported (event 7); a driven one is driven by the entity's velocity and the
   -- entity set at the swept centre; a dynamic one's centre of mass is copied to the entity
-  pfn bodies_go(e : Entities, w : Strata.World.World, ids : NativeIntArr, i : Int, p : Strata.Physics.Physics, dt : Float) : (Entities, Strata.Physics.Physics) do
+  pfn bodies_go(e : Entities, sh : Option(Strata.Shapes.Shapes), w : Strata.World.World, ids : NativeIntArr, i : Int, p : Strata.Physics.Physics, dt : Float) : (Entities, Strata.Physics.Physics) do
     if i >= NativeArray.length_int(ids) do (e, p)
     else
       let id = NativeArray.get_int(ids, i)
       let b = Fen.part(id, 1)
       let kd = body_kind(e, id)
-      if !Strata.Physics.exists(p, b) do bodies_go(e, w, ids, i + 1, after(Fen.body_lost(id), p), dt)
+      if !Strata.Physics.exists(p, b) do bodies_go(e, sh, w, ids, i + 1, after(Fen.body_lost(id), p), dt)
       else if kd.en_body == 1 do
         let (vx, vy, vz) = velocity(e, id)
-        let (p1, sw) = Strata.Physics.drive(p, w, b, vx, vy, vz, dt)
+        let (p1, sw) = match sh do
+            None -> Strata.Physics.drive(p, w, b, vx, vy, vz, dt)
+            Some(s) -> Strata.Shapes.drive(s, p, w, b, vx, vy, vz, dt)
+          end
         let e1 = put(e, id, 0, Strata.Query.swept_x(sw), Strata.Query.swept_y(sw), Strata.Query.swept_z(sw))
-        bodies_go(e1, w, ids, i + 1, p1, dt)
+        bodies_go(e1, sh, w, ids, i + 1, p1, dt)
       else
         let (x, y, z) = Strata.Physics.position(p, b)
-        bodies_go(put(e, id, 0, x, y, z), w, ids, i + 1, p, dt)
+        bodies_go(put(e, id, 0, x, y, z), sh, w, ids, i + 1, p, dt)
       end end
     end
   end
@@ -531,12 +553,22 @@ mod Strata.Entities do
   doc "A frame's entities, after `blocks`: `step` with [focus] and [dt], then their parts. Every part the step took away (an entity removed by the game since the last tick or in the step, or gone out of view) is freed: its figure removed, its body taken out of [p] (`Strata.Physics.remove`), its voices stopped with a 0.1 s fade. Then each body still held: one [p] no longer has (`Strata.Physics.exists` false: removed, or written into the world as blocks) is cleared and reported as event 7, and the entity, kept, gets no other until it has left view; a driven body is moved by `Strata.Physics.drive` against [w] at the entity's velocity for [dt] and the entity set at the swept box's centre; a dynamic body's centre of mass after the latest finished step (`Strata.Physics.position`) becomes the entity's position. Then every seen bodied entity without a body gets one, nearest a focus first, while the bodies held by entities number fewer than the budget given to `open`: a driven box (`Strata.Physics.add_driven`) centred on it, or its kind's grid (`Strata.Physics.add`) with the centre of mass on it, turned by its facing about +y; how many are left without one this tick is stat 7. A bodied entity without a body does not move (as a placed one). The game still steps physics itself (`Strata.Physics.begin` and `finish`). Every seen entity whose kind has a figure (`with_figure`) and has none yet gets one, nearest a focus first, made at its position turned by its facing about +y; when Strata.Anim is full the entity goes without (stat 10 + its kind counts each refusal) and is tried again next tick. Likewise each voice (`with_sound`), at pitch 1 and priority 1; a refused play is tried again next tick. Then every seen figure is placed at its entity's position and facing (one `Strata.Anim.place_many`) and every voice moved there. The game plays clips on a new figure itself (`figure` after event 3). Bodied entities move after `step` (in the bodies pass above), so the grid (`near`, `raycast`), touches and the seen switch see them where the previous tick left them."
   fn tick(e : Entities, w : Strata.World.World needs capture, p : Strata.Physics.Physics, a : Strata.Anim.Anim, s : Strata.Sound.Sound needs capture,
           focus : List((Float, Float, Float)), dt : Float) : ((Entities, Strata.Physics.Physics, Strata.Anim.Anim, Strata.Sound.Sound) needs capture) do
+    tick_on(e, None, w, p, a, s, focus, dt)
+  end
+
+  doc "`tick`, the driven bodies of bodied kinds stopped by the standing shapes [sh] too (`Strata.Shapes.drive`). Walking and flying kinds meet the shapes through `shapes`, with either."
+  fn tick_past(e : Entities, sh : Option(Strata.Shapes.Shapes) needs capture, w : Strata.World.World needs capture, p : Strata.Physics.Physics, a : Strata.Anim.Anim, s : Strata.Sound.Sound needs capture,
+               focus : List((Float, Float, Float)), dt : Float) : ((Entities, Strata.Physics.Physics, Strata.Anim.Anim, Strata.Sound.Sound) needs capture) needs capture do
+    tick_on(e, sh, w, p, a, s, focus, dt)
+  end
+  pfn tick_on(e : Entities, sh : Option(Strata.Shapes.Shapes), w : Strata.World.World, p : Strata.Physics.Physics, a : Strata.Anim.Anim, s : Strata.Sound.Sound,
+              focus : List((Float, Float, Float)), dt : Float) : (Entities, Strata.Physics.Physics, Strata.Anim.Anim, Strata.Sound.Sound) do
     if !e.en_live do (e, p, a, s)
     else
       let e1 = step(e, focus, dt)
       let (p0, a1, s1) = released(p, a, s)
       -- a dt the kernel refused (negative, not finite) drives nothing
-      let (e2, pd) = bodies_go(e1, w, body_holders(), 0, p0, if dt > 0.0 && dt <= 1000000.0 do dt else 0.0 end)
+      let (e2, pd) = bodies_go(e1, sh, w, body_holders(), 0, p0, if dt > 0.0 && dt <= 1000000.0 do dt else 0.0 end)
       let p1 = granted(e2, w, pd)
       let a2 = figures_go(e2, wanting(0), 0, a1)
       let s2 = voices_go(e2, 1, wanting(3), 0, voices_go(e2, 0, wanting(2), 0, s1))
