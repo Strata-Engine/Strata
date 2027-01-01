@@ -25,6 +25,16 @@ Strata.Nav.straight(w, k, ax, ay, az, gx, gy, gz)
 Strata.Nav.nearest(w, k, ax, ay, az, fn (x, y, z) -> hidden_from(threat, x, y, z), 600)
 ```
 
+In a world with [standing shapes](shapes.md), which are no blocks, the same
+questions have versions that count other cells as solid: `standing_past`,
+`foot_past`, `find_past`, `nearest_past`, `straight_past` and `smooth_past`
+take a function of (x, y, z) after the world. `Strata.Shapes.blocked` is
+such a function:
+
+```march
+let p = Strata.Nav.find_past(w, Strata.Shapes.blocked(shapes), k, ax, ay, az, gx, gy, gz, 1200)
+```
+
 A path that is not `arrived` ends at the cell nearest the goal that the
 search reached: walk it and ask again. A search reads the world as it is, so
 an edit is seen by the next one; there is nothing to rebuild. It works in a
