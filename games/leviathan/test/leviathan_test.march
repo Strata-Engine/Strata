@@ -1,0 +1,112 @@
+-- The rules fit together, the realm runs, villages change hands by force and
+-- by belief, and what is drawn of a building can be taken away again.
+mod Leviathan.Test.Game do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias Leviathan.Rules as GtR
+  alias Leviathan.Realm as GtM
+  alias Leviathan.Rival as GtV
+  alias Leviathan.Look as GtL
+  alias Leviathan.Bench as GtB
+  alias StrataArmy.Field as GtA
+  alias StrataTech.Tree as GtT
+
+  pfn small() : Leviathan.Realm.Realm do GtM.make(7, 256.0, 1, 0) end
+  pfn run(r : Leviathan.Realm.Realm, n : Int) : Leviathan.Realm.Realm do if n <= 0 do r else run(Tuple.first(GtM.take_shows(GtM.step(r))), n - 1) end end
+  pfn first(r : Leviathan.Realm.Realm, side : Int) : StrataTowns.TwTown do
+    match GtM.towns_of(r, side) do
+      Cons(t, _) -> t
+      Nil -> panic("no village of side " ++ int_to_string(side))
+    end
+  end
+  pfn soldiers_at(r : Leviathan.Realm.Realm, side : Int, k : Int, n : Int, x : Float, z : Float) : Leviathan.Realm.Realm do
+    List.fold_left(List.range(0, n), r, fn (a, i) -> { a with rm_next: a.rm_next + 1, rm_army: GtA.raise(a.rm_army, a.rm_next, k, side, x +. int_to_float(i % 4) *. 1.5, z +. int_to_float(i / 4) *. 1.5, 0) })
+  end
+
+  describe "Rules" do
+    test "the tree of technology is sound, and what it unlocks is there" do
+      Test.assert_eq("", String.join(GtT.problems(GtR.tree()), "; "), "no faults")
+      let r = small()
+      let bad = List.filter(List.append(List.map(GtR.buildings(), fn b -> b.tk_wants), List.map(GtR.miracles(), fn m -> m.mi_wants)), fn w -> w != "" && !String.contains(GtR.tree_text(), w))
+      Test.assert_eq("", String.join(bad, ", "), "all wanted things are in the tree")
+      Test.assert_eq(8, List.length(r.rm_army.af_kinds), "soldiers")
+    end
+  end
+
+  describe "Realm" do
+    test "the same seed makes and plays the same war" do
+      let a = GtB.run(small(), 900, true)
+      let b = GtB.run(small(), 900, true)
+      let sum_ = fn r -> List.fold_left(r.rm_towns.ts_towns, 0.0, fn (n, t) -> n +. t.tw_food +. t.tw_wood *. 3.0 +. int_to_float(StrataTowns.people(t)) *. 100.0)
+      Test.assert_true(sum_(a) == sum_(b) && a.rm_next == b.rm_next, "equal to the last grain")
+      Test.assert_true(List.length((first(a, 0)).tw_people) >= 9, "no one starved in a minute and a half")
+    end
+    test "a village is taken by standing in it, and a god with none is out" do
+      let r0 = small()
+      let t = first(r0, 1)
+      let r1 = { r0 with rm_minds: List.filter(r0.rm_minds, fn c -> c.cr_side == 0) }
+      let r2 = run(soldiers_at(r1, 0, 4, 12, t.tw_x +. 8.0, t.tw_z +. 8.0), 600)
+      let now_ = List.find(r2.rm_towns.ts_towns, fn o -> o.tw_id == t.tw_id)
+      Test.assert_eq(Some(0), Option.map(now_, fn o -> o.tw_side), "it is ours")
+      Test.assert_eq(0, r2.rm_won, "and the war is won")
+    end
+    test "three soldiers are too few to take one" do
+      let r0 = small()
+      let t = first(r0, -1)
+      let r2 = run(soldiers_at({ r0 with rm_minds: Nil }, 0, 0, 3, t.tw_x +. 8.0, t.tw_z +. 8.0), 500)
+      Test.assert_eq(Some(-1), Option.map(List.find(r2.rm_towns.ts_towns, fn o -> o.tw_id == t.tw_id), fn o -> o.tw_side), "still no one's")
+    end
+    test "wonders win a village over with no soldier near" do
+      let r0 = { small() with rm_minds: Nil }
+      let t = first(r0, -1)
+      -- a new wonder each half minute, as a god with mana to spare would
+      let r1 = List.fold_left(List.range(0, 16), r0, fn (a, i) -> run(GtM.wonder(a, 0, "wonder" ++ int_to_string(i % 4), t.tw_x, t.tw_z, 40.0, 14.0), 100))
+      Test.assert_eq(Some(0), Option.map(List.find(r1.rm_towns.ts_towns, fn o -> o.tw_id == t.tw_id), fn o -> o.tw_side), "it believes")
+    end
+    test "a meteor leaves a crater where no building stands, and hurts who is there" do
+      let r0 = { small() with rm_minds: Nil }
+      let t = first(r0, 1)
+      let x = t.tw_x +. 40.0
+      let r1 = soldiers_at(r0, 1, 0, 4, x, t.tw_z)
+      let before = StrataLand.Ground.y_at(r1.rm_land, x, t.tw_z)
+      let r2 = GtM.befall(r1, { du_what: 6, du_x: x, du_z: t.tw_z, du_left: 0.0, du_god: 0 })
+      let r3 = run(r2, 2)
+      Test.assert_true(StrataLand.Ground.y_at(r3.rm_land, x, t.tw_z) < before -. 1.0, "a hole")
+      Test.assert_eq(0, List.length(GtA.of_side(r3.rm_army, 1)), "no one left in it")
+    end
+    test "a rival sets to study and grows" do
+      let r = GtB.run(small(), 3000, true)
+      match GtM.god(r, 1) do
+        Some(g) -> Test.assert_true(List.length(g.go_study.ts_known) >= 2, "two things learnt in five minutes")
+        None -> Test.assert_true(false, "no rival")
+      end
+    end
+  end
+
+  describe "Look" do
+    test "a building's blocks are put up and taken away in full, whichever way it faces" do
+      let r = small()
+      let g = r.rm_land
+      let p0 = match r.rm_towns.ts_places do
+        Cons(p, _) -> p
+        Nil -> panic("no building")
+      end
+      let odd = List.filter(List.range(0, 28), fn i ->
+        let p = { p0 with tp_kind: i / 4, tp_rot: i % 4, tp_w: 8.0, tp_d: 6.0 }
+        let full = (i % 4, 0, GtL.tall(p.tp_kind))
+        let up = GtL.place_cells(p, g, (0, 0, 0), full)
+        let down = GtL.place_cells(p, g, full, (0, 0, 0))
+        List.length(up) < 20 || List.length(up) != List.length(down) || List.any(down, fn c -> match c do (_, _, _, id) -> id != 0 end))
+      Test.assert_eq(0, List.length(odd), "every kind and turn")
+    end
+    test "a battered building is lower than a whole one and never gains blocks" do
+      let bad = List.filter(List.range(0, 7), fn k -> GtL.courses(k, 1.0) != GtL.tall(k) || GtL.courses(k, 0.5) >= GtL.tall(k) || GtL.courses(k, 0.0) != 0)
+      Test.assert_eq("", String.join(List.map(bad, int_to_string), " "), "each kind")
+    end
+  end
+end

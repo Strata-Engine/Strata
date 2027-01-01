@@ -1,0 +1,269 @@
+-- Scene — the realm on the screen: its figures, the blocks it changes, its
+-- bursts and the lines drawn over it.
+--
+-- The realm is a value and knows nothing of this. After each step the scene
+-- is given the things to show, and compares the buildings it has drawn with
+-- the ones there are, so a building can never be left looking wrong.
+mod Leviathan.Scene do
+
+  needs IO.Foreign
+  needs Anim
+
+  alias Strata.Anim as ScA
+  alias Strata.Math.Quat as ScQ
+  alias Strata.Particles as ScP
+  alias Strata.Overlay as ScO
+  alias StrataLand.Ground as ScG
+  alias StrataCreature.Body as ScB
+  alias StrataArmy.Field as ScF
+  alias Leviathan.Look as ScL
+  alias Leviathan.Folk as ScK
+  alias Leviathan.Rules as ScR
+  alias Leviathan.Realm as ScM
+
+  -- a rig held: its id and its clips
+  type ScRig = { sr_id : Int, sr_clips : List(Int) }
+  type ScFig = { fg_f : Int, fg_rig : Int, fg_clip : Int, fg_rate : Float, fg_yaw : Float }
+  -- a figure wanted: who, which rig, where, which clip
+  type ScActor = { ac_id : Int, ac_rig : Int, ac_x : Float, ac_z : Float, ac_was_x : Float, ac_was_z : Float, ac_yaw : Float, ac_clip : Int, ac_rate : Float }
+  type ScLook = { lk_place : StrataTowns.TwPlace, lk_as : (Int, Int, Int) }
+  type ScFx = { fx_p : Strata.Particles.Particles, fx_dust : Int, fx_earth : Int, fx_fire : Int, fx_smoke : Int, fx_light : Int, fx_chips : Int, fx_blood : Int, fx_water : Int }
+  type Scene = { sc_anim : Strata.Anim.Anim, sc_rigs : Map(Int, ScRig), sc_figs : Map(Int, ScFig), sc_actors : List(ScActor), sc_looks : Map(Int, ScLook), sc_land : StrataLand.Ground.LdGround,
+                 sc_shapes : List(Strata.Template.Template), sc_fx : ScFx, sc_edits : List((Int, Int, Int, Int)), sc_falls : List((Float, Float, Float)), sc_shake : Float }
+
+  pfn lt(a : Int) do fn b -> a < b end
+
+  doc "A scene with nothing in it yet, for a land and the shapes of what grows on it."
+  fn scene(land : StrataLand.Ground.LdGround, shapes_ : List(Strata.Template.Template), seed : Int) : Scene do
+    { sc_anim: ScA.open(3000), sc_rigs: Map.empty(), sc_figs: Map.empty(), sc_actors: Nil, sc_looks: Map.empty(), sc_land: land, sc_shapes: shapes_, sc_fx: effects(seed), sc_edits: Nil, sc_falls: Nil, sc_shake: 0.0 }
+  end
+
+  -- ── Effects ──────────────────────────────────────────────────────────────
+  pfn effects(seed : Int) : ScFx do
+    let plain = ScP.layer(ScP.effect(), 6)
+    let puff = fn (r, g, b, a, s0, s1) -> ScP.drag(ScP.sprite(ScP.size(ScP.colour(plain, [(0.0, r, g, b, a), (1.0, r, g, b, 0.0)]), [(0.0, s0), (1.0, s1)])), 1.4)
+    let bit_ = fn (r, g, b, s) -> ScP.spin(ScP.accel(ScP.size(ScP.colour(plain, [(0.0, r, g, b, 1.0), (1.0, r, g, b, 1.0)]), [(0.0, s), (0.8, s), (1.0, 0.0)]), 0.0, -11.0, 0.0), 5.0)
+    let glow = fn (r, g, b, s) -> ScP.glowing(ScP.size(ScP.colour(plain, [(0.0, r, g, b, 1.0), (1.0, r *. 0.4, g *. 0.3, b *. 0.3, 0.0)]), [(0.0, s), (1.0, 0.02)]))
+    let all = [puff(0.42, 0.34, 0.25, 0.5, 0.6, 2.4), ScP.rests_on_solid(bit_(0.2, 0.13, 0.08, 0.4)), ScP.accel(glow(4.0, 1.4, 0.3, 0.5), 0.0, 3.0, 0.0), ScP.accel(puff(0.07, 0.065, 0.06, 0.65, 0.9, 3.6), 0.0, 1.6, 0.0),
+      ScP.accel(glow(1.2, 2.2, 3.4, 0.28), 0.0, 1.4, 0.0), ScP.rests_on_solid(bit_(0.5, 0.38, 0.22, 0.3)), bit_(0.4, 0.02, 0.01, 0.1), bit_(0.45, 0.65, 0.8, 0.22)]
+    match List.fold_left(all, (ScP.new(seed), Nil), fn (a, e) -> match a do (p, ids) -> match ScP.define(p, e) do (p1, i) -> (p1, Cons(i, ids)) end end) do
+      (p, ids) ->
+        let n = fn i -> List.nth_opt(List.reverse(ids), i) |> Option.unwrap_or(1)
+        { fx_p: p, fx_dust: n(0), fx_earth: n(1), fx_fire: n(2), fx_smoke: n(3), fx_light: n(4), fx_chips: n(5), fx_blood: n(6), fx_water: n(7) }
+    end
+  end
+  pfn puffs(f : ScFx, effect : Int, x : Float, y : Float, z : Float, rad : Float, up : Float, spread : Float, n : Int, life : Float) : ScFx do
+    { f with fx_p: ScP.burst(f.fx_p, effect, ScP.sphere(x, y, z, rad), (0.0, up, 0.0), spread, n, life, 0.4) }
+  end
+  -- a burst of the realm's as particles, and how much the ground shakes
+  pfn burst(s : Scene, kind : Int, x : Float, z : Float, rad : Float) : Scene do
+    let y = ScG.y_at(s.sc_land, x, z) +. 0.4
+    let f = s.sc_fx
+    if kind == 1 do { s with sc_fx: puffs(f, f.fx_blood, x, y +. 1.0, z, 0.3, 2.0, 2.0, 10, 0.7) }
+    else if kind == 2 do { s with sc_fx: puffs(f, f.fx_water, x, y, z, 0.8, 6.0, 3.0, 40, 0.9) }
+    else if kind == 3 do shaken({ s with sc_fx: puffs(puffs(puffs(f, f.fx_earth, x, y, z, 0.6, 7.0, 4.0, 40, 1.6), f.fx_smoke, x, y +. 0.5, z, 0.8, 2.0, 1.5, 12, 1.8), f.fx_fire, x, y +. 0.3, z, 0.4, 3.0, 3.0, 20, 0.5) }, 0.2)
+    else if kind == 4 do { s with sc_fx: puffs(puffs(f, f.fx_chips, x, y +. 1.5, z, rad *. 0.7, 3.0, 3.0, 50, 1.6), f.fx_dust, x, y +. 1.0, z, rad *. 0.8, 1.0, 1.5, 26, 1.8) }
+    else if kind == 5 do shaken({ s with sc_fx: puffs(puffs(puffs(puffs(f, f.fx_earth, x, y, z, 2.0, 15.0, 9.0, 260, 2.6), f.fx_fire, x, y +. 1.0, z, 2.5, 8.0, 8.0, 260, 1.3), f.fx_smoke, x, y +. 2.0, z, 3.0, 5.0, 4.0, 90, 4.0), f.fx_dust, x, y, z, rad, 1.0, 7.0, 70, 2.6) }, 1.0)
+    else if kind == 6 do shaken({ s with sc_fx: puffs(puffs(f, f.fx_dust, x, y, z, rad, 2.5, 1.5, 150, 2.6), f.fx_earth, x, y, z, rad *. 0.8, 5.0, 2.5, 140, 1.7) }, 1.2)
+    else if kind == 7 do shaken({ s with sc_fx: puffs(puffs(f, f.fx_dust, x, y, z, 1.4, 1.4, 2.6, 18, 1.3), f.fx_chips, x, y, z, 1.0, 4.0, 3.0, 14, 1.0) }, 0.15)
+    else if kind == 8 do { s with sc_fx: puffs(f, f.fx_light, x, y +. 2.0, z, 3.0, 1.4, 1.0, 14, 1.8) }
+    else if kind == 9 do { s with sc_fx: puffs(f, f.fx_dust, x, y, z, 0.8, 0.5, 0.8, 5, 0.9) }
+    else if kind == 15 do shaken({ s with sc_fx: puffs(puffs(f, f.fx_light, x, y, z, 0.6, 9.0, 9.0, 120, 0.7), f.fx_fire, x, y +. 0.4, z, 0.5, 4.0, 4.0, 50, 0.6), sc_falls: Cons((x, z, 0.35), s.sc_falls) }, 0.35)
+    else if kind == 16 do { s with sc_falls: Cons((x, z, 1.6 +. 10.0), s.sc_falls) }
+    else if kind >= 10 && kind < 15 do { s with sc_fx: puffs(f, f.fx_light, x, y +. 0.5, z, rad *. 0.8, 3.2, 0.9, 180, 2.0) }
+    else s end end end end end end end end end end end end
+  end
+  pfn shaken(s : Scene, by_ : Float) : Scene do { s with sc_shake: Math.min_float(1.4, s.sc_shake +. by_) } end
+
+  -- ── After a step ─────────────────────────────────────────────────────────
+  doc "Take in the realm after a step and what it had to show: bursts start, figures get their places and clips, and the blocks to change are queued."
+  fn stepped(s : Scene, r : Leviathan.Realm.Realm, shows : List(Leviathan.Realm.RmShow)) : Scene do
+    let old = s.sc_land
+    let gone = List.flat_map(shows, fn w -> match ScM.shown_node(w) do
+      Some((n, false)) -> ScL.node_cells(s.sc_shapes, old, n, false)
+      _ -> Nil
+    end)
+    let land = List.flat_map(shows, fn w -> match ScM.shown_land(w) do
+      Nil -> Nil
+      cs -> ScG.cells(r.rm_land, cs, fn k -> ScL.surface(k), 2, 1, ScL.sea_block())
+    end)
+    let come = List.flat_map(shows, fn w -> match ScM.shown_node(w) do
+      Some((n, true)) -> ScL.node_cells(s.sc_shapes, r.rm_land, n, true)
+      _ -> Nil
+    end)
+    let s1 = List.fold_left(shows, { s with sc_land: r.rm_land }, fn (a, w) -> match ScM.shown(w) do (what, k, x, z, rad, _, _) -> if what == 2 do burst(a, k, x, z, rad) else a end end)
+    let s2 = { s1 with sc_edits: List.append(s1.sc_edits, List.append(gone, List.append(land, come))), sc_actors: actors(r) }
+    buildings(s2, r, 5)
+  end
+
+  -- the look each building should have; at most [most] are brought up to date, the rest next time
+  pfn wanted(r : Leviathan.Realm.Realm, eras : List((Int, Int)), sides : Map(Int, Int), p : StrataTowns.TwPlace) : (Int, Int, Int) do
+    let side = Map.get_or(sides, p.tp_town, -1, lt)
+    let age = List.head_opt(List.filter_map(eras, fn e -> match e do (g, v) -> if g == side do Some(v) else None end end)) |> Option.unwrap_or(0)
+    (age, side, ScL.courses(p.tp_kind, StrataTowns.whole(r.rm_towns, p)))
+  end
+  pfn same(a : (Int, Int, Int), b : (Int, Int, Int)) : Bool do match (a, b) do ((x, y, z), (u, v, w)) -> x == u && y == v && z == w end end
+  doc "Bring at most [most] buildings' blocks up to date with the realm."
+  fn buildings(s : Scene, r : Leviathan.Realm.Realm, most : Int) : Scene do
+    let eras = List.map(r.rm_gods, fn g -> (g.go_id, ScM.era(r, g.go_id)))
+    let sides = List.fold_left(r.rm_towns.ts_towns, Map.empty(), fn (m, t) -> Map.insert(m, t.tw_id, t.tw_side, lt))
+    let there = List.fold_left(r.rm_towns.ts_places, Map.empty(), fn (m, p) -> Map.insert(m, p.tp_id, true, lt))
+    let lost = Map.fold(s.sc_looks, Nil, fn (a, k, v) -> if Map.contains_key(there, k, lt) do a else Cons(v, a) end)
+    let s1 = List.fold_left(lost, s, fn (a, l) -> { a with sc_edits: List.append(a.sc_edits, ScL.place_cells(l.lk_place, a.sc_land, l.lk_as, (0, 0, 0))), sc_looks: Map.remove(a.sc_looks, l.lk_place.tp_id, lt) })
+    match List.fold_left(r.rm_towns.ts_places, (s1, most), fn (acc, p) -> match acc do (a, left) ->
+      if left <= 0 do acc
+      else
+        let now_ = wanted(r, eras, sides, p)
+        let was = match Map.get(a.sc_looks, p.tp_id, lt) do
+          Some(l) -> l.lk_as
+          None -> (0, -9, 0)
+        end
+        if same(was, now_) do acc else ({ a with sc_edits: List.append(a.sc_edits, ScL.place_cells(p, a.sc_land, was, now_)), sc_looks: Map.insert(a.sc_looks, p.tp_id, { lk_place: p, lk_as: now_ }, lt) }, left - 1) end end end) do
+      (a, _) -> a
+    end
+  end
+  doc "The block edits waiting, and the scene without them."
+  fn take_edits(s : Scene) : (Scene, List((Int, Int, Int, Int))) do ({ s with sc_edits: Nil }, s.sc_edits) end
+
+  -- ── Figures ──────────────────────────────────────────────────────────────
+  pfn moved(x : Float, z : Float, a : Float, b : Float) : Float do Math.sqrt((x -. a) *. (x -. a) +. (z -. b) *. (z -. b)) /. ScM.tick() end
+  doc "Everyone there is to draw."
+  fn actors(r : Leviathan.Realm.Realm) : List(ScActor) do
+    let people = List.flat_map(r.rm_towns.ts_towns, fn t -> List.map(t.tw_people, fn p -> person(t.tw_side, p)))
+    let soldiers = List.map(r.rm_army.af_units, fn u -> soldier(r, u))
+    List.append(List.map(r.rm_minds, fn c -> beast(c)), List.append(soldiers, people))
+  end
+  pfn person(side : Int, p : StrataTowns.TwPerson) : ScActor do
+    let v = moved(p.pe_x, p.pe_z, p.pe_was_x, p.pe_was_z)
+    let t = p.pe_task
+    let clip = if v > 0.15 do 1 else if t == 2 || t == 4 || t == 7 do 2 else if t == 11 do 3 else 0 end end end
+    { ac_id: p.pe_id, ac_rig: (side + 1) * 4 + p.pe_look % 4, ac_x: p.pe_x, ac_z: p.pe_z, ac_was_x: p.pe_was_x, ac_was_z: p.pe_was_z, ac_yaw: p.pe_yaw, ac_clip: clip, ac_rate: if clip == 1 do v /. ScK.stride(-1) else 1.0 end }
+  end
+  pfn soldier(r : Leviathan.Realm.Realm, u : StrataArmy.Field.ArUnit) : ScActor do
+    let v = moved(u.au_x, u.au_z, u.au_was_x, u.au_was_z)
+    let clip = if v > 0.15 do 1 else if u.au_act == 2 do 2 else 0 end end
+    let rate = if clip == 1 do v /. ScK.stride(u.au_kind) else if clip == 2 do (if u.au_kind == 5 || u.au_kind == 7 do 5.0 else 1.2 end) /. (ScF.kind_of(r.rm_army, u.au_kind) |> every()) else 1.0 end end
+    { ac_id: u.au_id, ac_rig: 100 + (u.au_kind * 6 + u.au_side + 1) * 4 + u.au_id % 4, ac_x: u.au_x, ac_z: u.au_z, ac_was_x: u.au_was_x, ac_was_z: u.au_was_z, ac_yaw: u.au_yaw, ac_clip: clip, ac_rate: rate }
+  end
+  pfn every(k : StrataArmy.Kind.ArKind) : Float do Math.max_float(0.2, k.ak_every) end
+  -- a leviathan is given a new rig each fifth of its growth
+  pfn beast(c : StrataCreature.Mind.CrMind) : ScActor do
+    let level = Math.min_int(5, float_to_int(c.cr_size *. 5.0 +. 0.001))
+    let v = moved(c.cr_x, c.cr_z, c.cr_was_x, c.cr_was_z)
+    let clip = if v > 0.2 && c.cr_act != 7 do 1 else if c.cr_act == 1 do 0 else c.cr_act end end
+    { ac_id: c.cr_id, ac_rig: 1000 + c.cr_side * 100 + c.cr_body * 10 + level, ac_x: c.cr_x, ac_z: c.cr_z, ac_was_x: c.cr_was_x, ac_was_z: c.cr_was_z, ac_yaw: c.cr_yaw, ac_clip: clip, ac_rate: if clip == 1 do v /. ScB.stride(ScB.body(c.cr_body), grown(level)) else 1.0 end }
+  end
+  pfn grown(level : Int) : Float do 0.1 +. 0.036 *. int_to_float(level) end
+
+  -- the rig numbered [n] (see the actors above), made when it is first wanted
+  pfn rig(s : Scene, r : Strata.Render.Render, n : Int) : (Scene, Strata.Render.Render, ScRig) do
+    match Map.get(s.sc_rigs, n, lt) do
+      Some(g) -> (s, r, g)
+      None -> match made(s.sc_anim, n) do
+        (a, id, clips) ->
+          let g = { sr_id: id, sr_clips: clips }
+          ({ s with sc_anim: a, sc_rigs: Map.insert(s.sc_rigs, n, g, lt) }, Strata.Render.refresh_rig(r, a, id), g)
+      end
+    end
+  end
+  pfn made(a : Strata.Anim.Anim, n : Int) : (Strata.Anim.Anim, Int, List(Int)) do
+    if n >= 1000 do ScB.finish(a, ScB.body(n / 10 % 10), grown(n % 10), ScR.colour((n - 1000) / 100))
+    else
+      let k = if n < 100 do -1 else (n - 100) / 24 end
+      let side = (if n < 100 do n / 4 else (n - 100) / 4 % 6 end) - 1
+      let g = ScK.rig(k, n % 4, ScR.colour(side), ScK.metal(k))
+      match ScA.finish_rig(a, g) do
+        (a1, id) -> match List.fold_left(ScK.clips(k, g), (a1, Nil), fn (acc, c) -> match acc do (x, ids) -> match ScA.finish_clip(x, c) do (y, i) -> (y, Cons(i, ids)) end end) do
+          (a2, ids) -> (a2, id, List.reverse(ids))
+        end
+      end
+    end
+  end
+  pfn turn(y : Float) : Strata.Math.Quat.Quat do ScQ.from_axis_angle(0.0, 1.0, 0.0, y) end
+  pfn wrap(a : Float) : Float do if a > 3.14159265 do wrap(a -. 6.2831853) else if a < -3.14159265 do wrap(a +. 6.2831853) else a end end end
+  pfn playing(a : Strata.Anim.Anim, f : Int, g : ScRig, clip : Int, rate : Float, fade : Float) : Strata.Anim.Anim do
+    match List.nth_opt(g.sr_clips, clip) do
+      Some(c) -> ScA.play(a, f, 0, c, fade, rate, 1.0, -1, false)
+      None -> a
+    end
+  end
+
+  doc "Move every figure to where it is [part] (0 to 1) of the way through the step, and let [dt] seconds pass for the figures, the sparks and the shaking."
+  fn frame(s0 : Scene, r0 : Strata.Render.Render needs c, part : Float, dt : Float) : ((Scene, Strata.Render.Render) needs c) do
+    match List.fold_left(s0.sc_actors, (s0, r0, Map.empty()), fn (acc, t) -> match acc do (s, r, out) -> one(s, r, out, t, part, dt) end) do
+      (s, r, figs) ->
+        let a = if Map.size(figs) == Map.size(s.sc_figs) && Map.size(figs) == List.length(s.sc_actors) && !changed(s, figs) do s.sc_anim
+          else Map.fold(s.sc_figs, s.sc_anim, fn (w, k, f) -> if Map.contains_key(figs, k, lt) do w else ScA.remove(w, f.fg_f) end) end
+        let f = s.sc_fx
+        ({ s with sc_anim: ScA.update(a, dt), sc_figs: figs, sc_fx: { f with fx_p: Strata.Render.particles(ScP.step(f.fx_p, dt)) }, sc_shake: Math.max_float(0.0, s.sc_shake -. dt *. 1.5),
+            sc_falls: List.filter_map(s.sc_falls, fn w -> match w do (x, z, left) -> if left -. dt <= 0.0 || (left > 9.0 && left -. dt <= 10.0) do None else Some((x, z, left -. dt)) end end) }, r)
+    end
+  end
+  pfn changed(s : Scene, figs : Map(Int, ScFig)) : Bool do Map.fold(s.sc_figs, false, fn (b, k, _) -> if b do true else !Map.contains_key(figs, k, lt) end) end
+  pfn one(s : Scene, r : Strata.Render.Render, out : Map(Int, ScFig), t : ScActor, part : Float, dt : Float) : (Scene, Strata.Render.Render, Map(Int, ScFig)) do
+    let x = t.ac_was_x +. (t.ac_x -. t.ac_was_x) *. part
+    let z = t.ac_was_z +. (t.ac_z -. t.ac_was_z) *. part
+    let y = ScG.y_at(s.sc_land, x, z)
+    match Map.get(s.sc_figs, t.ac_id, lt) do
+      Some(f) ->
+        if f.fg_rig == t.ac_rig do
+          let yaw = f.fg_yaw +. wrap(t.ac_yaw -. f.fg_yaw) *. Math.min_float(1.0, dt *. 9.0)
+          let a1 = ScA.place(s.sc_anim, f.fg_f, x, y, z, turn(yaw))
+          let again = f.fg_clip != t.ac_clip || Math.abs(f.fg_rate -. t.ac_rate) > 0.15 *. f.fg_rate +. 0.02
+          let a2 = if !again do a1
+            else if f.fg_clip == t.ac_clip do ScA.set_rate(a1, f.fg_f, 0, t.ac_rate, 0.2)
+            else match Map.get(s.sc_rigs, t.ac_rig, lt) do
+              Some(g) -> playing(a1, f.fg_f, g, t.ac_clip, t.ac_rate, 0.25)
+              None -> a1
+            end end end
+          ({ s with sc_anim: a2 }, r, Map.insert(out, t.ac_id, { f with fg_yaw: yaw, fg_clip: t.ac_clip, fg_rate: if again do t.ac_rate else f.fg_rate end }, lt))
+        else match rig({ s with sc_anim: ScA.remove(s.sc_anim, f.fg_f) }, r, t.ac_rig) do (s1, r1, g) -> spawned(s1, r1, out, t, g, x, y, z, f.fg_yaw) end end
+      None -> match rig(s, r, t.ac_rig) do (s1, r1, g) -> spawned(s1, r1, out, t, g, x, y, z, t.ac_yaw) end
+    end
+  end
+  pfn spawned(s : Scene, r : Strata.Render.Render, out : Map(Int, ScFig), t : ScActor, g : ScRig, x : Float, y : Float, z : Float, yaw : Float) : (Scene, Strata.Render.Render, Map(Int, ScFig)) do
+    match ScA.spawn_at(s.sc_anim, g.sr_id, x, y, z, turn(yaw)) do
+      (a, f) -> ({ s with sc_anim: playing(a, f, g, t.ac_clip, t.ac_rate, 0.0) }, r, Map.insert(out, t.ac_id, { fg_f: f, fg_rig: t.ac_rig, fg_clip: t.ac_clip, fg_rate: t.ac_rate, fg_yaw: yaw }, lt))
+    end
+  end
+
+  -- ── Lines over the land ──────────────────────────────────────────────────
+  doc "A ring on the ground about (x, z)."
+  fn ring(g : StrataLand.Ground.LdGround, x : Float, z : Float, rad : Float, width : Float, rgba : (Float, Float, Float, Float)) : List(Strata.Overlay.Item) do
+    let n = Math.max_int(10, Math.min_int(72, float_to_int(rad *. 3.0)))
+    let at = fn i ->
+      let a = int_to_float(i) *. 6.2831853 /. int_to_float(n)
+      let px = x +. rad *. Math.cos(a)
+      let pz = z +. rad *. Math.sin(a)
+      (px, Math.max_float(ScG.y_at(g, px, pz), ScG.sea_y(g)) +. 0.25, pz)
+    List.map(List.range(0, n), fn i -> ScO.line(at(i), at(i + 1), width, rgba, false))
+  end
+  doc "Shots in the air, bolts and falling stars."
+  fn flights(s : Scene, r : Leviathan.Realm.Realm, part : Float) : List(Strata.Overlay.Item) do
+    let shots = List.map(r.rm_army.af_shots, fn h -> shot(s, h, part))
+    let falls = List.flat_map(s.sc_falls, fn w -> match w do (x, z, left) ->
+      let y = ScG.y_at(s.sc_land, x, z)
+      if left > 9.0 do
+        let h = (left -. 10.0) /. 1.6 *. 90.0
+        [ScO.line((x +. h *. 0.5, y +. h, z +. h *. 0.2), (x +. h *. 0.5 +. 8.0, y +. h +. 16.0, z +. h *. 0.2 +. 3.2), 1.6, (1.0, 0.45, 0.1, 0.9), false), ScO.line((x +. h *. 0.5, y +. h, z +. h *. 0.2), (x +. h *. 0.5 +. 2.0, y +. h +. 4.0, z +. h *. 0.2 +. 0.8), 2.8, (1.0, 0.9, 0.6, 1.0), false)]
+      else bolt(x, y, z, left) end
+    end)
+    List.append(shots, falls)
+  end
+  pfn bolt(x : Float, y : Float, z : Float, left : Float) : List(Strata.Overlay.Item) do
+    let k = float_to_int(left *. 20.0)
+    let at = fn i -> if i == 0 do (x, y, z) else match Strata.Seed.cell(k, 3, i, float_to_int(x *. 10.0), float_to_int(z *. 10.0)) do h -> (x +. (Strata.Seed.unit(h) -. 0.5) *. 5.0, y +. int_to_float(i) *. 7.0, z +. (Strata.Seed.unit(Strata.Seed.next(h)) -. 0.5) *. 5.0) end end
+    List.map(List.range(0, 8), fn i -> ScO.line(at(i), at(i + 1), 0.5, (0.8, 0.92, 1.0, 1.0), false))
+  end
+  pfn shot(s : Scene, h : StrataArmy.Field.ArShot, part : Float) : Strata.Overlay.Item do
+    let big = h.as_kind == 5 || h.as_kind == 7
+    let arc = if h.as_kind == 5 do 0.35 else if h.as_kind == 1 do 0.16 else 0.02 end end
+    let far = Math.sqrt((h.as_x1 -. h.as_x0) *. (h.as_x1 -. h.as_x0) +. (h.as_z1 -. h.as_z0) *. (h.as_z1 -. h.as_z0))
+    let y0 = ScG.y_at(s.sc_land, h.as_x0, h.as_z0) +. 1.5
+    let y1 = ScG.y_at(s.sc_land, h.as_x1, h.as_z1) +. 1.0
+    let at = fn q -> (h.as_x0 +. (h.as_x1 -. h.as_x0) *. q, y0 +. (y1 -. y0) *. q +. arc *. far *. 4.0 *. q *. (1.0 -. q), h.as_z0 +. (h.as_z1 -. h.as_z0) *. q)
+    let q0 = Math.min_float(1.0, (h.as_t +. part *. ScM.tick()) /. Math.max_float(0.01, h.as_time))
+    let back = (if big do 0.5 else 1.1 end) /. Math.max_float(1.0, far)
+    ScO.line(at(Math.max_float(0.0, q0 -. back)), at(q0), if big do 0.55 else 0.09 end, if big do (0.12, 0.11, 0.1, 1.0) else (0.95, 0.9, 0.75, 1.0) end, false)
+  end
+end
