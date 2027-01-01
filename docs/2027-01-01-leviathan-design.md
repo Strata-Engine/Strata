@@ -1,4 +1,4 @@
-# Leviathan: a god game on seven plugins
+# Leviathan: a god game on its plugins
 
 Leviathan is a working title. You are a god on an island made from a seed.
 Villages believe in you, learn and raise armies. You have one leviathan, a
@@ -28,6 +28,7 @@ others' rules, and none edits the world. The game joins them.
 | `strata_army` | kinds of soldier, and soldiers in the field | `strata_land` |
 | `strata_creature` | a creature's mind, and its body and clips | `strata_land` |
 | `strata_faith` | mana, influence, belief | Strata |
+| `strata_works` | the pieces of walls and ditches, and how they join | nothing |
 | `strata_towns` | people, goods, buildings | `strata_land` |
 
 The names of things live in the game: `lib/rules.march` holds the techs, the
@@ -113,6 +114,62 @@ When a saved type changes shape, raise `version` in `lib/saves.march`. Older
 files are then refused with a message. Kinds of soldier and building are kept
 as numbers, so add new ones at the end of their lists.
 
+## Peoples
+
+There are four peoples (`Leviathan.Culture`): Ashkar of the highlands, Ixim of
+the forests, Sumari of the marshes and Oruk of the steppe. Nobody
+picks one. Villages that follow no god get the people their land suits: high,
+wooded, by water or open, shared out evenly. Each god, the player too, wakes
+among the people of the nearest such village.
+
+| People | Gift to all their god's villages | Soldier of their own |
+|---|---|---|
+| Ashkar | builds faster, stands longer | guard: long reach, ruins riders |
+| Ixim | learns faster | jaguar warrior: quick, hits hard, unarmoured |
+| Sumari | richer fields | net thrower: holds leviathans, brings riders down |
+| Oruk | grows faster | horse archer: shoots from the saddle, weak when caught |
+
+A village keeps its people whoever rules it, and only they can train their own
+soldier, from the Bronze age on. So which village to take is a choice, and a
+god with many peoples has a richer army. The gift goes by the god's own
+people, not the village's, so it does not change as villages change hands.
+
+## Defences
+
+Walls, gates, ditches, banks and stakes are made of square pieces 6 m across.
+Each piece has a middle and an arm toward every neighbour it joins
+(`strata_works`). The player drags a line or rings a village
+(`Leviathan.Defence`); what is laid are plots, and the village builds them in
+order as it can pay. A ring is refused if it would shut the people in.
+
+A finished piece is a mark on the ways, not a blocked cell, because who may
+pass depends on who asks:
+
+| Mark | Its own people | Enemies | Enemy leviathans | Its own leviathan |
+|---|---|---|---|---|
+| palisade | no | no | over it once two thirds grown | over it |
+| stone wall | no | no | no | over it |
+| gate | yes | no | no | yes |
+| ditch, stakes | slowly | slowly | slowly | slowly |
+
+Whoever is stopped looks for a way round first. If there is none, the way is
+found again as if walls could be walked through at a price, and they break
+what stands on it. So a gap in a ring is worth more to an attacker than any
+siege engine, and a ring with no gap costs them time under the towers.
+
+Stakes wound and hold a leviathan that treads on them, and riders. Towers of
+the Iron age trail ropes that slow one down. A heavy leviathan breaks a wooden
+bridge. Ditches and banks become part of the land, so a second ditch in the
+same place is too steep to climb. Blows from higher ground fall harder.
+
+Rivers fill from the sea: their beds are cut below its level, 1.5 m down where
+a river rises and 4.4 m by its mouth. People cannot wade. A leviathan wades
+1.5 m when young and 3 m when grown, so the lower river stops every one that
+cannot swim. Swimming is learnt: time in the water adds to it, praise given
+there adds more, and each bit learnt lets it go a little deeper. It takes a
+usual one about two minutes, and the Tarasque a third of that. A river has a
+ford every 45 m, and a bridge is refused where it would save no one a walk.
+
 ## Not done
 
-Walls with gates, and picking things up with the hand.
+Soldiers standing on walls, and picking things up with the hand.

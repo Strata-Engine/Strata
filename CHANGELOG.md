@@ -5,6 +5,19 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Rivers, walls and bridges.** `strata_land` can cut rivers with fords into an
+island, lay bridge decks over the ground, and mark its ways with walls, gates
+and rough ground. `strata_works` is a new plugin for long things built of
+pieces. Soldiers break walls they cannot go round and hit harder from high
+ground; leviathans pound walls or step over them, and cannot cross deep water until they have learnt to swim. Leviathan has all of it, and
+its saves from before are refused. `LdGround`, `LdShape`, `LdWays` and
+`LdWalker` have new fields.
+
+**Four peoples in Leviathan.** Gods and villages belong to one of four peoples,
+each with its own village names, gift and soldier. The land decides who lives
+where, and a god has the people it wakes among. A village keeps its people
+when it is taken.
+
 **Text after a window is opened again.** A game that closed its window and
 opened another drew no text in the second one. It does now.
 
@@ -19,7 +32,7 @@ tree. Leviathan has a save menu, quick saves and autosaves built on them.
 **Seven strategy plugins, and a game on them.** `strata_tech`, `strata_land`,
 `strata_command`, `strata_army`, `strata_creature`, `strata_faith` and
 `strata_towns`, each usable alone. `games/leviathan` is a god game built from
-all seven; `docs/2027-01-01-leviathan-design.md` says how they meet.
+them all; `docs/2027-01-01-leviathan-design.md` says how they meet.
 
 Built and tested with March `main` at `3b727461b` (0.10.0 development).
 
