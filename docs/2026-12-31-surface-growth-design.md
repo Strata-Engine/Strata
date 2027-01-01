@@ -3,8 +3,9 @@
 Status: built (hang, the face block, attach on stamped hosts and on props,
 climb), at level 0. Date: 2026-12-31. The guide is `guide/population.md`,
 "Growth on surfaces". Not built: attach on props in the viewer, which shows
-stamped hosts only, and the cache of 8-voxel cubes for climb. Built
-differently from the text below:
+stamped hosts only, and the cache of 8-voxel cubes for climb: the viewer
+takes the way "Risks" names instead and samples its noise once over the steep
+columns of a chunk column. Built differently from the text below:
 
 - `blocks` and `tip` name shape sets, as every layer does, not block names.
   A tip ends only a run that reached its full length.

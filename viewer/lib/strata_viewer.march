@@ -1476,6 +1476,110 @@ mod StrataViewer do
     let row = fn (j, k) -> lerp(at(0, j, k), at(1, j, k), tx)
     lerp(lerp(row(0, 0), row(1, 0), ty), lerp(row(0, 1), row(1, 1), ty), int_to_float(z - gz) *. 0.25)
   end
+  -- The same noise sampled once over a box for every voxel of it that is asked about: its samples, x then y then z, and
+  -- the first sample's place and the number of samples each way
+  ptype NoiseBox = NoiseBox(NativeF32Arr, Int, Int, Int, Int, Int, Int)
+  pfn no_box() : NoiseBox do NoiseBox(NativeArray.make_f32(1, 0.0), 0, 0, 0, 0, 0, 0) end
+  -- the samples voxels (x0, y0, z0) .. (x1, y1, z1) lie between
+  pfn noise_box(s : Strata.Noise.Settings, seed : Int, freq : Float, q : Float, scale : Float, x0 : Int, y0 : Int, z0 : Int, x1 : Int, y1 : Int, z1 : Int) : NoiseBox do
+    let i0 = fdiv(x0, 4)
+    let j0 = fdiv(y0, 8)
+    let k0 = fdiv(z0, 4)
+    let ni = fdiv(x1, 4) + 2 - i0
+    let nj = fdiv(y1, 8) + 2 - j0
+    let nk = fdiv(z1, 4) + 2 - k0
+    let m = ni * nj * nk
+    let out = NativeArray.make_f32(m, 0.0)
+    if Ns.field3(s, seed, freq, int_to_float(4 * i0) *. scale, q *. (int_to_float(8 * j0) *. scale), int_to_float(4 * k0) *. scale, 4.0 *. scale, 8.0 *. q *. scale, 4.0 *. scale, ni, nj, nk, out) == m do NoiseBox(out, i0, j0, k0, ni, nj, nk)
+    else no_box() end
+  end
+  -- noise_at, from the box where it holds the voxel
+  pfn noise_in(b : NoiseBox, s : Strata.Noise.Settings, seed : Int, freq : Float, q : Float, scale : Float, x : Int, y : Int, z : Int) : Float do
+    match b do
+      NoiseBox(v, i0, j0, k0, ni, nj, nk) ->
+        let i = fdiv(x, 4) - i0
+        let j = fdiv(y, 8) - j0
+        let k = fdiv(z, 4) - k0
+        if i < 0 || i > ni - 2 || j < 0 || j > nj - 2 || k < 0 || k > nk - 2 do noise_at(s, seed, freq, q, scale, x, y, z)
+        else
+          let tx = int_to_float(x - 4 * (i + i0)) *. 0.25
+          let ty = int_to_float(y - 8 * (j + j0)) *. 0.125
+          let c = i + ni * (j + nj * k)
+          let d = c + ni * nj
+          let near = lerp(lerp(NativeArray.get_f32(v, c), NativeArray.get_f32(v, c + 1), tx), lerp(NativeArray.get_f32(v, c + ni), NativeArray.get_f32(v, c + ni + 1), tx), ty)
+          let far = lerp(lerp(NativeArray.get_f32(v, d), NativeArray.get_f32(v, d + 1), tx), lerp(NativeArray.get_f32(v, d + ni), NativeArray.get_f32(v, d + ni + 1), tx), ty)
+          lerp(near, far, int_to_float(z - 4 * (k + k0)) *. 0.25)
+        end
+    end
+  end
+  -- rows_go from the box, whose column (i, k) and row j hold the first
+  pfn box_rows(v : NativeF32Arr, c : Int, ni : Int, nij : Int, tx : Float, tz : Float, out : NativeF32Arr, r : Int, cnt : Int) : NativeF32Arr do
+    if r >= cnt do out
+    else
+      let p = c + ni * r
+      let a0 = NativeArray.get_f32(v, p) *. (1.0 -. tx) +. NativeArray.get_f32(v, p + 1) *. tx
+      let a1 = NativeArray.get_f32(v, p + nij) *. (1.0 -. tx) +. NativeArray.get_f32(v, p + nij + 1) *. tx
+      box_rows(v, c, ni, nij, tx, tz, NativeArray.set_f32(out, r, a0 *. (1.0 -. tz) +. a1 *. tz), r + 1, cnt)
+    end
+  end
+  -- density_top, its noise read from the density's box where that holds the column
+  pfn box_top(b : NoiseBox, g : Gp, seed : Int, wx : Int, wz : Int, h : Float, cm : Float, scale : Float) : Int do
+    let hi = vox(h +. p_amp(g), scale) + 1
+    let low = vox(h -. p_amp(g), scale) - 1
+    let r0 = fdiv(low, 8)
+    let cnt = fdiv(hi, 8) - r0 + 2
+    match b do
+      NoiseBox(v, i0, j0, k0, ni, nj, nk) ->
+        let i = fdiv(wx, 4) - i0
+        let k = fdiv(wz, 4) - k0
+        if i < 0 || i > ni - 2 || k < 0 || k > nk - 2 || r0 < j0 || r0 + cnt > j0 + nj do density_top(g, seed, wx, wz, h, cm, scale)
+        else
+          let tx = int_to_float(wx - 4 * (i + i0)) *. 0.25
+          let tz = int_to_float(wz - 4 * (k + k0)) *. 0.25
+          let rows = box_rows(v, i + ni * (r0 - j0 + nj * k), ni, ni * nj, tx, tz, NativeArray.make_f32(cnt, 0.0), 0, cnt)
+          top_lazy(g, seed, 4 * (i + i0), 4 * (k + k0), tx, tz, r0, scale, cave_vals(g), rows, NativeArray.make_u8(cnt, 1), h, cm, hi, low)
+        end
+    end
+  end
+
+  -- the columns mark_steep marked, as (first x, first z, last x, last z, lowest height, highest height); last x under first for none
+  pfn steep_box(m : NativeU8Arr, ha : NativeF32Arr, na : Int, k : Int, n : Int, c : Int, x0 : Int, z0 : Int, x1 : Int, z1 : Int, lo : Float, hi : Float) : (Int, Int, Int, Int, Float, Float) do
+    if c >= n * n do (x0, z0, x1, z1, lo, hi)
+    else if NativeArray.get_u8(m, c) == 0 do steep_box(m, ha, na, k, n, c + 1, x0, z0, x1, z1, lo, hi)
+    else
+      let x = c % n
+      let z = c / n
+      let h = NativeArray.get_f32(ha, x + k + na * (z + k))
+      steep_box(m, ha, na, k, n, c + 1, Math.min_int(x0, x), Math.min_int(z0, z), Math.max_int(x1, x), Math.max_int(z1, z), fmin(lo, h), fmax(hi, h))
+    end end
+  end
+  -- tops at the marked columns that cand leaves out
+  pfn steep_tops(m : NativeU8Arr, cand : NativeU8Arr, b : NoiseBox, g : Gp, seed : Int, ha : NativeF32Arr, ca : NativeF32Arr, na : Int, k : Int, gx0 : Int, gz0 : Int, n : Int, scale : Float, tops : NativeIntArr, c : Int) : NativeIntArr do
+    if c >= n * n do tops
+    else if NativeArray.get_u8(m, c) == 0 || NativeArray.get_u8(cand, c) == 1 do steep_tops(m, cand, b, g, seed, ha, ca, na, k, gx0, gz0, n, scale, tops, c + 1)
+    else
+      let e = c % n + k + na * (c / n + k)
+      steep_tops(m, cand, b, g, seed, ha, ca, na, k, gx0, gz0, n, scale, NativeArray.set_int(tops, c, box_top(b, g, seed, gx0 + c % n, gz0 + c / n, NativeArray.get_f32(ha, e), NativeArray.get_f32(ca, e), scale)), c + 1)
+    end end
+  end
+  -- the noise a climb layer's walks ask for: the density's, the two tunnels' and the caverns'
+  ptype WalkNoise = WalkNoise(NoiseBox, NoiseBox, NoiseBox, NoiseBox)
+  -- over the box of steep columns and as far as a walk goes from it
+  pfn walk_noise(f : Strata.Population.Frozen, g : Gp, seed : Int, scale : Float, gx0 : Int, gz0 : Int, box : (Int, Int, Int, Int, Float, Float)) : WalkNoise do
+    match box do
+      (x0, z0, x1, z1, lo, hi) ->
+        if x1 < x0 do WalkNoise(no_box(), no_box(), no_box(), no_box())
+        else
+          let far = List.fold_left(List.range(0, Strata.Population.layer_count(f)), 0, fn (m, l) -> Math.max_int(m, Strata.Population.layer_walk(f, l))) + 2
+          let low = vox(lo -. p_amp(g), scale) - 1
+          let high = vox(hi +. p_amp(g), scale) + 1
+          let over = fn (s, sd, freq, q, y0, y1) -> noise_box(s, sd, freq, q, scale, gx0 + x0 - far, y0, gz0 + z0 - far, gx0 + x1 + far, y1, gz0 + z1 + far)
+          let cave = fn (s, n, freq) -> over(s, Strata.Seed.mix(seed, n), freq, 1.0, low - far, high)
+          WalkNoise(over(dens_s(g), Strata.Seed.mix(seed, 5), p_dens_freq(g), p_dens_squeeze(g), low - far, high), cave(tunnel_s(), 6, p_tunnel_freq(g)), cave(tunnel_s(), 7, p_tunnel_freq(g)), cave(single_s(), 8, p_cavern_freq(g)))
+        end
+    end
+  end
+
   pfn factor_point(a : Strata.Atlas.Atlas, g : Gp, scale : Float, x : Int, z : Int) : Float do
     let gx = fdiv(x, 4) * 4
     let gz = fdiv(z, 4) * 4
@@ -1484,40 +1588,43 @@ mod StrataViewer do
     lerp(lerp(at(0, 0), at(1, 0), tx), lerp(at(0, 1), at(1, 1), tx), int_to_float(z - gz) *. 0.25)
   end
   -- whether world voxel (x, y, z) at level 0 is ground, from the area na x na at (ax, az) alone: what island_of makes of it, but for the scraps drop_islands clears
-  pfn point_solid(a : Strata.Atlas.Atlas, g : Gp, seed : Int, scale : Float, ha : NativeF32Arr, ca : NativeF32Arr, ga : NativeIntArr, la : NativeIntArr, ra : NativeIntArr, na : Int, ax : Int, az : Int, x : Int, y : Int, z : Int) : Bool do
-    let i = x - ax
-    let j = z - az
-    if i < 0 || i >= na || j < 0 || j >= na do false
-    else
-      let c = i + na * j
-      if NativeArray.get_int(la, c) > 0 || NativeArray.get_int(ra, c) > 0 do y <= NativeArray.get_int(ga, c)
-      else
-        let h = NativeArray.get_f32(ha, c)
-        let ym = int_to_float(y) *. scale
-        -- over the highest the noise lifts the ground: most of what is asked is this air
-        if (h -. ym) *. p_squash(g) +. p_amp(g) < 0.0 do false
+  pfn point_solid(wn : WalkNoise, a : Strata.Atlas.Atlas, g : Gp, seed : Int, scale : Float, ha : NativeF32Arr, ca : NativeF32Arr, ga : NativeIntArr, la : NativeIntArr, ra : NativeIntArr, na : Int, ax : Int, az : Int, x : Int, y : Int, z : Int) : Bool do
+    match wn do
+      WalkNoise(bd, b6, b7, b8) ->
+        let i = x - ax
+        let j = z - az
+        if i < 0 || i >= na || j < 0 || j >= na do false
         else
-          let cm = NativeArray.get_f32(ca, c)
-          let n = noise_at(dens_s(g), Strata.Seed.mix(seed, 5), p_dens_freq(g), p_dens_squeeze(g), scale, x, y, z)
-          let d = (h -. ym) *. p_squash(g) +. p_amp(g) *. cm *. shaped(p_amp(g), p_sea(g), n, h, cm, ym)
-          if d < 0.0 do false
+          let c = i + na * j
+          if NativeArray.get_int(la, c) > 0 || NativeArray.get_int(ra, c) > 0 do y <= NativeArray.get_int(ga, c)
           else
-            let xm = int_to_float(x) *. scale
-            let zm = int_to_float(z) *. scale
-            -- caves cut under the roof, and through it where they open
-            let en = if d > p_roof(g) do 1000.0 else Ns.sample2(single_s(), Strata.Seed.mix(seed, 9), p_entrance_freq(g), xm, zm) end
-            if en <= p_entrance(g) do true
+            let h = NativeArray.get_f32(ha, c)
+            let ym = int_to_float(y) *. scale
+            -- over the highest the noise lifts the ground: most of what is asked is this air
+            if (h -. ym) *. p_squash(g) +. p_amp(g) < 0.0 do false
             else
-              let ta = noise_at(tunnel_s(), Strata.Seed.mix(seed, 6), p_tunnel_freq(g), 1.0, scale, x, y, z)
-              let tb = noise_at(tunnel_s(), Strata.Seed.mix(seed, 7), p_tunnel_freq(g), 1.0, scale, x, y, z)
-              let cav = noise_at(single_s(), Strata.Seed.mix(seed, 8), p_cavern_freq(g), 1.0, scale, x, y, z)
-              match cave_vals(g) do
-                Cv(am, sq, sea, tw, co, roof, depth, ent) -> voxel_density(am, sq, sea, tw, co, roof, depth, ent, h, cm, en, factor_point(a, g, scale, x, z), n, ta, tb, cav, ym, p_sea(g) +. 1.0) >= 0.0
+              let cm = NativeArray.get_f32(ca, c)
+              let n = noise_in(bd, dens_s(g), Strata.Seed.mix(seed, 5), p_dens_freq(g), p_dens_squeeze(g), scale, x, y, z)
+              let d = (h -. ym) *. p_squash(g) +. p_amp(g) *. cm *. shaped(p_amp(g), p_sea(g), n, h, cm, ym)
+              if d < 0.0 do false
+              else
+                let xm = int_to_float(x) *. scale
+                let zm = int_to_float(z) *. scale
+                -- caves cut under the roof, and through it where they open
+                let en = if d > p_roof(g) do 1000.0 else Ns.sample2(single_s(), Strata.Seed.mix(seed, 9), p_entrance_freq(g), xm, zm) end
+                if en <= p_entrance(g) do true
+                else
+                  let ta = noise_in(b6, tunnel_s(), Strata.Seed.mix(seed, 6), p_tunnel_freq(g), 1.0, scale, x, y, z)
+                  let tb = noise_in(b7, tunnel_s(), Strata.Seed.mix(seed, 7), p_tunnel_freq(g), 1.0, scale, x, y, z)
+                  let cav = noise_in(b8, single_s(), Strata.Seed.mix(seed, 8), p_cavern_freq(g), 1.0, scale, x, y, z)
+                  match cave_vals(g) do
+                    Cv(am, sq, sea, tw, co, roof, depth, ent) -> voxel_density(am, sq, sea, tw, co, roof, depth, ent, h, cm, en, factor_point(a, g, scale, x, z), n, ta, tb, cav, ym, p_sea(g) +. 1.0) >= 0.0
+                  end
+                end
               end
             end
           end
         end
-      end
     end
   end
 
@@ -1548,12 +1655,15 @@ mod StrataViewer do
         RegionTab(i0, j0, w, tab) -> region_at_cols(slot_mask(reads, 7, none), tab, i0, j0, w, Strata.Atlas.step(a), Strata.Atlas.n(a), gx0, gz0, n, vs, NativeArray.make_f32(nn, 0.0), 0)
       end
     let en = entrance_at(g, seed, slot_mask(reads, 10, none), ens, gx0, gz0, n, pad, vs, NativeArray.make_f32(nn, 0.0), 0)
-    let walls = if climbs(f) && lvl == 0 do mark_steep(cand, slope, n, 0) else cand end
-    match stands_go(g, seed, walls, slot_mask(reads, 11, none), ha, ca, na, k, gx0, gz0, n, vs, deep, NativeArray.make_f32(nn, 0.0), 0) do
-      (tops, st) ->
+    match stands_go(g, seed, cand, slot_mask(reads, 11, none), ha, ca, na, k, gx0, gz0, n, vs, deep, NativeArray.make_f32(nn, 0.0), 0) do
+      (tops0, st) ->
+        let ivy = climbs(f) && lvl == 0
+        let steep = if ivy do mark_steep(NativeArray.make_u8(nn, 0), slope, n, 0) else none end
+        let wn = if ivy do walk_noise(f, g, seed, vs, gx0, gz0, steep_box(steep, ha, na, k, n, 0, n, n, -1, -1, 1000000.0, -1000000.0)) else WalkNoise(no_box(), no_box(), no_box(), no_box()) end
+        let tops = match wn do WalkNoise(bd, _, _, _) -> (if ivy do steep_tops(steep, cand, bd, g, seed, ha, ca, na, k, gx0, gz0, n, vs, tops0, 0) else tops0 end) end
         let g1 = Strata.Populate.ground(gx0, gz0, n, s0, lvl, tops, waters)
         let gr0 = Strata.Populate.with_field(Strata.Populate.with_field(Strata.Populate.with_field(Strata.Populate.with_field(Strata.Populate.with_field(g1, 1, slope), 2, wet), 7, reg), 10, en), 11, st)
-        let gr = if climbs(f) && lvl == 0 do Strata.Populate.with_density(gr0, fn (x, y, z) -> point_solid(a, g, seed, vs, ha, ca, ga, la, ra, na, gx0 - k, gz0 - k, x, y, z)) else gr0 end
+        let gr = if ivy do Strata.Populate.with_density(gr0, fn (x, y, z) -> point_solid(wn, a, g, seed, vs, ha, ca, ga, la, ra, na, gx0 - k, gz0 - k, x, y, z)) else gr0 end
         IslandPop(gr, if lvl == 0 do Strata.Populate.fields_for(p, seed, gr, masks) else Strata.Populate.table_for(p, gr) end, pad)
     end
   end

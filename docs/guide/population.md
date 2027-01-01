@@ -239,6 +239,8 @@ like everything else.
   `Pq.with_density(g, fn (x, y, z) -> Bool)`, for any voxel within a walk's
   length of the chunk, the same from every chunk; `Pn.ground_solid(p)` promises
   it to `freeze`.
+  It is asked about 200 times a walk, so a density made of noise should be
+  sampled beforehand over the steep columns (the viewer's `walk_noise`).
 
 A file with hang or climb is read with `read_into(Pn.new() |>
 Pn.ground_ceilings() |> Pn.ground_solid(), text, named)`, since `read`
