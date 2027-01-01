@@ -48,6 +48,16 @@
   cannot have guests, and a prop's guest that is cut comes off its host. The
   viewer's example moss stands on stamped trees only: it is left out with
   `STRATA_PROPS=1`.
+- A prop stops walkers and entities with boxes, not with its voxels. A walker
+  may stop up to 0.25 m from a tree's trunk, and thinner branches may not
+  stop it. Leaves stop no one. A falling body meets a prop's own voxels.
+- At most 64 props are in the way of moving bodies in one physics step, the
+  nearest first.
+- A fallen part that rests on another body, such as a crate, is not taken
+  over as a shape. A part still falling at a save falls on from rest after
+  the load.
+- A tree hung in another's crown can swing for more than ten seconds before
+  it comes to rest.
 - Particles meet the world only if their effect asks, and then as it was
   when they were born: a block placed or dug mid-flight is not seen, nor a
   chunk not yet loaded. They bounce once at most, and water, glass, thin

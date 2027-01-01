@@ -1,6 +1,6 @@
 # Solid props, and fallen parts that are saved: design
 
-Status: built on branch `wip/props` (not merged). Date: 2026-12-31.
+Status: built. Date: 2026-12-31.
 
 What was built differs from the sections below in these points. The reasons
 are in `shapes-ledger.md`.

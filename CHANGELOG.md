@@ -82,6 +82,17 @@ whose code reaches `Strata.Fluid` (`Strata.Sound` does) must list
 `native/strata_noise.c` in its `[ffi]` sources, and `Strata.Sim.step` and
 `Strata.Fluid.begin` now need `IO.Foreign`.
 
+**Props are solid, and fallen parts are saved.** Each standing shape has boxes
+that stop walkers (`Strata.Shapes.sweep`, `drive`), entities
+(`Strata.Entities.shapes`) and paths (`Strata.Nav.find_past` with
+`Strata.Shapes.blocked`). `Strata.Shapes.promote`, or
+`Strata.Sim.step_among`, puts the shapes near moving bodies in their way, so a
+falling trunk can rest on a standing tree. `Strata.Shapes.settle` takes a
+fallen part at rest out of physics and stands it as a shape where it lies; it
+is saved with the rest. The `shapes` section is now version 2: version 1 still
+loads, and older builds refuse version 2. A game that does not call these pays
+nothing.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,
