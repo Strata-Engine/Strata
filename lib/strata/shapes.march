@@ -13,27 +13,39 @@
 -- (`settle`): it stands where it lies, turned as it lies, and the memory
 -- keeps it like a carved prop.
 --
+-- What stops a walker is each shape's boxes (`Strata.ShapeBoxes`), worked
+-- out on workers: a prototype's once, a carved shape's after each carve.
+--
 -- A shape's id is given when its chunk's props arrive and is good until
 -- they leave.
 mod Strata.Shapes do
 
-  needs IO.Spawn      -- a chunk's props are listed on a worker
+  needs IO.Spawn      -- a chunk's props are listed, and shapes' boxes worked out, on workers
 
   alias Strata.Shape as Shp
   alias Strata.Body as Bg
   alias Strata.Store as So
+  alias Strata.ShapeBoxes as Bx
   alias Strata.Math.Quat as Qt
 
   -- id, hash, prototype (-1: a grid of its own; -2: a settled shape, whose hash is its record's id), the shape
   type ShStanding = ShStanding(Int, Int, Int, Strata.Shape.Shape)
   -- what happened to the prop of a hash: it left, or it stands carved as this grid of this voxel size; or a settled shape: its id, and itself
   type ShMemo = ShGone(Int) | ShCarved(Int, Strata.Body.Grid, Float) | ShSettled(Int, Strata.Shape.Shape)
+  -- the boxes of standing shape [id] being worked out
+  type ShBoxing = ShBoxing(Int, Task(NativeF32Arr))
   type ShJob = ShJob(Strata.Coord.Key, Task(List(Strata.Terrain.PropAt)))
 
   type Shapes = { sh_reg : Strata.Blocks.Registry, sh_scale : Float, sh_protos : List(Strata.Shape.Shape), sh_ptree : Strata.Tree.Tree(Strata.Shape.Shape), sh_reach : Float,
                   sh_chunks : Strata.Store.Store(List(ShStanding)), sh_props : Strata.Store.Store(List(Strata.Terrain.PropAt)), sh_where : Strata.Store.Store(Strata.Coord.Key), sh_next : Int, sh_count : Int,
                   sh_memo : Strata.Store.Store(List(ShMemo)), sh_dirty : Strata.Store.Store(Bool), sh_met : Strata.Store.Store(Bool), sh_new_regions : List((Int, Int, Int)),
-                  sh_fresh : List(Int), sh_gone : List(Int), sh_jobs : List(ShJob), sh_asked : Strata.Store.Store(Bool), sh_refused : Int, sh_check : List(Int) }
+                  sh_fresh : List(Int), sh_gone : List(Int), sh_jobs : List(ShJob), sh_asked : Strata.Store.Store(Bool), sh_refused : Int, sh_check : List(Int),
+                  -- prototypes' boxes from their low corners by index, those still worked out; boxes of shapes with their own grid by id, in the world, those worked out; the chunks whose boxes changed
+                  sh_pboxes : Strata.Store.Store(NativeF32Arr), sh_pjobs : List(ShBoxing), sh_boxes : Strata.Store.Store(NativeF32Arr), sh_boxing : List(ShBoxing), sh_solid : Strata.Store.Store(Bool),
+                  -- for physics: the grids' corners, a prototype's and a shape's own; the boxes of shapes carved or gone since the last `promote`
+                  sh_corners : Strata.Store.Store(NativeIntArr), sh_stirred : List((Float, Float, Float, Float, Float, Float)),
+                  -- for paths: the chunks whose boxes changed since `mapped`, and each chunk's blocked cells, a bit each
+                  sh_unmapped : Strata.Store.Store(Bool), sh_blocked : Strata.Store.Store(NativeU8Arr) }
 
   pfn nothing() : Strata.Shape.Shape do Shp.make(Bg.grid(1, 1, 1), 1.0, 0.0, 0.0, 0.0, Qt.identity(), 0) end
 
@@ -42,7 +54,10 @@ mod Strata.Shapes do
     { sh_reg: r, sh_scale: world_scale, sh_protos: Nil, sh_ptree: Strata.Tree.from_list(Nil, nothing()), sh_reach: 0.0,
       sh_chunks: So.empty(Nil), sh_props: So.empty(Nil), sh_where: So.empty(Strata.Coord.key(0, 0, 0)), sh_next: 1, sh_count: 0,
       sh_memo: So.empty(Nil), sh_dirty: So.empty(false), sh_met: So.empty(false), sh_new_regions: Nil,
-      sh_fresh: Nil, sh_gone: Nil, sh_jobs: Nil, sh_asked: So.empty(false), sh_refused: 0, sh_check: Nil }
+      sh_fresh: Nil, sh_gone: Nil, sh_jobs: Nil, sh_asked: So.empty(false), sh_refused: 0, sh_check: Nil,
+      sh_pboxes: So.empty(Bx.none()), sh_pjobs: Nil, sh_boxes: So.empty(Bx.none()), sh_boxing: Nil, sh_solid: So.empty(false),
+      sh_corners: So.empty(NativeArray.make_int(0, 0)), sh_stirred: Nil,
+      sh_unmapped: So.empty(false), sh_blocked: So.empty(NativeArray.make_u8(0, 0)) }
   end
 
   pfn with_index(s : Shapes, i : Int) : (Shapes, Int) do (s, i) end
@@ -54,8 +69,10 @@ mod Strata.Shapes do
   fn add_proto(s : Shapes needs capture, g : Strata.Body.Grid, vs : Float) : ((Shapes, Int) needs capture) do
     let ps = List.append(s.sh_protos, Cons(Shp.make(g, vs, 0.0, 0.0, 0.0, Qt.identity(), 0), Nil))
     let wide = int_to_float(Math.max_int(Bg.size_x(g), Math.max_int(Bg.size_y(g), Bg.size_z(g)))) *. vs
-    with_index({ s with sh_protos: ps, sh_ptree: Strata.Tree.from_list(ps, nothing()), sh_reach: fmax(s.sh_reach, wide) }, List.length(ps) - 1)
+    with_index({ s with sh_protos: ps, sh_ptree: Strata.Tree.from_list(ps, nothing()), sh_reach: fmax(s.sh_reach, wide), sh_pjobs: Cons(boxes_job(s.sh_reg, List.length(ps) - 1, g, vs), s.sh_pjobs) }, List.length(ps) - 1)
   end
+
+  pfn boxes_job(r : Strata.Blocks.Registry, i : Int, g : Strata.Body.Grid, vs : Float) : ShBoxing do ShBoxing(i, Authority.must(Task.async(fn () -> Bx.of_grid(r, g, vs)))) end
 
   doc "Register a shape set's templates as prototypes, four a variant: variant v turned r quarter turns is prototype `proto_index(base, v, r)`, where base is the index answered. A template too large to be a grid is registered as a single voxel of air."
   fn add_set(s : Shapes needs capture, ts : List(Strata.Template.Template)) : ((Shapes, Int) needs capture) do
@@ -154,7 +171,7 @@ mod Strata.Shapes do
     if !So.has(s.sh_chunks, k) do s
     else
       let es = So.get(s.sh_chunks, k)
-      { s with sh_chunks: So.remove(s.sh_chunks, k), sh_props: So.remove(s.sh_props, k),
+      { unboxed(s, es) with sh_chunks: So.remove(s.sh_chunks, k), sh_props: So.remove(s.sh_props, k),
                sh_where: List.fold_left(es, s.sh_where, fn (w, e) -> So.remove(w, id_key(st_id(e)))),
                sh_gone: List.fold_left(es, s.sh_gone, fn (g, e) -> Cons(st_id(e), g)), sh_count: s.sh_count - List.length(es) }
     end
@@ -168,7 +185,7 @@ mod Strata.Shapes do
       (rev, next) ->
         let es = List.reverse(rev)
         let laid = List.filter(es, st_settled)
-        { s0 with sh_check: List.fold_left(laid, s0.sh_check, fn (c, e) -> Cons(st_id(e), c)), sh_reach: List.fold_left(laid, s0.sh_reach, fn (r, e) -> fmax(r, span(st_shape(e)))),
+        { boxed(s0, es) with sh_check: List.fold_left(laid, s0.sh_check, fn (c, e) -> Cons(st_id(e), c)), sh_reach: List.fold_left(laid, s0.sh_reach, fn (r, e) -> fmax(r, span(st_shape(e)))),
                   sh_chunks: So.put(s0.sh_chunks, k, es), sh_props: So.put(s0.sh_props, k, props), sh_next: next, sh_count: s0.sh_count + List.length(es),
                   sh_where: List.fold_left(es, s0.sh_where, fn (w, e) -> So.put(w, id_key(st_id(e)), k)),
                   sh_fresh: List.fold_left(es, s0.sh_fresh, fn (f, e) -> Cons(st_id(e), f)) }
@@ -231,6 +248,308 @@ mod Strata.Shapes do
     end
   end
 
+  -- ── Boxes ────────────────────────────────────────────────────────────────
+  pfn proto_box_key(i : Int) : Strata.Coord.Key do Strata.Coord.key_at(i, 0, 0, 99) end
+  -- the chunks shape sp's box touches listed as changed
+  pfn touched(s : Shapes, sp : Strata.Shape.Shape) : Shapes do
+    match Shp.bounds(sp) do
+      (x0, y0, z0, x1, y1, z1) ->
+        let side = 32.0 *. s.sh_scale
+        let c = fn v -> fl(v /. side)
+        let list = fn set -> List.fold_left(List.range(c(x0), c(x1) + 1), set, fn (a, x) -> List.fold_left(List.range(c(y0), c(y1) + 1), a, fn (a2, y) -> List.fold_left(List.range(c(z0), c(z1) + 1), a2, fn (a3, z) -> So.put(a3, Strata.Coord.key(x, y, z), true))))
+        { s with sh_solid: list(s.sh_solid), sh_unmapped: list(s.sh_unmapped) }
+    end
+  end
+  pfn box_now(s : Shapes, id : Int, sp : Strata.Shape.Shape) : Shapes do touched({ s with sh_boxes: So.put(s.sh_boxes, id_key(id), Bx.of_shape(s.sh_reg, sp)) }, sp) end
+  -- shape [id]'s boxes asked of a worker, in place of any being worked out for it
+  pfn box_later(s : Shapes, id : Int, sp : Strata.Shape.Shape) : Shapes do
+    let r = s.sh_reg
+    let t = Authority.must(Task.async(fn () -> Bx.of_shape(r, sp)))
+    { s with sh_boxing: Cons(ShBoxing(id, t), List.filter(s.sh_boxing, fn j -> match j do ShBoxing(i, _) -> i != id end)) }
+  end
+  -- an instance about to be given its own grid keeps its prototype's boxes as its own meanwhile
+  pfn keeping(s : Shapes, e : ShStanding) : Shapes do
+    match e do
+      ShStanding(id, _, pi, sp) ->
+        if pi < 0 do s else { s with sh_boxes: So.put(s.sh_boxes, id_key(id), Bx.moved(So.get(s.sh_pboxes, proto_box_key(pi)), Shp.corner_x(sp), Shp.corner_y(sp), Shp.corner_z(sp))) } end
+    end
+  end
+  -- prototype i's boxes at hand, waited for if a worker still has them
+  pfn proto_boxed(s : Shapes, i : Int) : Shapes do
+    if So.has(s.sh_pboxes, proto_box_key(i)) do s
+    else
+      match List.find(s.sh_pjobs, fn j -> match j do ShBoxing(k, _) -> k == i end) do
+        None -> s
+        Some(ShBoxing(_, t)) ->
+          let b = match task_await(t) do
+              Ok(a) -> a
+              Err(_) -> Bx.none()
+            end
+          { s with sh_pboxes: So.put(s.sh_pboxes, proto_box_key(i), b), sh_pjobs: List.filter(s.sh_pjobs, fn j -> match j do ShBoxing(k, _) -> k != i end) }
+      end
+    end
+  end
+  -- entries that have just been stood: instances have their prototype's boxes at once, the others when a worker has them
+  pfn boxed(s : Shapes, es : List(ShStanding)) : Shapes do
+    List.fold_left(es, s, fn (a, e) -> match e do ShStanding(id, _, pi, sp) -> if pi >= 0 do touched(proto_boxed(a, pi), sp) else box_later(a, id, sp) end end)
+  end
+  pfn poll_boxes(s : Shapes, js : List(ShBoxing), still : List(ShBoxing)) : Shapes do
+    match js do
+      Nil -> { s with sh_boxing: List.reverse(still) }
+      Cons(ShBoxing(id, t), rest) ->
+        match task_poll(t) do
+          None -> poll_boxes(s, rest, Cons(ShBoxing(id, t), still))
+          Some(Ok(b)) ->
+            match shape(s, id) do
+              None -> poll_boxes(s, rest, still)
+              Some(sp) -> poll_boxes(touched({ s with sh_boxes: So.put(s.sh_boxes, id_key(id), b) }, sp), rest, still)
+            end
+          Some(Err(_)) -> poll_boxes({ s with sh_refused: s.sh_refused + 1 }, rest, still)
+        end
+    end
+  end
+  doc "How many shapes' boxes are still being worked out: carved ones, which keep their old boxes meanwhile, and carved or settled ones whose chunk has just come. `changed` (or `sync`) takes the finished ones."
+  fn boxing(s : Shapes needs capture) : Int do List.length(s.sh_boxing) end
+
+  -- the boxes of [a] moved by (x, y, z) that meet the box b, put in o from k on
+  pfn gather(a : NativeF32Arr, x : Float, y : Float, z : Float, b : (Float, Float, Float, Float, Float, Float), i : Int, n : Int, acc : (NativeF32Arr, Int)) : (NativeF32Arr, Int) do
+    if i >= n do acc
+    else
+      match b do
+        (x0, y0, z0, x1, y1, z1) ->
+          let o = 6 * i
+          -- (a walker's move asks this of every box of each shape it is near: one test at a time, and nothing made for a box that is clear)
+          if NativeArray.get_f32(a, o) +. x > x1 do gather(a, x, y, z, b, i + 1, n, acc)
+          else if NativeArray.get_f32(a, o + 3) +. x < x0 do gather(a, x, y, z, b, i + 1, n, acc)
+          else if NativeArray.get_f32(a, o + 2) +. z > z1 do gather(a, x, y, z, b, i + 1, n, acc)
+          else if NativeArray.get_f32(a, o + 5) +. z < z0 do gather(a, x, y, z, b, i + 1, n, acc)
+          else if NativeArray.get_f32(a, o + 1) +. y > y1 do gather(a, x, y, z, b, i + 1, n, acc)
+          else if NativeArray.get_f32(a, o + 4) +. y < y0 do gather(a, x, y, z, b, i + 1, n, acc)
+          else gather(a, x, y, z, b, i + 1, n, taken(acc, a, o, x, y, z)) end end end end end end
+      end
+    end
+  end
+  pfn taken(acc : (NativeF32Arr, Int), a : NativeF32Arr, from : Int, x : Float, y : Float, z : Float) : (NativeF32Arr, Int) do
+    match acc do
+      (o0, k) ->
+        let o = if 6 * k + 6 <= NativeArray.length_f32(o0) do o0 else room(NativeArray.make_f32(Strata.Size.of(12 * k + 96), 0.0), o0, 0, 6 * k) end
+        let g = fn (i, d) -> NativeArray.get_f32(a, from + i) +. d
+        (NativeArray.set_f32(NativeArray.set_f32(NativeArray.set_f32(NativeArray.set_f32(NativeArray.set_f32(NativeArray.set_f32(o, 6 * k, g(0, x)), 6 * k + 1, g(1, y)), 6 * k + 2, g(2, z)), 6 * k + 3, g(3, x)), 6 * k + 4, g(4, y)), 6 * k + 5, g(5, z)), k + 1)
+    end
+  end
+  pfn room(to : NativeF32Arr, from : NativeF32Arr, i : Int, n : Int) : NativeF32Arr do if i >= n do to else room(NativeArray.set_f32(to, i, NativeArray.get_f32(from, i)), from, i + 1, n) end end
+  pfn gather_of(s : Shapes, es : List(ShStanding), b : (Float, Float, Float, Float, Float, Float), acc : (NativeF32Arr, Int)) : (NativeF32Arr, Int) do
+    match es do
+      Nil -> acc
+      Cons(ShStanding(id, _, pi, sp), t) ->
+        match Shp.bounds(sp) do
+          (x0, y0, z0, x1, y1, z1) ->
+            -- (a cell can reach past the grid it is a cell of, by less than its side)
+            let c = s.sh_scale
+            if !boxes_meet(b, x0 -. c, y0 -. c, z0 -. c, x1 +. c, y1 +. c, z1 +. c) do gather_of(s, t, b, acc)
+            else if pi >= 0 do
+              let a = So.get(s.sh_pboxes, proto_box_key(pi))
+              gather_of(s, t, b, gather(a, x0, y0, z0, b, 0, Bx.count(a), acc))
+            else
+              let a = So.get(s.sh_boxes, id_key(id))
+              gather_of(s, t, b, gather(a, 0.0, 0.0, 0.0, b, 0, Bx.count(a), acc))
+            end end
+        end
+    end
+  end
+  -- over the chunks (ax..bx, ay..yb, az..bz), from (x, y, z) on
+  pfn gather_in(s : Shapes, b : (Float, Float, Float, Float, Float, Float), ax : Int, ay : Int, bx : Int, yb : Int, bz : Int, x : Int, y : Int, z : Int, acc : (NativeF32Arr, Int)) : (NativeF32Arr, Int) do
+    if z > bz do acc
+    else if y > yb do gather_in(s, b, ax, ay, bx, yb, bz, ax, ay, z + 1, acc)
+    else if x > bx do gather_in(s, b, ax, ay, bx, yb, bz, ax, y + 1, z, acc)
+    else gather_in(s, b, ax, ay, bx, yb, bz, x + 1, y, z, gather_of(s, So.get(s.sh_chunks, Strata.Coord.key(x, y, z)), b, acc)) end end end
+  end
+
+  doc "The boxes of the standing shapes that meet the box (x0, y0, z0) .. (x1, y1, z1), in metres, packed six 32-bit floats each, low x, y, z then high x, y, z (`Strata.ShapeBoxes`): what stops a walker there. A shape's boxes are coarser than its voxels, a quarter of a metre at best, and leave out what is not drawn opaque, such as leaves."
+  fn boxes_near(s : Shapes needs capture, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : NativeF32Arr needs capture do
+    if s.sh_count == 0 do Bx.none()
+    else
+      let side = 32.0 *. s.sh_scale
+      let r = s.sh_reach +. s.sh_scale
+      let at = fn v -> fl(v /. side)
+      let b = (x0, y0, z0, x1, y1, z1)
+      let far = (x1 -. x0) +. (y1 -. y0) +. (z1 -. z0) > 8.0 *. side
+      match (if far do List.fold_left(near_keys(s, x0 -. s.sh_scale, y0 -. s.sh_scale, z0 -. s.sh_scale, x1 +. s.sh_scale, y1 +. s.sh_scale, z1 +. s.sh_scale), (Bx.none(), 0), fn (acc, k) -> gather_of(s, So.get(s.sh_chunks, k), b, acc))
+          else gather_in(s, b, at(x0 -. r), at(y0 -. r), at(x1 +. r), at(y1 +. r), at(z1 +. r), at(x0 -. r), at(y0 -. r), at(z0 -. r), (Bx.none(), 0)) end) do
+        (o, n) -> if NativeArray.length_f32(o) == 6 * n do o else room(NativeArray.make_f32(Strata.Size.of(6 * n), 0.0), o, 0, 6 * n) end
+      end
+    end
+  end
+  doc "The chunks whose boxes changed since the last take. `Strata.Entities.shapes` empties it, as `Strata.Render.shapes` empties `take_drawn`."
+  fn take_solid(s : Shapes needs capture) : ((Shapes, List(Strata.Coord.Key)) needs capture) do
+    if So.size(s.sh_solid) == 0 do (s, Nil) else ({ s with sh_solid: So.empty(false) }, So.keys(s.sh_solid)) end
+  end
+  doc "Every chunk a standing shape's box touches."
+  fn solid_chunks(s : Shapes needs capture) : List(Strata.Coord.Key) needs capture do
+    So.keys((List.fold_left(So.keys(s.sh_chunks), { s with sh_solid: So.empty(false) }, fn (a, k) -> List.fold_left(So.get(s.sh_chunks, k), a, fn (a2, e) -> touched(a2, st_shape(e))))).sh_solid)
+  end
+  doc "The boxes of the standing shapes that touch chunk k, packed as `boxes_near` packs them: a box is among those of every chunk it touches."
+  fn chunk_boxes(s : Shapes needs capture, k : Strata.Coord.Key) : NativeF32Arr needs capture do
+    let side = 32.0 *. s.sh_scale
+    let x = int_to_float(Strata.Coord.kx(k)) *. side
+    let y = int_to_float(Strata.Coord.ky(k)) *. side
+    let z = int_to_float(Strata.Coord.kz(k)) *. side
+    boxes_near(s, x, y, z, x +. side, y +. side, z +. side)
+  end
+  doc "`boxes_near` for `Strata.Physics.drive_with` and `sweep_with`: the box as one value, the boxes ready to sweep against."
+  fn near(s : Shapes needs capture) : ((Float, Float, Float, Float, Float, Float) -> Strata.Query.Extra needs capture) do
+    fn b -> match b do (x0, y0, z0, x1, y1, z1) -> Strata.Query.boxes(boxes_near(s, x0, y0, z0, x1, y1, z1)) end
+  end
+
+  -- ── Blocked cells ────────────────────────────────────────────────────────
+  doc "How much of a world cell shapes' boxes must fill for `blocked` to hold of it."
+  fn blocked_share() : Float do 0.125 end
+  pfn cell_bit(x : Int, y : Int, z : Int) : Int do int_and(x, 31) + 32 * (int_and(z, 31) + 32 * int_and(y, 31)) end
+  -- chunk k's blocked cells from its boxes: none for a chunk they leave open
+  pfn map_chunk(s : Shapes, k : Strata.Coord.Key) : Shapes do
+    let a = chunk_boxes(s, k)
+    let n = Bx.count(a)
+    let x0 = Strata.Coord.kx(k) * 32
+    let y0 = Strata.Coord.ky(k) * 32
+    let z0 = Strata.Coord.kz(k) * 32
+    let bits = if n == 0 do NativeArray.make_u8(0, 0) else fill_boxes(a, 1.0 /. s.sh_scale, x0, y0, z0, 0, n, NativeArray.make_f32(32768, 0.0), NativeArray.make_u8(4096, 0), false) end
+    if NativeArray.length_u8(bits) == 0 do (if So.has(s.sh_blocked, k) do { s with sh_blocked: So.remove(s.sh_blocked, k) } else s end)
+    else { s with sh_blocked: So.put(s.sh_blocked, k, bits) } end
+  end
+  -- each box's share of each cell it meets added up in [sum], and a cell's bit set as it passes the share; no bits at all when none is set
+  pfn fill_boxes(a : NativeF32Arr, per : Float, x0 : Int, y0 : Int, z0 : Int, i : Int, n : Int, sum : NativeF32Arr, bits : NativeU8Arr, any : Bool) : NativeU8Arr do
+    if i >= n do (if any do bits else NativeArray.make_u8(0, 0) end)
+    else
+      let at = fn j -> NativeArray.get_f32(a, 6 * i + j) *. per
+      let lo = fn (v, c) -> Math.max_int(fl(v), c)
+      let hi = fn (v, c) -> Math.min_int(float_to_int(Math.ceil(v)) - 1, c + 31)
+      let ax = lo(at(0), x0)
+      let ay = lo(at(1), y0)
+      let az = lo(at(2), z0)
+      let ex = hi(at(3), x0)
+      let ey = hi(at(4), y0)
+      let ez = hi(at(5), z0)
+      if ex < ax || ey < ay || ez < az do fill_boxes(a, per, x0, y0, z0, i + 1, n, sum, bits, any)
+      else
+        match fill_cells(at(0), at(1), at(2), at(3), at(4), at(5), ax, ay, az, ex, ey, ez, ax, ay, az, sum, bits, any) do
+          (sum2, bits2, any2) -> fill_boxes(a, per, x0, y0, z0, i + 1, n, sum2, bits2, any2)
+        end
+      end
+    end
+  end
+  pfn fill_cells(bx0 : Float, by0 : Float, bz0 : Float, bx1 : Float, by1 : Float, bz1 : Float, ax : Int, ay : Int, az : Int, ex : Int, ey : Int, ez : Int, x : Int, y : Int, z : Int, sum : NativeF32Arr, bits : NativeU8Arr, any : Bool) : (NativeF32Arr, NativeU8Arr, Bool) do
+    if y > ey do (sum, bits, any)
+    else if z > ez do fill_cells(bx0, by0, bz0, bx1, by1, bz1, ax, ay, az, ex, ey, ez, ax, y + 1, az, sum, bits, any)
+    else if x > ex do fill_cells(bx0, by0, bz0, bx1, by1, bz1, ax, ay, az, ex, ey, ez, ax, y, z + 1, sum, bits, any)
+    else
+      let over = fn (lo, hi, c) -> fminf(hi, int_to_float(c + 1)) -. fmax(lo, int_to_float(c))
+      let b = cell_bit(x, y, z)
+      let v = NativeArray.get_f32(sum, b) +. over(bx0, bx1, x) *. over(by0, by1, y) *. over(bz0, bz1, z)
+      let full = v >= blocked_share() -. 0.0001
+      let bits2 = if full do NativeArray.set_u8(bits, b / 8, int_or(NativeArray.get_u8(bits, b / 8), int_shl(1, int_and(b, 7)))) else bits end
+      fill_cells(bx0, by0, bz0, bx1, by1, bz1, ax, ay, az, ex, ey, ez, x + 1, y, z, NativeArray.set_f32(sum, b, v), bits2, any || full)
+    end end end
+  end
+
+  doc "The shapes with the cells `blocked` answers for brought up to date: those of each chunk whose boxes changed since the last call are worked out again. Call it before planning paths, each frame or only then."
+  fn mapped(s : Shapes needs capture) : (Shapes needs capture) needs capture do
+    if So.size(s.sh_unmapped) == 0 do s
+    else List.fold_left(So.keys(s.sh_unmapped), { s with sh_unmapped: So.empty(false) }, fn (a, k) -> map_chunk(a, k)) end
+  end
+  doc "Is world cell (x, y, z) blocked by standing shapes: do their boxes fill at least `blocked_share()` of it? As of the last `mapped`. What `Strata.Nav.find_past` and its like take; one look in a table a question."
+  fn blocked(s : Shapes needs capture) : (Int -> Int -> Int -> Bool needs capture) do
+    let cells = s.sh_blocked
+    fn (x, y, z) ->
+      let bits = So.get(cells, Strata.Coord.key(floor32(x), floor32(y), floor32(z)))
+      if NativeArray.length_u8(bits) == 0 do false
+      else
+        let b = cell_bit(x, y, z)
+        int_and(NativeArray.get_u8(bits, b / 8), int_shl(1, int_and(b, 7))) != 0
+      end
+  end
+  pfn floor32(v : Int) : Int do if v >= 0 do v / 32 else 0 - ((31 - v) / 32) end end
+
+  doc "Move a box centred at (x, y, z) with half extents (hx, hy, hz) by (dx, dy, dz) metres against world w and the standing shapes together, one axis at a time, by `Strata.Query.sweep`'s rule: on each axis the nearest face stops it, a voxel's or a shape's box's. A shape it already overlaps does not stop it."
+  fn sweep(s : Shapes needs capture, w : Strata.World.World needs capture2, x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float, dx : Float, dy : Float, dz : Float) : Strata.Query.Swept needs capture do
+    let e = 0.01 *. s.sh_scale
+    let lo = fn (c, h, d) -> c -. h -. e +. fminf(d, 0.0)
+    let hi = fn (c, h, d) -> c +. h +. e +. fmax(d, 0.0)
+    Strata.Query.sweep_with(w, Strata.Query.boxes(boxes_near(s, lo(x, hx, dx), lo(y, hy, dy), lo(z, hz, dz), hi(x, hx, dx), hi(y, hy, dy), hi(z, hz, dz))), x, y, z, hx, hy, hz, dx, dy, dz)
+  end
+  doc "`sweep` against the bodies of physics p as well, as `Strata.Physics.sweep` has them."
+  fn sweep_all(s : Shapes needs capture, p : Strata.Physics.Physics, w : Strata.World.World needs capture2, x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float, dx : Float, dy : Float, dz : Float) : Strata.Query.Swept needs capture do
+    Strata.Physics.sweep_with(p, w, near(s), x, y, z, hx, hy, hz, dx, dy, dz)
+  end
+  doc "`Strata.Physics.drive`, with the standing shapes in the way too."
+  fn drive(s : Shapes needs capture, p : Strata.Physics.Physics, w : Strata.World.World needs capture2, id : Int, vx : Float, vy : Float, vz : Float, dt : Float) : (Strata.Physics.Physics, Strata.Query.Swept) needs capture do
+    Strata.Physics.drive_with(p, w, near(s), id, vx, vy, vz, dt)
+  end
+
+  -- ── Where bodies move ────────────────────────────────────────────────────
+  doc "How many standing shapes `promote` gives physics at most."
+  fn most_promoted() : Int do 64 end
+  -- the corners of entry e's grid, kept
+  pfn cornered(s : Shapes, e : ShStanding) : (Shapes, NativeIntArr) do
+    match e do
+      ShStanding(id, _, pi, sp) ->
+        let key = if pi >= 0 do proto_box_key(pi) else id_key(id) end
+        if So.has(s.sh_corners, key) do (s, So.get(s.sh_corners, key))
+        else
+          let c = Bg.corners(s.sh_reg, Shp.grid(sp))
+          ({ s with sh_corners: So.put(s.sh_corners, key, c) }, c)
+        end
+    end
+  end
+  -- the square of the distance from the middle of box b to shape sp's box
+  pfn apart2(b : (Float, Float, Float, Float, Float, Float), sp : Strata.Shape.Shape) : Float do
+    match (b, Shp.bounds(sp)) do
+      ((ax, ay, az, bx, yb, bz), (x0, y0, z0, x1, y1, z1)) ->
+        let out = fn (c, lo, hi) -> if c < lo do lo -. c else if c > hi do c -. hi else 0.0 end end
+        let dx = out((ax +. bx) *. 0.5, x0, x1)
+        let dy = out((ay +. yb) *. 0.5, y0, y1)
+        let dz = out((az +. bz) *. 0.5, z0, z1)
+        dx *. dx +. dy *. dy +. dz *. dz
+    end
+  end
+  -- the entries that meet any of the boxes, each once, at its least distance
+  pfn beside(s : Shapes, rs : List((Float, Float, Float, Float, Float, Float))) : List((Float, ShStanding)) do
+    let found = List.fold_left(rs, So.empty((0.0, ShStanding(0, 0, 0, nothing()))), fn (acc, r) -> match r do
+      (x0, y0, z0, x1, y1, z1) ->
+        List.fold_left(near_keys(s, x0, y0, z0, x1, y1, z1), acc, fn (a, k) -> List.fold_left(So.get(s.sh_chunks, k), a, fn (a2, e) ->
+          if !meets(st_shape(e), r) do a2
+          else
+            let d = apart2(r, st_shape(e))
+            let key = id_key(st_id(e))
+            let was = if So.has(a2, key) do (match So.get(a2, key) do (d0, _) -> d0 end) else d +. 1.0 end
+            if d < was do So.put(a2, key, (d, e)) else a2 end
+          end))
+      end)
+    So.fold(found, Nil, fn (acc, _, v) -> Cons(v, acc))
+  end
+
+  doc "Put the standing shapes that moving bodies can reach in the way of physics p's next step: call it before every step (`Strata.Physics.begin`, `step`), after the frame's edits and cuts. Each shape that meets one of `Strata.Physics.reaches(p)` is a wall of that step, the nearest `most_promoted()` of them; past that, the far ones are passed through. The shape stays standing here and is drawn, cut and saved from here: physics has it for the one step, so nothing is left to take back (`Strata.Physics.with_stands`). Bodies asleep beside a shape that has been carved or has gone since the last call are woken. With nothing moving it does next to nothing."
+  fn promote(s : Shapes needs capture, p : Strata.Physics.Physics) : ((Shapes, Strata.Physics.Physics) needs capture) needs capture do
+    let p0 = Strata.Physics.wake_in(p, s.sh_stirred)
+    let s0 = if List.is_empty(s.sh_stirred) do s else { s with sh_stirred: Nil } end
+    let rs = if s.sh_count == 0 do Nil else Strata.Physics.reaches(p0) end
+    if List.is_empty(rs) do (s0, Strata.Physics.with_stands(p0, Nil))
+    else
+      let es = List.take(List.sort_by(beside(s0, rs), fn (a, b) -> match (a, b) do ((da, ea), (db, eb)) -> if da != db do da < db else st_id(ea) <= st_id(eb) end end), most_promoted())
+      match List.fold_left(es, (s0, Nil), fn (acc, de) -> match (acc, de) do ((a, out), (_, e)) -> with_wall(a, p0, e, out) end) do
+        (s1, walls) -> (s1, Strata.Physics.with_stands(p0, List.reverse(walls)))
+      end
+    end
+  end
+  pfn with_wall(s : Shapes, p : Strata.Physics.Physics, e : ShStanding, out : List(Strata.Physics.Rigid)) : (Shapes, List(Strata.Physics.Rigid)) do
+    match cornered(s, e) do
+      (s1, c) ->
+        match Strata.Physics.stand_in(p, st_shape(e), c) do
+          Some(r) -> (s1, Cons(r, out))
+          None -> (s1, out)
+        end
+    end
+  end
+
   -- ── Rays ─────────────────────────────────────────────────────────────────
   pfn fminf(a : Float, b : Float) : Float do if a < b do a else b end end
 
@@ -285,11 +604,16 @@ mod Strata.Shapes do
   -- what a carve or an unrooting did: the shapes, the loose parts so far, voxels taken, crumbs dropped
   type ShCut = ShCut(Shapes, List(Strata.Shape.Shape), Int, Int)
 
+  -- what a shape's boxes were is out of date: forgotten, and the chunks it reaches listed
+  pfn unboxed(s : Shapes, es : List(ShStanding)) : Shapes do
+    List.fold_left(es, s, fn (a, e) -> touched({ a with sh_boxes: So.remove(a.sh_boxes, id_key(st_id(e))), sh_corners: So.remove(a.sh_corners, id_key(st_id(e))), sh_boxing: List.filter(a.sh_boxing, fn j -> match j do ShBoxing(i, _) -> i != st_id(e) end) }, st_shape(e)))
+  end
+
   -- entry e of chunk k taken out, and remembered as gone (a settled one is forgotten)
   pfn leave(s : Shapes, k : Strata.Coord.Key, e : ShStanding) : Shapes do
     match e do
       ShStanding(id, hash, pr, _) ->
-        let s1 = { s with sh_chunks: So.put(s.sh_chunks, k, List.filter(So.get(s.sh_chunks, k), fn x -> st_id(x) != id)), sh_where: So.remove(s.sh_where, id_key(id)), sh_gone: Cons(id, s.sh_gone), sh_count: s.sh_count - 1 }
+        let s1 = { unboxed(s, Cons(e, Nil)) with sh_chunks: So.put(s.sh_chunks, k, List.filter(So.get(s.sh_chunks, k), fn x -> st_id(x) != id)), sh_where: So.remove(s.sh_where, id_key(id)), sh_gone: Cons(id, s.sh_gone), sh_count: s.sh_count - 1, sh_stirred: Cons(Shp.bounds(st_shape(e)), s.sh_stirred) }
         if pr == -2 do forget(s1, k, hash) else remember(s1, k, ShGone(hash)) end
     end
   end
@@ -302,7 +626,8 @@ mod Strata.Shapes do
         let own = if pr == -2 do -2 else -1 end
         match Shp.standing(parted) do
           Some(st) ->
-            let s1 = { s with sh_chunks: So.put(s.sh_chunks, k, List.map(es, fn x -> if st_id(x) == id do ShStanding(id, hash, own, st) else x end)), sh_fresh: Cons(id, s.sh_fresh) }
+            -- (it keeps the boxes it had until its new ones are worked out)
+            let s1 = { box_later(keeping(s, e), id, st) with sh_chunks: So.put(s.sh_chunks, k, List.map(es, fn x -> if st_id(x) == id do ShStanding(id, hash, own, st) else x end)), sh_fresh: Cons(id, s.sh_fresh), sh_corners: So.remove(s.sh_corners, id_key(id)), sh_stirred: Cons(Shp.bounds(st_shape(e)), s.sh_stirred) }
             remember(s1, k, if own == -2 do ShSettled(hash, st) else ShCarved(hash, Shp.grid(st), Shp.voxel(st)) end)
           None -> leave(s, k, e)
         end
@@ -448,7 +773,7 @@ mod Strata.Shapes do
     let h = last_settled(s, k) + 1
     let s1 = { s with sh_chunks: So.put(s.sh_chunks, k, List.append(So.get(s.sh_chunks, k), Cons(ShStanding(id, h, -2, sp), Nil))), sh_where: So.put(s.sh_where, id_key(id), k), sh_next: id + 1,
                       sh_count: s.sh_count + 1, sh_fresh: Cons(id, s.sh_fresh), sh_reach: fmax(s.sh_reach, span(sp)) }
-    remember(s1, k, ShSettled(h, sp))
+    remember(box_now(s1, id, sp), k, ShSettled(h, sp))
   end
   pfn settle_on(s : Shapes, p : Strata.Physics.Physics, w : Strata.World.World, ids : List(Int)) : (Shapes, Strata.Physics.Physics) do
     match List.fold_left(ids, (s, p, Nil), fn (acc, id) -> settle_one(acc, Some(w), id)) do
@@ -467,6 +792,7 @@ mod Strata.Shapes do
     match List.fold_left(ids, (s, p, Nil), fn (acc, id) -> settle_one(acc, None, id)) do (s2, p2, _) -> (s2, p2) end
   end
 
+  pfn meets(sp : Strata.Shape.Shape, b : (Float, Float, Float, Float, Float, Float)) : Bool do match Shp.bounds(sp) do (x0, y0, z0, x1, y1, z1) -> boxes_meet(b, x0, y0, z0, x1, y1, z1) end end
   pfn boxes_meet(b : (Float, Float, Float, Float, Float, Float), x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : Bool do
     match b do (a0, b0, c0, a1, b1, c1) -> a0 <= x1 && a1 >= x0 && b0 <= y1 && b1 >= y0 && c0 <= z1 && c1 >= z0 end
   end
@@ -553,7 +879,8 @@ mod Strata.Shapes do
     let seed = Strata.World.seed(w)
     let s1 = List.fold_left(dropped, s, fn (acc, k) -> if So.has(acc.sh_asked, k) do { drop_chunk(acc, k) with sh_asked: So.remove(acc.sh_asked, k) } else acc end)
     let s2 = List.fold_left(loaded, s1, fn (acc, k) -> ask(acc, g, seed, k))
-    poll(s2, s2.sh_jobs, Nil)
+    let s3 = poll(s2, s2.sh_jobs, Nil)
+    if List.is_empty(s3.sh_boxing) do s3 else poll_boxes(s3, s3.sh_boxing, Nil) end
   end
 
   doc "As `changed`, the lists taken from stream st as its reader \"shapes\", so it takes nothing from `Strata.Entities.blocks` or the game. For the one Shapes kept in step with st: a second would share the reader (give it a reader of its own through `Strata.Stream.take_changed_for` and `changed`), and one opened in the place of another needs `Strata.Stream.drop_reader(st, \"shapes\")` first."

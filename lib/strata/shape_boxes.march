@@ -1,0 +1,217 @@
+-- ShapeBoxes — what a walker meets of a fine shape: a few boxes lined up
+-- with the world in place of thousands of voxels
+-- (docs/2026-12-31-props-solid-design.md, section 1).
+--
+-- Only voxels that collide and are drawn opaque count, so a crown of leaves
+-- (cut out, seen through) can be pushed through and its branches cannot.
+-- They are grouped into cells of a quarter of a metre, or of one voxel where
+-- voxels are larger; a cell at least half full is full; full cells are merged
+-- greedily, along x, then z, then y. Past 64 boxes the cells are doubled and
+-- it is done again.
+--
+-- Boxes are packed six 32-bit floats each, low x, y, z then high x, y, z, in
+-- metres: what `Strata.Query.sweep_with` and the entity kernel read, so both
+-- see the very same numbers.
+mod Strata.ShapeBoxes do
+
+  alias Strata.Body as Bg
+  alias Strata.Shape as Shp
+  alias Strata.Math.Quat as Qt
+
+  doc "The most boxes one shape has."
+  fn most() : Int do 64 end
+  doc "The side of a cell in metres, unless the voxels are larger."
+  fn cell_size() : Float do 0.25 end
+
+  pfn fl(v : Float) : Int do float_to_int(Math.floor(v)) end
+
+  -- ── Cells ────────────────────────────────────────────────────────────────
+  -- 1 for each voxel that stops a walker
+  pfn stops_go(r : Strata.Blocks.Registry, ids : NativeI32Arr, out : NativeU8Arr, i : Int, n : Int, last : Int, was : Int) : NativeU8Arr do
+    if i >= n do out
+    else
+      let id = NativeArray.get_i32(ids, i)
+      if id == 0 do stops_go(r, ids, out, i + 1, n, last, was)
+      else
+        let v = if id == last do was else (if Strata.Blocks.collides(r, id) do (if Strata.Blocks.is_solid_opaque(r, id) do 1 else 0 end) else 0 end) end
+        stops_go(r, ids, if v == 1 do NativeArray.set_u8(out, i, 1) else out end, i + 1, n, id, v)
+      end
+    end
+  end
+  pfn stops(r : Strata.Blocks.Registry, g : Strata.Body.Grid) : NativeU8Arr do
+    let n = Bg.size_x(g) * Bg.size_y(g) * Bg.size_z(g)
+    stops_go(r, Bg.ids(g), NativeArray.make_u8(Strata.Size.of(n), 0), 0, n, 0, 0)
+  end
+
+  -- cells nx * ny * nz, 1 where full
+  type ShCells = ShCells(NativeU8Arr, Int, Int, Int)
+
+  pfn count_go(s : NativeU8Arr, sx : Int, sy : Int, k : Int, nx : Int, ny : Int, out : NativeIntArr, i : Int, n : Int) : NativeIntArr do
+    if i >= n do out
+    else if NativeArray.get_u8(s, i) == 0 do count_go(s, sx, sy, k, nx, ny, out, i + 1, n)
+    else
+      let c = (i % sx) / k + nx * (((i / sx) % sy) / k + ny * ((i / (sx * sy)) / k))
+      count_go(s, sx, sy, k, nx, ny, NativeArray.set_int(out, c, NativeArray.get_int(out, c) + 1), i + 1, n)
+    end end
+  end
+  pfn full_go(c : NativeIntArr, half : Int, out : NativeU8Arr, i : Int, n : Int) : NativeU8Arr do
+    if i >= n do out else full_go(c, half, if 2 * NativeArray.get_int(c, i) >= half do NativeArray.set_u8(out, i, 1) else out end, i + 1, n) end
+  end
+  -- the grid's voxels in cells of k voxels a side from its low corner
+  pfn cells_of(s : NativeU8Arr, sx : Int, sy : Int, sz : Int, k : Int) : ShCells do
+    let nx = (sx + k - 1) / k
+    let ny = (sy + k - 1) / k
+    let nz = (sz + k - 1) / k
+    let n = nx * ny * nz
+    let c = count_go(s, sx, sy, k, nx, ny, NativeArray.make_int(Strata.Size.of(n), 0), 0, sx * sy * sz)
+    ShCells(full_go(c, k * k * k, NativeArray.make_u8(Strata.Size.of(n), 0), 0, n), nx, ny, nz)
+  end
+
+  -- ── Merging ──────────────────────────────────────────────────────────────
+  pfn row_x(a : NativeU8Arr, nx : Int, base : Int, x : Int) : Int do
+    if x >= nx do x else if NativeArray.get_u8(a, base + x) == 0 do x else row_x(a, nx, base, x + 1) end end
+  end
+  pfn all_x(a : NativeU8Arr, base : Int, x : Int, x1 : Int) : Bool do
+    if x >= x1 do true else if NativeArray.get_u8(a, base + x) == 0 do false else all_x(a, base, x + 1, x1) end end
+  end
+  pfn grow_z(a : NativeU8Arr, nx : Int, ny : Int, nz : Int, x0 : Int, x1 : Int, y : Int, z : Int) : Int do
+    if z >= nz do z else if all_x(a, nx * (y + ny * z), x0, x1) do grow_z(a, nx, ny, nz, x0, x1, y, z + 1) else z end end
+  end
+  pfn grow_y(a : NativeU8Arr, nx : Int, ny : Int, x0 : Int, x1 : Int, z0 : Int, z1 : Int, y : Int) : Int do
+    if y >= ny do y else if grow_z(a, nx, ny, z1, x0, x1, y, z0) == z1 do grow_y(a, nx, ny, x0, x1, z0, z1, y + 1) else y end end
+  end
+  pfn blank(a : NativeU8Arr, nx : Int, ny : Int, x0 : Int, x1 : Int, y1 : Int, z0 : Int, z1 : Int, x : Int, y : Int, z : Int) : NativeU8Arr do
+    if y >= y1 do a
+    else if z >= z1 do blank(a, nx, ny, x0, x1, y1, z0, z1, x0, y + 1, z0)
+    else if x >= x1 do blank(a, nx, ny, x0, x1, y1, z0, z1, x0, y, z + 1)
+    else blank(NativeArray.set_u8(a, x + nx * (y + ny * z), 0), nx, ny, x0, x1, y1, z0, z1, x + 1, y, z) end end end
+  end
+  -- the merged boxes in cells, last first, and how many; stops past [cap]
+  pfn merge(a : NativeU8Arr, nx : Int, ny : Int, nz : Int, i : Int, cap : Int, acc : List((Int, Int, Int, Int, Int, Int)), n : Int) : (List((Int, Int, Int, Int, Int, Int)), Int) do
+    if i >= nx * ny * nz || n > cap do (acc, n)
+    else if NativeArray.get_u8(a, i) == 0 do merge(a, nx, ny, nz, i + 1, cap, acc, n)
+    else
+      let x0 = i % nx
+      let y0 = (i / nx) % ny
+      let z0 = i / (nx * ny)
+      let x1 = row_x(a, nx, nx * (y0 + ny * z0), x0)
+      let z1 = grow_z(a, nx, ny, nz, x0, x1, y0, z0 + 1)
+      let y1 = grow_y(a, nx, ny, x0, x1, z0, z1, y0 + 1)
+      merge(blank(a, nx, ny, x0, x1, y1, z0, z1, x0, y0, z0), nx, ny, nz, i + 1, cap, Cons((x0, y0, z0, x1, y1, z1), acc), n + 1)
+    end end
+  end
+
+  pfn put6(o : NativeF32Arr, k : Int, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : NativeF32Arr do
+    NativeArray.set_f32(NativeArray.set_f32(NativeArray.set_f32(NativeArray.set_f32(NativeArray.set_f32(NativeArray.set_f32(o, k * 6, x0), k * 6 + 1, y0), k * 6 + 2, z0), k * 6 + 3, x1), k * 6 + 4, y1), k * 6 + 5, z1)
+  end
+  -- boxes in cells of c metres from cell (ax, ay, az), packed
+  pfn packed(bs : List((Int, Int, Int, Int, Int, Int)), c : Float, ax : Int, ay : Int, az : Int, o : NativeF32Arr, k : Int) : NativeF32Arr do
+    match bs do
+      Nil -> o
+      Cons((x0, y0, z0, x1, y1, z1), t) ->
+        let at = fn (v, a) -> int_to_float(v + a) *. c
+        packed(t, c, ax, ay, az, put6(o, k, at(x0, ax), at(y0, ay), at(z0, az), at(x1, ax), at(y1, ay), at(z1, az)), k + 1)
+    end
+  end
+
+  doc "How many boxes are packed in [a]."
+  fn count(a : NativeF32Arr) : Int do NativeArray.length_f32(a) / 6 end
+  doc "No boxes."
+  fn none() : NativeF32Arr do NativeArray.make_f32(0, 0.0) end
+
+  -- ── Shapes ───────────────────────────────────────────────────────────────
+  -- voxels of vs metres to a cell
+  pfn cell_voxels(vs : Float) : Int do
+    let k = fl(cell_size() /. vs +. 0.5)
+    if k < 1 do 1 else k end
+  end
+  pfn grid_try(s : NativeU8Arr, sx : Int, sy : Int, sz : Int, vs : Float, k : Int) : NativeF32Arr do
+    match cells_of(s, sx, sy, sz, k) do
+      ShCells(a, nx, ny, nz) ->
+        match merge(a, nx, ny, nz, 0, most(), Nil, 0) do
+          (bs, n) ->
+            if n > most() do grid_try(s, sx, sy, sz, vs, 2 * k)
+            else packed(bs, int_to_float(k) *. vs, 0, 0, 0, NativeArray.make_f32(Strata.Size.of(6 * n), 0.0), 0) end
+        end
+    end
+  end
+  doc "The boxes of grid g, [vs] metres a voxel, from its low corner: a prototype's, which stand wherever an instance of it does."
+  fn of_grid(r : Strata.Blocks.Registry, g : Strata.Body.Grid, vs : Float) : NativeF32Arr do
+    if vs <= 0.0 do none() else grid_try(stops(r, g), Bg.size_x(g), Bg.size_y(g), Bg.size_z(g), vs, cell_voxels(vs)) end
+  end
+
+  pfn moved_go(a : NativeF32Arr, x : Float, y : Float, z : Float, o : NativeF32Arr, i : Int, n : Int) : NativeF32Arr do
+    if i >= n do o
+    else
+      let d = if i % 3 == 0 do x else if i % 3 == 1 do y else z end end
+      moved_go(a, x, y, z, NativeArray.set_f32(o, i, NativeArray.get_f32(a, i) +. d), i + 1, n)
+    end
+  end
+  doc "Boxes [a] moved by (x, y, z) metres."
+  fn moved(a : NativeF32Arr, x : Float, y : Float, z : Float) : NativeF32Arr do
+    let n = NativeArray.length_f32(a)
+    moved_go(a, x, y, z, NativeArray.make_f32(Strata.Size.of(n), 0.0), 0, n)
+  end
+
+  -- the low corner of a turned grid, and a step of one voxel along each of its axes, in metres
+  type ShFrame = ShFrame(Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float)
+  pfn frame_of(sp : Strata.Shape.Shape) : ShFrame do
+    let cx = Shp.corner_x(sp)
+    let cy = Shp.corner_y(sp)
+    let cz = Shp.corner_z(sp)
+    match (Shp.point(sp, 1.0, 0.0, 0.0), Shp.point(sp, 0.0, 1.0, 0.0), Shp.point(sp, 0.0, 0.0, 1.0)) do
+      ((a, b, c), (d, e, f), (g, h, i)) -> ShFrame(cx, cy, cz, a -. cx, b -. cy, c -. cz, d -. cx, e -. cy, f -. cz, g -. cx, h -. cy, i -. cz)
+    end
+  end
+  -- eight points of voxel (x, y, z), a quarter of its side in from its faces, each counted in the cell it lies in
+  pfn eight(fr : ShFrame, c : Float, ax : Int, ay : Int, az : Int, nx : Int, ny : Int, x : Float, y : Float, z : Float, out : NativeIntArr, i : Int) : NativeIntArr do
+    if i >= 8 do out
+    else
+      match fr do
+        ShFrame(cx, cy, cz, a, b, d, e, f, g, h, k, l) ->
+          let u = if int_and(i, 1) == 0 do x +. 0.25 else x +. 0.75 end
+          let v = if int_and(i, 2) == 0 do y +. 0.25 else y +. 0.75 end
+          let w = if int_and(i, 4) == 0 do z +. 0.25 else z +. 0.75 end
+          let at = fl((cx +. u *. a +. v *. e +. w *. h) /. c) - ax + nx * (fl((cy +. u *. b +. v *. f +. w *. k) /. c) - ay + ny * (fl((cz +. u *. d +. v *. g +. w *. l) /. c) - az))
+          eight(fr, c, ax, ay, az, nx, ny, x, y, z, NativeArray.set_int(out, at, NativeArray.get_int(out, at) + 1), i + 1)
+      end
+    end
+  end
+  pfn sample_go(s : NativeU8Arr, sx : Int, sy : Int, fr : ShFrame, c : Float, ax : Int, ay : Int, az : Int, nx : Int, ny : Int, out : NativeIntArr, i : Int, n : Int) : NativeIntArr do
+    if i >= n do out
+    else if NativeArray.get_u8(s, i) == 0 do sample_go(s, sx, sy, fr, c, ax, ay, az, nx, ny, out, i + 1, n)
+    else sample_go(s, sx, sy, fr, c, ax, ay, az, nx, ny, eight(fr, c, ax, ay, az, nx, ny, int_to_float(i % sx), int_to_float((i / sx) % sy), int_to_float(i / (sx * sy)), out, 0), i + 1, n) end end
+  end
+  -- a turned shape's voxels in the world's own cells of c metres
+  pfn turned_try(s : NativeU8Arr, sp : Strata.Shape.Shape, fr : ShFrame, c : Float) : NativeF32Arr do
+    let g = Shp.grid(sp)
+    match Shp.bounds(sp) do
+      (x0, y0, z0, x1, y1, z1) ->
+        let ax = fl(x0 /. c)
+        let ay = fl(y0 /. c)
+        let az = fl(z0 /. c)
+        let nx = fl(x1 /. c) - ax + 1
+        let ny = fl(y1 /. c) - ay + 1
+        let nz = fl(z1 /. c) - az + 1
+        let n = nx * ny * nz
+        let found = sample_go(s, Bg.size_x(g), Bg.size_y(g), fr, c, ax, ay, az, nx, ny, NativeArray.make_int(Strata.Size.of(n), 0), 0, Bg.size_x(g) * Bg.size_y(g) * Bg.size_z(g))
+        -- as many points as a full cell of them has
+        let k3 = c /. Shp.voxel(sp)
+        let whole = fl(8.0 *. k3 *. k3 *. k3 +. 0.5)
+        match merge(full_go(found, whole, NativeArray.make_u8(Strata.Size.of(n), 0), 0, n), nx, ny, nz, 0, most(), Nil, 0) do
+          (bs, k) ->
+            if k > most() do turned_try(s, sp, fr, 2.0 *. c)
+            else packed(bs, c, ax, ay, az, NativeArray.make_f32(Strata.Size.of(6 * k), 0.0), 0) end
+        end
+    end
+  end
+  pfn upright(q : Strata.Math.Quat.Quat) : Bool do Qt.x(q) == 0.0 && Qt.y(q) == 0.0 && Qt.z(q) == 0.0 end
+
+  doc "The boxes of shape sp where it is, in world metres. A shape that is turned, as one that fell and settled is, has its grid sampled in cells lined up with the world: a cell half full of it is full."
+  fn of_shape(r : Strata.Blocks.Registry, sp : Strata.Shape.Shape) : NativeF32Arr do
+    let vs = Shp.voxel(sp)
+    if vs <= 0.0 do none()
+    else if upright(Shp.rotation(sp)) do moved(of_grid(r, Shp.grid(sp), vs), Shp.corner_x(sp), Shp.corner_y(sp), Shp.corner_z(sp))
+    else turned_try(stops(r, Shp.grid(sp)), sp, frame_of(sp), if vs > cell_size() do vs else cell_size() end) end end
+  end
+end
