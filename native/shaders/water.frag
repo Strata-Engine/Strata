@@ -202,7 +202,7 @@ void main() {
     // Data overlays use the translucent pass but bypass water lighting and history.
     uint overlay = v_w1 >> 24;
     bool ocean = overlay == 249u && face == 0u;
-    uint mask = ocean ? v_face >> 4 : 0u;
+    uint mask = ocean ? (v_face >> 4) & 15u : 0u;
     bool inlet = mask != 0u;
     float sheltered = inlet ? shelter_weight(mask) : 0.0;
     float exposed = 1.0 - sheltered;
@@ -394,7 +394,9 @@ void main() {
         if (all(greaterThan(at, movers.boxes[2 * b].xyz)) && all(lessThan(at, movers.boxes[2 * b + 1].xyz))) settling = true;
     bool now = !have || settling || (((px.x >> 3) & 1) + 2 * ((px.y >> 3) & 1)) == (frame & 3);
     // one ray at the sun's centre
-    float sun_mem = u.light.x < 2.0 || far ? 1.0 : (now ? sun_visible(at, n, u.sun.xyz) : old.a);
+    bool far_flat = far && !far_on();      // no far map: a far surface casts no rays
+    int level = int(v_face >> 8);
+    float sun_mem = u.light.x < 2.0 || far_flat ? 1.0 : (now ? (far ? far_sun(at, n, level, u.sun.xyz) : sun_visible(at, n, u.sun.xyz)) : old.a);
     // figures move every frame: their shadow is never remembered
     float sun_vis = sun_mem;
     if (u.fshadow.x > 0.5 && sun_vis > 0.0) sun_vis = min(sun_vis, fig_shadow(v_world, n));
@@ -421,9 +423,9 @@ void main() {
             if (u.sun_color.w > 0.5) {
                 vec3 facing = sign(dot(n, toward_eye)) * n;
                 vec3 direction = mirror_dir(toward_eye, m, facing);
-                if (far || sky_reflection >= 1.0) mirror = sky_color(direction);
+                if (far_flat || sky_reflection >= 1.0) mirror = sky_color(direction);
                 else if (now) {
-                    mirror = reflected(at + facing * 0.02, direction, int(floor(at.y - 0.001)));
+                    mirror = far ? far_mirror(at + facing * float(1 << level), direction, level, 0.0) : reflected(at + facing * 0.02, direction, int(floor(at.y - 0.001)));
                     if (sky_reflection > 0.0) mirror = mix(mirror, sky_color(direction), sky_reflection);
                 } else mirror = old.rgb;
                 col = mix(col, mirror, share);

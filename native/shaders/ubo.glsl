@@ -36,6 +36,7 @@ layout(set = 0, binding = 0) uniform U {
     vec4 sea_fgrid;     // its cells across and down (x 0: no field), zw its deep-water direction (unit)
     vec4 rain_meta;  // sv_set_rain_cells: x how many cells, y the rain falling everywhere 0..1, z 1 when rain is local (else u.weather.w and .y hold everywhere)
     vec4 rain_cells[16]; // two a cell: (x, z, radius m, rain 0..1), (trail x, z: back along its path, m; 0, 0)
+    vec4 far;        // the far map (sv_set_far_map, sv_set_far_light): x its levels (0: off), y its size in chunks, z 1 to draw the map itself
 } u;
 
 // The cutaway: is the surface at p (metres) hidden this frame? Above the

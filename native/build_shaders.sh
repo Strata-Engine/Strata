@@ -15,6 +15,8 @@ build_named() { # generated symbol, file, then shared files
   {
     echo "#version 460"
     if [ "$name" = strata_quad_batch_vert ]; then echo "#define STRATA_BATCHED_QUADS"; fi
+    # the far map is read by texelFetch alone, through no sampler: a stage may hold few of those
+    case " $* " in *" far.glsl "*) echo "#extension GL_EXT_samplerless_texture_functions : require";; esac
     if [ "$name" = strata_collide_comp ]; then echo "#define STRATA_TRACE_WORLD_ONLY"; fi
     cat shaders/ubo.glsl
     for inc in "$@"; do cat "shaders/$inc"; done
@@ -38,12 +40,12 @@ build figure.vert figquad.glsl
 build figure_shadow.vert figquad.glsl
 build fullscreen.vert
 build gbuffer.frag tiles.glsl
-build gather.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl sky.glsl
-build light.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl sky.glsl reflect.glsl
+build gather.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl
+build light.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl reflect.glsl
 build composite.frag
-build water.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl sky.glsl reflect.glsl
-build particle.vert fx.glsl tiles.glsl trace.glsl sky.glsl
-build particle.frag fx.glsl tiles.glsl trace.glsl sky.glsl
+build water.frag shade.glsl tiles.glsl gbuf.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl reflect.glsl
+build particle.vert fx.glsl tiles.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl
+build particle.frag fx.glsl tiles.glsl trace.glsl far.glsl far_walk.glsl far_ray.glsl sky.glsl
 build ui.vert
 build ui.frag tiles.glsl
 build overlay.vert
@@ -52,4 +54,4 @@ cp "$OUT" strata_shaders.h
 # strata_vk.c carries a stamp of the header, so a shader-only change still
 # changes the C source forge looks at
 stamp=$(shasum strata_shaders.h | cut -c1-16)
-sed -i '' "s/^#define STRATA_SHADERS_STAMP .*/#define STRATA_SHADERS_STAMP \"$stamp\"/" strata_vk.c
+sed -i.bak "s/^#define STRATA_SHADERS_STAMP .*/#define STRATA_SHADERS_STAMP \"$stamp\"/" strata_vk.c && rm strata_vk.c.bak

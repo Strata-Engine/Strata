@@ -33,8 +33,11 @@
 - Light from a small lamp takes several seconds to stop shimmering.
 - A reflection shows surfaces lit by the sun and a flat sky term, without
   their own highlights or sky light, and misses thin things far away.
-- The far field is lit without rays: no shadows, sky light or reflections
-  past the near chunks. Where two levels meet the ground can step by one
+- Without `Strata.Render.set_far_light` the far field is lit without rays.
+  With it, far light comes from a height map: everything under a far arch,
+  tree or floating island is in shade, far surfaces take no light from lamps,
+  and a reflected far hill has its blocks' mean colours and no shadows. The
+  map takes about 2 MB a level at radius 10. Where two levels meet the ground can step by one
   coarse voxel; the levels meet on whole coarse chunks.
 - Translucent quads are in the right order inside a chunk and between
   chunks, and a pane blends once. A see-through body in a chunk that also

@@ -43,6 +43,11 @@ were drawn by the distance of their centres, which can put a far one in front.
 They are now compared by the cells that hold them, coarsest first
 (`native/strata_order.h`). Pictures with one level near the eye are unchanged.
 
+**Light in the far field.** `Strata.Render.set_far_light(radius, top)` keeps a
+height map of every level, so hills shade far and near ground, far valleys are
+darker than ridges, and water and wet ground reflect far hills. Off until
+called. In the viewer, `STRATA_FAR_LIGHT=1`; 2 draws the map.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,

@@ -124,11 +124,12 @@ vec3 sun_toward(vec2 r) {
 }
 
 // How much of the sun a point (voxel units) on a face with normal n sees
-// along [toward]: 0 or 1.
+// along [toward]: 0 or 1. A ray that leaves the light volume goes on over the far map, when there is one.
 float sun_visible(vec3 at, vec3 n, vec3 toward) {
     if (dot(n, u.sun.xyz) <= 0.0) return 0.0;
     Hit h;
-    return trace(at + n * 0.02, toward, 384.0, false, h) ? 0.0 : 1.0;
+    vec3 from = at + n * 0.02;
+    return trace(from, toward, 384.0, false, h) || far_stops(from, toward, h.left) ? 0.0 : 1.0;
 }
 
 // How bright a fully emitting block is, against a sun of about 1.

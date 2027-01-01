@@ -40,7 +40,7 @@ layout(location = 0) out vec2 v_uv;           // in unit faces: 0..w, 0..h (corn
 layout(location = 4) out vec2 v_tex;          // texture coordinate: one tile per world voxel, image rows running downward
 layout(location = 1) out vec3 v_world;        // metres
 layout(location = 2) flat out uint v_w1;
-layout(location = 3) flat out uint v_face;        // 0..5; plus 8 for a chunk above level 0, lit without rays
+layout(location = 3) flat out uint v_face;        // 0..5; plus 8 for a chunk above level 0, lit without rays of the light volume; its level from bit 8
 layout(location = 5) flat out vec4 v_rot;        // the rotation of the body drawn; identity for the world
 layout(location = 6) out vec3 v_keep;            // the translucent pass: a fragment with a negative component is not drawn
 layout(location = 7) flat out vec2 v_size;        // the quad's width and height in its unit faces (an ocean quad interpolates its corner depths across them)
@@ -124,7 +124,7 @@ void main() {
     // and a grass side's dirt would brown the far hills
     uint w1t = ((ol.w & 255) > 0 && face >= 2u) ? ((w1 & 0xFFFF0000u) | blocks.top_of[w1 & 65535u]) : w1;
     v_w1 = fluid ? (w1t | (255u << 16)) : w1t;           // a fluid is not corner-shaded
-    v_face = face | ((ol.w & 255) > 0 ? 8u : 0u) | (shelter << 4);
+    v_face = face | ((ol.w & 255) > 0 ? 8u : 0u) | (shelter << 4) | (uint(min(ol.w & 255, 8)) << 8);
     gl_Position = to_clip(u.vp * vec4(world, 1.0));
     v_keep = vec3(1.0);
     if ((pc.flags & 4u) != 0u) {

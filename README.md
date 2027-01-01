@@ -358,7 +358,8 @@ and each guide's own limits. The ones a game meets first:
 - Strata needs March `main`; forge does not build a dependency's C sources,
   so a game lists them (above).
 - The lighting reaches only as far as the loaded chunks, with one bounce; the
-  far field is lit without rays.
+  far field is lit without rays unless a game asks for
+  `Strata.Render.set_far_light`.
 - Water has no pressure and moves only in loaded chunks.
 - A store survives the game crashing, not the machine losing power (GAPS S49).
 - Generating an island chunk costs about 3.7 ms of CPU against a 1 ms target,
