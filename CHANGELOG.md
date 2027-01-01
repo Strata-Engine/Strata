@@ -17,6 +17,8 @@ its saves from before are refused. `LdGround`, `LdShape`, `LdWays` and
 each with its own village names, gift and soldier. The land decides who lives
 where, and a god has the people it wakes among. A village keeps its people
 when it is taken.
+Stone Age buildings, wells, bridges, walls and dress differ by people; two of
+the four still borrow their shapes from the others.
 
 **Text after a window is opened again.** A game that closed its window and
 opened another drew no text in the second one. It does now.

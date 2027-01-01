@@ -129,6 +129,13 @@ among the people of the nearest such village.
 | Sumari | richer fields | net thrower: holds leviathans, brings riders down |
 | Oruk | grows faster | horse archer: shoots from the saddle, weak when caught |
 
+`lib/build.march` paints what each people builds: a table says what it builds
+with and which shapes it takes, and the painters share their parts. It covers
+the Stone Age, and wells, bridges and walls in every age. Later ages look the
+same for all so far, and Sumari and Oruk borrow Ixim's and Ashkar's shapes.
+`STRATA_SHOW=8` stands one of every building out to look at, and `=9` the
+soldiers.
+
 A village keeps its people whoever rules it, and only they can train their own
 soldier, from the Bronze age on. So which village to take is a choice, and a
 god with many peoples has a richer army. The gift goes by the god's own
