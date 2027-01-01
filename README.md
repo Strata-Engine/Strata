@@ -95,6 +95,7 @@ parts that open a window.
 | `plugins/strata_army` | soldiers in the field: marching, fighting, shots, sieges |
 | `plugins/strata_creature` | giant animals with needs, habits that praise and blame shape, and a leash |
 | `plugins/strata_faith` | gods' influence, mana, and villages' belief |
+| `plugins/strata_weather` | sky, soil and fire: rain, drought and storms from a seed, how wet the ground is, fire that spreads |
 | `plugins/strata_works` | walls, ditches and other long works, piece by piece |
 | `plugins/strata_towns` | villages that feed, house and build for themselves |
 | `browser/` | the WebAssembly build: native/WASM parity tests, a WebGPU terrain sandbox, and a game packager; [Ur](https://github.com/Ch4s3/ur)'s browser build lives in the Ur repo and uses this runtime |
