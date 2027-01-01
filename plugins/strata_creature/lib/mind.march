@@ -1,0 +1,364 @@
+-- Mind — a giant creature that wants things, does them, and learns from you.
+--
+-- A creature has needs (food, rest, temper) and a leaning toward each deed it
+-- knows. Left alone it does the deed that scores best just then: how much it
+-- needs it, how near the chance is, and its leaning. Praise and blame move the
+-- leaning of the deed it did last, so it becomes what it was taught; its
+-- kindness moves with what it is praised for. A leash sends it: the better it
+-- obeys, the less often it wanders off to please itself.
+--
+-- The game tells it what is about (CrSight rows, with ids of the game's own)
+-- and does what its events say: a house struck, a villager eaten, a dance
+-- seen. It never dies: beaten, it lies fallen and gets up weaker.
+mod StrataCreature.Mind do
+
+  alias StrataLand.Ways as MnW
+
+  -- what there is to do, by number (see deeds())
+  type CrLeash = ClFree | ClPost(Float, Float, Float) | ClGo(Float, Float) | ClAt(Int)
+  -- a thing about: kind 0 a tree, 1 a store of food, 2 a villager, 3 a building, 4 a soldier, 5 a creature
+  type CrSight = { cs_id : Int, cs_kind : Int, cs_side : Int, cs_x : Float, cs_z : Float, cs_r : Float }
+  type CrMind = { cr_id : Int, cr_side : Int, cr_body : Int, cr_x : Float, cr_z : Float, cr_was_x : Float, cr_was_z : Float, cr_yaw : Float, cr_hp : Float,
+                  cr_size : Float, cr_food : Float, cr_rest : Float, cr_temper : Float, cr_kind : Float, cr_obeys : Float,
+                  cr_lean : List(Float), cr_leash : CrLeash, cr_deed : Int, cr_at : Int, cr_told : Bool, cr_way : List((Float, Float)), cr_time : Float, cr_act : Int, cr_beat : Float,
+                  cr_last : Int, cr_since : Float, cr_think : Float, cr_turns : Int, cr_seed : Int, cr_might : Float, cr_pace : Float, cr_wits : Float, cr_home : (Float, Float), cr_way_to : (Float, Float) }
+  -- it bit, trod or struck the thing (id, harm, deed); it ate it; it danced here; it brought food or wood home (0 food, 1 wood, how much); a foot fell; it roared; it fell; it got up; it took no notice of its leash
+  type CrEvent = CeHit(Int, Float, Int) | CeAte(Int, Int) | CeDanced(Float, Float) | CeBrought(Int, Float) | CeStep(Float, Float) | CeRoared(Float, Float) | CeFell | CeRose | CeBalked | CeDid(Int)
+
+  doc "The deeds, by number: 0 wander, 1 eat from a tree, 2 eat from your stores, 3 eat villagers, 4 sleep, 5 dance for villagers, 6 bring wood, 7 smash an enemy's buildings, 8 fight soldiers, 9 fight a creature, 10 stand guard at home."
+  fn deeds() : List(String) do ["wandering", "eating trees", "eating from the stores", "eating villagers", "sleeping", "dancing", "fetching wood", "smashing buildings", "fighting soldiers", "fighting a leviathan", "standing guard"] end
+  doc "The name of a deed."
+  fn deed_name(d : Int) : String do List.nth_opt(deeds(), d) |> Option.unwrap_or("resting") end
+
+  -- how kind each deed is: what being praised for it does to the creature's nature
+  pfn nature(d : Int) : Float do List.nth_opt([0.0, 0.05, -0.1, -1.0, 0.0, 0.8, 0.7, -0.5, -0.2, 0.0, 0.5], d) |> Option.unwrap_or(0.0) end
+
+  doc "A young creature of species [body] for [side] at (x, z), its home: [might], [pace] and [wits] are its species' (1 is usual)."
+  fn born(id : Int, side : Int, body : Int, x : Float, z : Float, might : Float, pace : Float, wits : Float, seed : Int) : CrMind do
+    let c = { cr_id: id, cr_side: side, cr_body: body, cr_x: x, cr_z: z, cr_was_x: x, cr_was_z: z, cr_yaw: 0.0, cr_hp: 1.0, cr_size: 0.0, cr_food: 0.8, cr_rest: 0.9, cr_temper: 0.1, cr_kind: 0.0, cr_obeys: 0.45,
+      cr_lean: [0.5, 0.6, 0.45, 0.25, 0.5, 0.35, 0.3, 0.3, 0.35, 0.35, 0.3], cr_leash: ClFree, cr_deed: -1, cr_at: -1, cr_told: false, cr_way: Nil, cr_time: 0.0, cr_act: 0, cr_beat: 0.0,
+      cr_last: -1, cr_since: 100.0, cr_think: 1.0, cr_turns: 0, cr_seed: seed, cr_might: might, cr_pace: pace, cr_wits: wits, cr_home: (x, z), cr_way_to: (x, z) }
+    { c with cr_hp: most_hp(c) }
+  end
+  doc "Its hit points when well: 500 young, 1700 grown, by its might."
+  fn most_hp(c : CrMind) : Float do (500.0 +. 1200.0 *. c.cr_size) *. c.cr_might end
+  doc "How far it reaches about its middle, in metres; also its size for what would strike it."
+  fn reach(c : CrMind) : Float do 2.2 +. 3.3 *. c.cr_size end
+  doc "How big its voxels are, in metres: 0.1 young to 0.28 grown."
+  fn voxel(c : CrMind) : Float do 0.1 +. 0.18 *. c.cr_size end
+  doc "Its leaning toward a deed, 0 to 1."
+  fn leaning(c : CrMind, d : Int) : Float do List.nth_opt(c.cr_lean, d) |> Option.unwrap_or(0.0) end
+  doc "Is it lying beaten?"
+  fn down(c : CrMind) : Bool do c.cr_act == 7 end
+  doc "What it is about, in words."
+  fn doing(c : CrMind) : String do
+    if down(c) do "beaten, and getting its breath back"
+    else if c.cr_deed < 0 do (if c.cr_told do "going where you sent it" else "looking about" end)
+    else deed_name(c.cr_deed) end end
+  end
+
+  -- ── You and it ───────────────────────────────────────────────────────────
+  doc "Praised ([amount] up to 1) or blamed (down to -1) for what it did last, if that was under 15 seconds ago: (the creature, the deed's number, or -1 when it has no idea what you mean). Praise while it does as it was told makes it obey better; blame for going its own way does too."
+  fn teach(c : CrMind, amount : Float) : (CrMind, Int) do
+    let d = if c.cr_deed >= 0 && c.cr_deed != 0 do c.cr_deed else if c.cr_since < 15.0 do c.cr_last else c.cr_deed end end
+    let obey = if c.cr_told do amount *. 0.07 else if leashed(c) && amount < 0.0 do amount *. -0.05 else amount *. 0.01 end end
+    let c1 = { c with cr_obeys: clamp(c.cr_obeys +. obey *. c.cr_wits, 0.1, 0.98), cr_temper: clamp(c.cr_temper -. amount *. 0.12, 0.0, 1.0) }
+    if d < 0 do (c1, -1)
+    else
+      let step = amount *. 0.16 *. c.cr_wits
+      ({ c1 with cr_lean: List.map(List.enumerate(c.cr_lean), fn p -> match p do (i, v) -> if i == d do clamp(v +. step, 0.0, 1.0) else v end end), cr_kind: clamp(c.cr_kind +. nature(d) *. amount *. 0.12, -1.0, 1.0) }, d)
+    end
+  end
+  doc "On no leash: it does as it likes."
+  fn free(c : CrMind) : CrMind do { c with cr_leash: ClFree, cr_told: false, cr_think: 0.0 } end
+  doc "Tied to a place: it does as it likes within [r] metres of (x, z)."
+  fn post(c : CrMind, x : Float, z : Float, r : Float) : CrMind do { c with cr_leash: ClPost(x, z, r), cr_think: 0.0 } end
+  doc "Sent to a place."
+  fn go(c : CrMind, x : Float, z : Float) : CrMind do { c with cr_leash: ClGo(x, z), cr_think: 0.0, cr_deed: -1, cr_way: Nil } end
+  doc "Sent at a thing, by its id: a tree or store to eat, a villager to dance for, an enemy to fight."
+  fn sent_at(c : CrMind, id : Int) : CrMind do { c with cr_leash: ClAt(id), cr_think: 0.0, cr_deed: -1, cr_way: Nil } end
+  pfn leashed(c : CrMind) : Bool do
+    match c.cr_leash do
+      ClFree -> false
+      _ -> true
+    end
+  end
+  doc "The leash as plain values: (0 none, 1 a post, 2 sent to a place, 3 sent at a thing; x, z, radius, the thing's id)."
+  fn leash_parts(c : CrMind) : (Int, Float, Float, Float, Int) do
+    match c.cr_leash do
+      ClFree -> (0, 0.0, 0.0, 0.0, -1)
+      ClPost(x, z, r) -> (1, x, z, r, -1)
+      ClGo(x, z) -> (2, x, z, 0.0, -1)
+      ClAt(id) -> (3, 0.0, 0.0, 0.0, id)
+    end
+  end
+  doc "Hurt by [harm]; it grows angry, and falls when it has no more to give."
+  fn hurt(c : CrMind, harm : Float) : (CrMind, List(CrEvent)) do
+    if down(c) do (c, Nil)
+    else
+      let hp = c.cr_hp -. harm
+      let c1 = { c with cr_hp: hp, cr_temper: clamp(c.cr_temper +. harm /. most_hp(c) *. 1.5, 0.0, 1.0), cr_deed: (if c.cr_deed == 4 do -1 else c.cr_deed end) }
+      if hp <= 0.0 do ({ c1 with cr_hp: 0.0, cr_act: 7, cr_time: 0.0, cr_deed: -1, cr_told: false, cr_way: Nil, cr_leash: ClFree }, [CeFell]) else (c1, Nil) end
+    end
+  end
+  doc "Healed by [hp]; a fallen one gets up sooner."
+  fn heal(c : CrMind, hp : Float) : CrMind do { c with cr_hp: Math.min_float(most_hp(c), c.cr_hp +. hp), cr_time: (if down(c) do c.cr_time +. hp *. 0.1 else c.cr_time end) } end
+
+  pfn clamp(v : Float, lo : Float, hi : Float) : Float do Math.max_float(lo, Math.min_float(hi, v)) end
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  pfn chance(c : CrMind, k : Int) : Float do Strata.Seed.unit(Strata.Seed.cell(c.cr_seed, 311, c.cr_turns, k, c.cr_id)) end
+
+  -- ── A step ───────────────────────────────────────────────────────────────
+  doc "The creature [dt] seconds on, over these ways, among these things; [foes] says which sides it fights. Answers it and what it did."
+  fn step(c0 : CrMind, w : StrataLand.Ways.LdWays, sights : List(CrSight), foes : Int -> Int -> Bool needs c, dt : Float) : (CrMind, List(CrEvent)) needs c do
+    let asleep = c0.cr_act == 4
+    let c = { c0 with cr_was_x: c0.cr_x, cr_was_z: c0.cr_z, cr_time: c0.cr_time +. dt, cr_since: c0.cr_since +. dt, cr_think: c0.cr_think -. dt, cr_turns: c0.cr_turns + 1,
+      cr_food: clamp(c0.cr_food -. dt *. 0.0045, 0.0, 1.0), cr_rest: clamp(c0.cr_rest +. dt *. (if asleep do 0.04 else -0.0028 end), 0.0, 1.0), cr_temper: clamp(c0.cr_temper -. dt *. 0.01, 0.0, 1.0),
+      cr_size: clamp(c0.cr_size +. (if c0.cr_food > 0.35 do dt *. 0.0007 else 0.0 end), 0.0, 1.0),
+      cr_hp: Math.min_float(most_hp(c0), c0.cr_hp +. dt *. (if asleep do 14.0 else if c0.cr_food > 0.3 do 1.6 else 0.0 end end)) }
+    if down(c) do
+      (if c.cr_time > 55.0 do ({ c with cr_act: 0, cr_hp: most_hp(c) *. 0.4, cr_time: 0.0, cr_temper: 0.0, cr_think: 0.0 }, [CeRose]) else ({ c with cr_hp: 0.0 }, Nil) end)
+    else
+      match (if c.cr_think <= 0.0 do think(c, sights, foes) else (c, Nil) end) do
+        (c1, said) -> match carry_on(c1, w, sights, dt) do
+          (c2, did) -> (c2, List.append(said, did))
+        end
+      end
+    end
+  end
+
+  pfn side_of(c : CrMind, s : CrSight, foes : Int -> Int -> Bool) : Int do if s.cs_side == c.cr_side do 1 else if s.cs_side < 0 do 0 else if foes(c.cr_side, s.cs_side) do -1 else 0 end end end end
+  -- may deed [d] be done to [s]?
+  pfn fits(c : CrMind, d : Int, s : CrSight, foes : Int -> Int -> Bool) : Bool do
+    if s.cs_id == c.cr_id do false
+    else if d == 1 || d == 6 do s.cs_kind == 0
+    else if d == 2 do s.cs_kind == 1 && s.cs_side == c.cr_side
+    else if d == 3 do s.cs_kind == 2
+    else if d == 5 do s.cs_kind == 2
+    else if d == 7 do s.cs_kind == 3 && side_of(c, s, foes) < 0
+    else if d == 8 do s.cs_kind == 4 && side_of(c, s, foes) < 0
+    else if d == 9 do s.cs_kind == 5 && side_of(c, s, foes) < 0
+    else false end end end end end end end end
+  end
+  -- how pressing a deed is, before how near its chance lies
+  pfn want(c : CrMind, d : Int) : Float do
+    let hungry = 1.0 -. c.cr_food
+    let tired = 1.0 -. c.cr_rest
+    let hurt_ = 1.0 -. c.cr_hp /. most_hp(c)
+    let base = if d == 0 do 0.16
+      else if d <= 3 do hungry *. hungry *. 1.7
+      else if d == 4 do tired *. tired *. 1.9 +. hurt_ *. 0.6
+      else if d == 5 || d == 6 do 0.4 +. 0.2 *. c.cr_kind
+      else if d == 7 do 0.38 +. 0.5 *. c.cr_temper -. 0.5 *. hurt_ -. 0.2 *. c.cr_kind
+      else if d == 8 || d == 9 do 0.5 +. 0.7 *. c.cr_temper -. 0.7 *. hurt_
+      else 0.3 end end end end end end
+    base *. (0.25 +. 1.5 *. leaning(c, d))
+  end
+  pfn needs_thing(d : Int) : Bool do !(d == 0 || d == 4 || d == 10) end
+  pfn nearest(c : CrMind, d : Int, sights : List(CrSight), foes : Int -> Int -> Bool) : Option((CrSight, Float)) do
+    List.fold_left(sights, None, fn (b, s) -> if !fits(c, d, s, foes) do b
+      else
+        let r = hypot(s.cs_x -. c.cr_x, s.cs_z -. c.cr_z) -. s.cs_r
+        if !allowed(c, s.cs_x, s.cs_z) do b
+        else match b do
+          None -> Some((s, r))
+          Some((_, q)) -> if r < q do Some((s, r)) else b end
+        end end
+      end)
+  end
+  -- a post keeps it inside its ring
+  pfn allowed(c : CrMind, x : Float, z : Float) : Bool do
+    match c.cr_leash do
+      ClPost(px, pz, r) -> hypot(x -. px, z -. pz) < r
+      _ -> true
+    end
+  end
+
+  -- choose: do as told, if it will; else what it wants most
+  pfn think(c0 : CrMind, sights : List(CrSight), foes : Int -> Int -> Bool) : (CrMind, List(CrEvent)) do
+    let c = { c0 with cr_think: 2.5 +. chance(c0, 1) }
+    let order = told(c, sights, foes)
+    -- a hungry, tired or angry creature obeys less
+    let will = c.cr_obeys +. 0.25 -. 0.35 *. Math.max_float(0.0, 0.4 -. c.cr_food) -. 0.35 *. Math.max_float(0.0, 0.3 -. c.cr_rest)
+    if order == -2 do (own(c, sights, foes), Nil)
+    else if c.cr_told || chance(c, 2) < will do
+      -- once it has set out it keeps to it, mostly
+      (if c.cr_told && chance(c, 3) > will +. 0.45 do (own({ c with cr_told: false }, sights, foes), [CeBalked])
+      else (obeying(c, order), Nil) end)
+    else (own(c, sights, foes), if c.cr_deed < 0 do [CeBalked] else Nil end) end end
+  end
+  pfn obeying(c : CrMind, order : Int) : CrMind do
+    let at = match c.cr_leash do
+      ClAt(id) -> id
+      _ -> -1
+    end
+    if c.cr_told && c.cr_deed == order && c.cr_at == at do c else { c with cr_told: true, cr_deed: order, cr_at: at, cr_way: Nil, cr_time: 0.0 } end
+  end
+  -- the deed the leash asks for; -1 just going there, -2 none
+  pfn told(c : CrMind, sights : List(CrSight), foes : Int -> Int -> Bool) : Int do
+    match c.cr_leash do
+      ClGo(_, _) -> -1
+      ClAt(id) -> match List.find(sights, fn s -> s.cs_id == id) do
+        None -> -2
+        Some(s) ->
+          if s.cs_kind == 0 do (if c.cr_food > 0.75 do 6 else 1 end)
+          else if s.cs_kind == 1 && s.cs_side == c.cr_side do 2
+          else if s.cs_kind == 2 do (if side_of(c, s, foes) < 0 && c.cr_kind < -0.3 do 3 else 5 end)
+          else if side_of(c, s, foes) < 0 do (if s.cs_kind == 3 do 7 else if s.cs_kind == 1 do 7 else if s.cs_kind == 4 do 8 else 9 end end end)
+          else -1 end end end end
+      end
+      _ -> -2
+    end
+  end
+  pfn own(c : CrMind, sights : List(CrSight), foes : Int -> Int -> Bool) : CrMind do
+    let scored = List.map(List.range(0, 11), fn d -> match nearest_for(c, d, sights, foes) do
+      None -> (d, -1, -1.0)
+      Some((id, r)) ->
+        let near = 1.0 /. (1.0 +. Math.max_float(0.0, r) /. 60.0)
+        -- it stays with what it is doing unless something is a good deal better
+        let keep = if d == c.cr_deed && !c.cr_told && c.cr_time < 25.0 do 1.35 else 1.0 end
+        (d, id, want(c, d) *. near *. keep *. (0.75 +. 0.5 *. chance(c, 10 + d)))
+    end)
+    match List.fold_left(scored, (0, -1, 0.0), fn (b, s) -> better(b, s)) do
+      (d, id, _) -> if d == c.cr_deed && !c.cr_told && (id == c.cr_at || !needs_thing(d)) do c else { c with cr_told: false, cr_deed: d, cr_at: id, cr_way: Nil, cr_time: 0.0 } end
+    end
+  end
+  pfn nearest_for(c : CrMind, d : Int, sights : List(CrSight), foes : Int -> Int -> Bool) : Option((Int, Float)) do
+    if !needs_thing(d) do Some((-1, 0.0))
+    else match nearest(c, d, sights, foes) do
+      None -> None
+      Some((s, r)) -> Some((s.cs_id, r))
+    end end
+  end
+  pfn better(a : (Int, Int, Float), b : (Int, Int, Float)) : (Int, Int, Float) do match (a, b) do ((_, _, x), (_, _, y)) -> if y > x do b else a end end end
+
+  -- ── Doing it ─────────────────────────────────────────────────────────────
+  pfn carry_on(c : CrMind, w : StrataLand.Ways.LdWays, sights : List(CrSight), dt : Float) : (CrMind, List(CrEvent)) do
+    let d = c.cr_deed
+    if d < 0 do
+      match c.cr_leash do
+        ClGo(x, z) -> if c.cr_told && hypot(x -. c.cr_x, z -. c.cr_z) > 3.0 do walk(c, w, x, z, 1.0, dt) else rest(c) end
+        ClAt(id) -> match List.find(sights, fn s -> s.cs_id == id) do
+          Some(s) -> if hypot(s.cs_x -. c.cr_x, s.cs_z -. c.cr_z) > reach(c) +. s.cs_r +. 2.0 do walk(c, w, s.cs_x, s.cs_z, 1.0, dt) else rest(c) end
+          None -> ({ c with cr_leash: ClFree, cr_told: false, cr_act: 0 }, Nil)
+        end
+        _ -> rest(c)
+      end
+    else if d == 0 do wander(c, w, dt)
+    else if d == 4 do (if c.cr_rest > 0.97 && c.cr_hp > most_hp(c) *. 0.9 do done(c, 4, Nil) else ({ c with cr_act: 4 }, Nil) end)
+    else if d == 10 do match c.cr_home do (x, z) -> if hypot(x -. c.cr_x, z -. c.cr_z) > 30.0 do walk(c, w, x, z, 0.7, dt) else if c.cr_time > 20.0 do done(c, 10, Nil) else wander(c, w, dt) end end end
+    else match List.find(sights, fn s -> s.cs_id == c.cr_at) do
+      None -> done(c, d, Nil)
+      Some(s) -> match busy_with(c, w, s, dt) do
+        -- what it was at is dealt with in reach
+        None -> walk(c, w, s.cs_x, s.cs_z, if d >= 7 do 1.25 else 1.0 end, dt)
+        Some(r) -> r
+      end
+    end end end end end
+  end
+  pfn rest(c : CrMind) : (CrMind, List(CrEvent)) do ({ c with cr_act: 0, cr_way: Nil }, Nil) end
+  pfn done(c : CrMind, d : Int, evs : List(CrEvent)) : (CrMind, List(CrEvent)) do ({ c with cr_deed: -1, cr_at: -1, cr_last: d, cr_since: 0.0, cr_act: 0, cr_way: Nil, cr_think: 1.5, cr_told: false, cr_leash: loosed(c), cr_beat: 0.0 }, List.append(evs, [CeDid(d)])) end
+  -- an errand done lets go of the leash; a post stays
+  pfn loosed(c : CrMind) : CrLeash do
+    match c.cr_leash do
+      ClAt(id) -> if c.cr_told do ClFree else ClAt(id) end
+      l -> l
+    end
+  end
+
+  pfn busy_with(c : CrMind, _w : StrataLand.Ways.LdWays, s : CrSight, dt : Float) : Option((CrMind, List(CrEvent))) do
+    let gap = hypot(s.cs_x -. c.cr_x, s.cs_z -. c.cr_z) -. s.cs_r -. reach(c)
+    let d = c.cr_deed
+    if d == 6 && c.cr_act == 1 && c.cr_beat > 50.0 do None
+    else if gap > (if d == 5 do 9.0 else 0.8 end) do None
+    else
+      let c1 = { c with cr_yaw: turn_to(c.cr_yaw, Math.atan2(s.cs_x -. c.cr_x, s.cs_z -. c.cr_z), dt *. 3.0), cr_way: Nil, cr_beat: c.cr_beat +. dt }
+      if d == 1 do chew(c1, s, 2.4, 0.22)
+      else if d == 2 do chew(c1, s, 3.0, 0.3)
+      else if d == 3 do chew(c1, s, 1.2, 0.14)
+      else if d == 5 do (if c1.cr_beat > 9.0 do Some(done(c1, 5, [CeDanced(s.cs_x, s.cs_z)])) else Some(({ c1 with cr_act: 5 }, if crossed(c1.cr_beat, dt, 3.0) do [CeDanced(s.cs_x, s.cs_z)] else Nil end)) end)
+      else if d == 6 do (if c1.cr_beat > 2.4 do Some(done(c1, 6, [CeAte(s.cs_id, 6), CeBrought(1, 20.0 +. 20.0 *. c.cr_size)])) else Some(({ c1 with cr_act: 2 }, Nil)) end)
+      else Some(batter(c1, s, dt)) end end end end end
+    end end
+  end
+  pfn chew(c : CrMind, s : CrSight, secs : Float, good : Float) : Option((CrMind, List(CrEvent))) do
+    if c.cr_beat < secs do Some(({ c with cr_act: 6 }, Nil))
+    else Some(done({ c with cr_food: clamp(c.cr_food +. good, 0.0, 1.0), cr_size: clamp(c.cr_size +. 0.004, 0.0, 1.0) }, c.cr_deed, [CeAte(s.cs_id, c.cr_deed)])) end
+  end
+  -- a blow every 1.4 seconds, landing 0.6 in
+  pfn batter(c : CrMind, s : CrSight, dt : Float) : (CrMind, List(CrEvent)) do
+    let t = c.cr_beat -. 1.4 *. Math.floor(c.cr_beat /. 1.4)
+    let hit = t >= 0.6 && t -. dt < 0.6
+    let harm = (28.0 +. 55.0 *. c.cr_size) *. c.cr_might *. (if c.cr_deed == 7 do 1.6 else 1.0 end) *. (0.85 +. 0.3 *. c.cr_temper)
+    ({ c with cr_act: 2, cr_last: c.cr_deed, cr_since: 0.0 }, if hit do [CeHit(s.cs_id, harm, c.cr_deed)] else Nil end)
+  end
+  pfn crossed(t : Float, dt : Float, every : Float) : Bool do Math.floor(t /. every) != Math.floor((t -. dt) /. every) end
+
+  pfn wander(c : CrMind, w : StrataLand.Ways.LdWays, dt : Float) : (CrMind, List(CrEvent)) do
+    if !List.is_empty(c.cr_way) do pace_on(c, w, 0.6, dt)
+    else if c.cr_act == 1 do done(c, 0, if chance(c, 5) < 0.25 do [CeRoared(c.cr_x, c.cr_z)] else Nil end)
+    else match about(c) do
+      (x, z, r) ->
+        let a = chance(c, 6) *. 6.283
+        let q = r *. Math.sqrt(chance(c, 7))
+        let tx = x +. q *. Math.cos(a)
+        let tz = z +. q *. Math.sin(a)
+        ({ c with cr_way: MnW.route(w, MnW.giant(), c.cr_x, c.cr_z, tx, tz, 160.0), cr_act: 0 }, Nil)
+    end end end
+  end
+  pfn about(c : CrMind) : (Float, Float, Float) do
+    match c.cr_leash do
+      ClPost(x, z, r) -> (x, z, r *. 0.8)
+      _ -> match c.cr_home do (x, z) -> (x, z, 55.0) end
+    end
+  end
+  -- to (x, z), by a way found anew when the goal has moved
+  pfn walk(c : CrMind, w : StrataLand.Ways.LdWays, x : Float, z : Float, k : Float, dt : Float) : (CrMind, List(CrEvent)) do
+    let stale = match c.cr_way_to do (ex, ez) -> List.is_empty(c.cr_way) || hypot(ex -. x, ez -. z) > 4.0 end
+    let c1 = if stale do { c with cr_way: MnW.route(w, MnW.giant(), c.cr_x, c.cr_z, x, z, 200.0), cr_way_to: (x, z) } else c end
+    if List.is_empty(c1.cr_way) do
+      -- no way there: give it up
+      (if c1.cr_deed >= 0 do done(c1, c1.cr_deed, Nil) else ({ c1 with cr_leash: ClFree, cr_told: false, cr_act: 0 }, Nil) end)
+    else pace_on(c1, w, k, dt) end
+  end
+  doc "Its walking speed in metres a second."
+  fn speed(c : CrMind) : Float do (3.6 +. 3.2 *. c.cr_size) *. c.cr_pace end
+  pfn pace_on(c : CrMind, _w : StrataLand.Ways.LdWays, k : Float, dt : Float) : (CrMind, List(CrEvent)) do
+    match c.cr_way do
+      Nil -> rest(c)
+      Cons((x, z), more) ->
+        let dx = x -. c.cr_x
+        let dz = z -. c.cr_z
+        let d = hypot(dx, dz)
+        let go_ = speed(c) *. k *. dt
+        if d <= Math.max_float(go_, 1.2) do
+          (if List.is_empty(more) do ({ c with cr_way: Nil, cr_act: 1 }, Nil) else pace_on({ c with cr_way: more }, _w, k, dt) end)
+        else
+          let yaw = turn_to(c.cr_yaw, Math.atan2(dx, dz), dt *. 2.6)
+          let beat = c.cr_time
+          ({ c with cr_x: c.cr_x +. dx /. d *. go_, cr_z: c.cr_z +. dz /. d *. go_, cr_yaw: yaw, cr_act: 1, cr_beat: 0.0 }, if crossed(beat, dt, 0.7) do [CeStep(c.cr_x, c.cr_z)] else Nil end)
+        end
+    end
+  end
+  pfn turn_to(a : Float, b : Float, most : Float) : Float do
+    let d0 = b -. a
+    let d = d0 -. 6.283185307 *. Math.floor((d0 +. 3.141592654) /. 6.283185307)
+    a +. clamp(d, 0.0 -. most, most)
+  end
+
+  doc "An event as plain values, for a game that cannot match another package's constructors (GAPS S33): (what, a thing's id or a number, x or an amount, z, deed). What: 0 it struck the thing, with this harm; 1 it ate the thing; 2 it danced here; 3 it brought home food (number 0) or wood (1), this much; 4 a footfall here; 5 it roared here; 6 it fell; 7 it got up; 8 it took no notice of its leash; 9 it finished the deed."
+  fn event_parts(e : CrEvent) : (Int, Int, Float, Float, Int) do
+    match e do
+      CeHit(id, harm, d) -> (0, id, harm, 0.0, d)
+      CeAte(id, d) -> (1, id, 0.0, 0.0, d)
+      CeDanced(x, z) -> (2, -1, x, z, 5)
+      CeBrought(k, n) -> (3, k, n, 0.0, 6)
+      CeStep(x, z) -> (4, -1, x, z, -1)
+      CeRoared(x, z) -> (5, -1, x, z, -1)
+      CeFell -> (6, -1, 0.0, 0.0, -1)
+      CeRose -> (7, -1, 0.0, 0.0, -1)
+      CeBalked -> (8, -1, 0.0, 0.0, -1)
+      CeDid(d) -> (9, -1, 0.0, 0.0, d)
+    end
+  end
+end

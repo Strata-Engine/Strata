@@ -1,0 +1,96 @@
+-- Bodies that build, and minds that learn, obey and fight.
+mod StrataCreature.Test.Creature do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataCreature.Body as CtB
+  alias StrataCreature.Mind as CtM
+  alias StrataLand.Ways as CtW
+
+  pfn flat() : StrataLand.Ways.LdWays do
+    let n = 512
+    let a = NativeArray.make_int(n * n, 20)
+    CtW.make({ gd_n: n, gd_scale: 0.5, gd_sea: 16, gd_seed: 1, gd_limit: 12, gd_made: a, gd_h: a, gd_skin: NativeArray.make_int(n * n, 0), gd_sites: Nil })
+  end
+  pfn war(a : Int, b : Int) : Bool do a != b end
+  pfn cub() : StrataCreature.Mind.CrMind do CtM.born(1, 0, 0, 0.0, 0.0, 1.0, 1.0, 1.0, 3) end
+  pfn thing(id : Int, kind : Int, side : Int, x : Float, z : Float) : StrataCreature.Mind.CrSight do { cs_id: id, cs_kind: kind, cs_side: side, cs_x: x, cs_z: z, cs_r: 1.0 } end
+  pfn run(c : StrataCreature.Mind.CrMind, w : StrataLand.Ways.LdWays, ss : List(StrataCreature.Mind.CrSight), n : Int, evs : List((Int, Int, Float, Float, Int))) : (StrataCreature.Mind.CrMind, List((Int, Int, Float, Float, Int))) do
+    if n <= 0 do (c, evs) else match CtM.step(c, w, ss, war, 0.1) do (d, e) -> run(d, w, ss, n - 1, List.append(evs, List.map(e, CtM.event_parts))) end end
+  end
+  pfn count(evs : List((Int, Int, Float, Float, Int)), kind : Int, deed : Int) : Int do List.length(List.filter(evs, fn e -> match e do (k, _, _, _, d) -> k == kind && d == deed end)) end
+
+  describe "Body" do
+    test "every species builds without a refusal, with its clips" do
+      let bad = List.filter_map(CtB.species(), fn b ->
+        let r = CtB.rig(b, 0.2, (1.0, 1.0, 1.0))
+        if Strata.Rig.refused(r) > 0 do Some(b.sb_id ++ ": " ++ Strata.Rig.why(r))
+        else List.head_opt(List.filter_map(CtB.clips(b, r), fn c -> if Strata.Clip.refused(c) > 0 do Some(b.sb_id ++ " clip: " ++ Strata.Clip.why(c)) else None end)) end)
+      Test.assert_eq("", String.join(bad, "; "), "nothing refused")
+    end
+  end
+
+  describe "Mind" do
+    test "praise raises the leaning of the last deed and makes it kinder; blame lowers it" do
+      let c = { cub() with cr_last: 5, cr_since: 2.0 }
+      match (CtM.teach(c, 1.0), CtM.teach(c, -1.0)) do
+        ((a, d), (b, _)) ->
+          Test.assert_eq(5, d, "it knows what for")
+          Test.assert_true(CtM.leaning(a, 5) > CtM.leaning(c, 5) && CtM.leaning(b, 5) < CtM.leaning(c, 5) && a.cr_kind > 0.0, "both ways")
+      end
+    end
+    test "praise long after means nothing to it" do
+      match CtM.teach({ cub() with cr_last: 5, cr_since: 60.0 }, 1.0) do (_, d) -> Test.assert_eq(-1, d, "no deed") end
+    end
+    test "a hungry creature taught to eat villagers does, one taught not to eats trees" do
+      let w = flat()
+      let ss = [thing(10, 0, -1, 20.0, 0.0), thing(11, 2, 1, -20.0, 0.0)]
+      let c = { cub() with cr_food: 0.2 }
+      let cruel = { c with cr_lean: [0.1, 0.1, 0.1, 1.0, 0.1, 0.0, 0.0, 0.1, 0.1, 0.1, 0.1] }
+      let gentle = { c with cr_lean: [0.1, 1.0, 0.1, 0.0, 0.1, 0.0, 0.0, 0.1, 0.1, 0.1, 0.1] }
+      match (run(cruel, w, ss, 300, Nil), run(gentle, w, ss, 300, Nil)) do
+        ((_, a), (_, b)) -> Test.assert_true(count(a, 1, 3) > 0 && count(a, 1, 1) == 0 && count(b, 1, 1) > 0 && count(b, 1, 3) == 0, "each to its teaching")
+      end
+    end
+    test "an obedient one goes where it is sent; an unruly one balks sooner or later" do
+      let w = flat()
+      let good = CtM.go({ cub() with cr_obeys: 0.98 }, 60.0, 40.0)
+      match run(good, w, Nil, 400, Nil) do
+        (c, _) -> Test.assert_true(Math.abs(c.cr_x -. 60.0) < 4.0 && Math.abs(c.cr_z -. 40.0) < 4.0, "there")
+      end
+      let wild = List.filter(List.range(0, 20), fn i -> match run(CtM.go({ cub() with cr_obeys: 0.1, cr_seed: i, cr_food: 0.1 }, 60.0, 40.0), w, [thing(10, 0, -1, -30.0, 0.0)], 100, Nil) do (_, e) -> count(e, 8, -1) > 0 end)
+      Test.assert_true(List.length(wild) > 8, int_to_string(List.length(wild)) ++ " of 20 balked")
+    end
+    test "sent at a building it batters it, sent at a villager it dances" do
+      let w = flat()
+      let c = { cub() with cr_obeys: 0.98 }
+      match (run(CtM.sent_at(c, 20), w, [thing(20, 3, 1, 15.0, 0.0)], 150, Nil), run(CtM.sent_at(c, 21), w, [thing(21, 2, 1, 15.0, 0.0)], 250, Nil)) do
+        ((_, a), (_, b)) -> Test.assert_true(count(a, 0, 7) >= 3 && count(b, 2, 5) >= 2, int_to_string(count(a, 0, 7)) ++ " blows, " ++ int_to_string(count(b, 2, 5)) ++ " dances")
+      end
+    end
+    test "a post holds it inside its ring" do
+      let w = flat()
+      match run(CtM.post(cub(), 0.0, 0.0, 25.0), w, [thing(10, 0, -1, 70.0, 0.0)], 1500, Nil) do
+        (c, e) -> Test.assert_true(Math.sqrt(c.cr_x *. c.cr_x +. c.cr_z *. c.cr_z) < 27.0 && count(e, 1, 1) == 0, "never went to the far tree")
+      end
+    end
+    test "beaten it falls, and gets up weaker" do
+      match CtM.hurt(cub(), 10000.0) do
+        (c, _) ->
+          Test.assert_true(CtM.down(c), "down")
+          match run(c, flat(), Nil, 560, Nil) do
+            (d, e) -> Test.assert_true(!CtM.down(d) && count(e, 7, -1) == 1 && d.cr_hp < CtM.most_hp(d) *. 0.5, "up again")
+          end
+      end
+    end
+    test "it grows with time and food" do
+      match run(cub(), flat(), [thing(10, 0, -1, 15.0, 0.0), thing(12, 0, -1, -15.0, 9.0)], 3000, Nil) do
+        (c, _) -> Test.assert_true(c.cr_size > 0.15 && c.cr_food > 0.2 && CtM.voxel(c) > 0.12, float_to_string(c.cr_size))
+      end
+    end
+  end
+end
