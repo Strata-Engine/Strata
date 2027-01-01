@@ -1,0 +1,94 @@
+-- Fire — what burns, and where the wind takes it.
+--
+-- Fire stands on squares of four metres. Each second a burning square may
+-- light the ones round it: likelier where there is more to burn, where that
+-- is dry, and downwind. Rain eats at it. A square that has burnt does not
+-- catch again for some minutes. What there is to burn is the game's to say,
+-- and so is what burning does.
+mod StrataWeather.Fire do
+
+  type WeFlame = { fl_i : Int, fl_j : Int, fl_left : Float, fl_by : Int }
+  type WeFires = { wf_seed : Int, wf_turn : Int, wf_flames : List(WeFlame), wf_spent : Map(Int, Float) }
+  -- a square caught fire, or went out: the place, whose fire, and whether all there was is burnt
+  type WeFireEvent = FeLit(Float, Float, Int) | FeOut(Float, Float, Int, Bool)
+
+  pfn lt(a : Int) do fn b -> a < b end
+  pfn key(i : Int, j : Int) : Int do (j + 4096) * 8192 + i + 4096 end
+  doc "Metres on a square's side."
+  fn side() : Float do 4.0 end
+  doc "The most squares that burn at once."
+  fn most() : Int do 90 end
+  doc "No fire."
+  fn none(seed : Int) : WeFires do { wf_seed: seed, wf_turn: 0, wf_flames: Nil, wf_spent: Map.empty() } end
+  doc "The middle of a flame's square."
+  fn place(f : WeFlame) : (Float, Float) do ((int_to_float(f.fl_i) +. 0.5) *. side(), (int_to_float(f.fl_j) +. 0.5) *. side()) end
+  pfn sq(v : Float) : Int do float_to_int(Math.floor(v /. side())) end
+  doc "Does the square (x, z) is in burn?"
+  fn burns(s : WeFires, x : Float, z : Float) : Bool do List.any(s.wf_flames, fn f -> f.fl_i == sq(x) && f.fl_j == sq(z)) end
+  doc "The flame nearest (x, z) within [r] metres."
+  fn near(s : WeFires, x : Float, z : Float, r : Float) : Option((Float, Float)) do
+    Option.map(List.fold_left(s.wf_flames, None, fn (b, f) -> match place(f) do (a, c) ->
+      let d = Math.sqrt((a -. x) *. (a -. x) +. (c -. z) *. (c -. z))
+      match b do
+        None -> if d <= r do Some((a, c, d)) else None end
+        Some((_, _, e)) -> if d < e do Some((a, c, d)) else b end
+      end end), fn p -> match p do (a, c, _) -> (a, c) end)
+  end
+  doc "Fire set at (x, z) by [by], where there is [fuel] to burn (about 1 for a wood, 0 for none). Answers the fires and whether it took: not on bare ground, nor where it burns or has burnt."
+  fn light(s : WeFires, x : Float, z : Float, fuel : Float, by : Int) : (WeFires, Bool) do
+    let k = key(sq(x), sq(z))
+    if fuel <= 0.0 || burns(s, x, z) || Map.contains_key(s.wf_spent, k, lt) || List.length(s.wf_flames) >= most() do (s, false)
+    else ({ s with wf_flames: Cons(flame(sq(x), sq(z), fuel, by), s.wf_flames) }, true) end
+  end
+  pfn flame(i : Int, j : Int, fuel : Float, by : Int) : WeFlame do { fl_i: i, fl_j: j, fl_left: 7.0 +. 9.0 *. Math.min_float(2.0, fuel), fl_by: by } end
+  doc "The fires within [r] metres of (x, z) put out."
+  fn douse(s : WeFires, x : Float, z : Float, r : Float) : WeFires do
+    { s with wf_flames: List.filter(s.wf_flames, fn f -> match place(f) do (a, c) -> (a -. x) *. (a -. x) +. (c -. z) *. (c -. z) > r *. r end) }
+  end
+
+  doc "The fires [dt] seconds on (a second or so). [fuel] says how much there is to burn at a place, [dry] how ready it is (0 to 1), [air] the rain (0 to 1) and the wind (m/s) there."
+  fn step(s0 : WeFires, fuel : Float -> Float -> Float needs c, dry : Float -> Float -> Float needs c, air : Float -> Float -> (Float, Float, Float) needs c, dt : Float) : (WeFires, List(WeFireEvent)) needs c do
+    let cooled = if s0.wf_turn % 10 != 0 || Map.size(s0.wf_spent) == 0 do s0.wf_spent else Map.fold(s0.wf_spent, Map.empty(), fn (m, k, v) -> if v <= 10.0 *. dt do m else Map.insert(m, k, v -. 10.0 *. dt, lt) end) end
+    let s = { s0 with wf_turn: s0.wf_turn + 1, wf_spent: cooled }
+    if List.is_empty(s.wf_flames) do (s, Nil)
+    else
+      let aged = List.map(s.wf_flames, fn f -> match place(f) do (x, z) -> match air(x, z) do (rain, _, _) -> ({ f with fl_left: f.fl_left -. dt *. (1.0 +. 7.0 *. rain) }, rain) end end)
+      let live = List.filter_map(aged, fn p -> match p do (f, _) -> if f.fl_left > 0.0 do Some(f) else None end end)
+      let out = List.filter_map(aged, fn p -> match p do (f, rain) -> if f.fl_left > 0.0 do None else Some((f, rain < 0.25)) end end)
+      -- a square put out by rain may catch again another day; one that burnt to the end has nothing left
+      let spent = List.fold_left(out, s.wf_spent, fn (m, p) -> match p do (f, all) -> Map.insert(m, key(f.fl_i, f.fl_j), if all do 240.0 else 20.0 end, lt) end)
+      let s1 = { s with wf_flames: live, wf_spent: spent }
+      let said = List.map(out, fn p -> match p do (f, all) -> match place(f) do (x, z) -> FeOut(x, z, f.fl_by, all) end end)
+      List.fold_left(live, (s1, said), fn (acc, f) -> match place(f) do (x, z) -> match air(x, z) do
+        (rain, wx, wz) -> if rain > 0.6 do acc else List.fold_left(List.range(0, 9), acc, fn (b, q) -> if q == 4 do b else caught(b, f, q % 3 - 1, q / 3 - 1, fuel, dry, rain, wx, wz, dt) end) end
+      end end)
+    end
+  end
+  pfn caught(acc : (WeFires, List(WeFireEvent)), f : WeFlame, di : Int, dj : Int, fuel : Float -> Float -> Float, dry : Float -> Float -> Float, rain : Float, wx : Float, wz : Float, dt : Float) : (WeFires, List(WeFireEvent)) do
+    match acc do
+      (s, evs) ->
+        let i = f.fl_i + di
+        let j = f.fl_j + dj
+        let far = if di != 0 && dj != 0 do 0.7 else 1.0 end
+        let wind = Math.max_float(0.15, Math.min_float(3.0, 1.0 +. 0.2 *. (int_to_float(di) *. wx +. int_to_float(dj) *. wz) *. far))
+        let chance = 0.05 *. dt *. far *. wind *. (1.0 -. rain)
+        let roll = Strata.Seed.unit(Strata.Seed.cell(s.wf_seed, 1327 + s.wf_turn, i, j, di * 3 + dj))
+        -- most never come near it, and are not asked what there is to burn
+        if roll >= chance *. 1.6 || Map.contains_key(s.wf_spent, key(i, j), lt) do acc
+        else
+          let x = (int_to_float(i) +. 0.5) *. side()
+          let z = (int_to_float(j) +. 0.5) *. side()
+          let fl = fuel(x, z)
+          if fl <= 0.0 || roll >= chance *. Math.min_float(1.6, fl) *. dry(x, z) do acc
+          else match light(s, x, z, fl, f.fl_by) do (s1, took) -> if took do (s1, Cons(FeLit(x, z, f.fl_by), evs)) else acc end end end
+        end
+    end
+  end
+  doc "An event as plain values: (0 lit or 1 out, x, z, whose, burnt to the end)."
+  fn event_parts(e : WeFireEvent) : (Int, Float, Float, Int, Bool) do
+    match e do
+      FeLit(x, z, by) -> (0, x, z, by, false)
+      FeOut(x, z, by, all) -> (1, x, z, by, all)
+    end
+  end
+end

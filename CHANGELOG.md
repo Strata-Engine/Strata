@@ -11,6 +11,16 @@ air over the land. In `strata_command` the right button now points as it comes
 up, and not at all if it was dragged; `CmHand` has a new field, and
 `View.in_air` gives a place in the air under the pointer.
 
+**Weather.** `strata_weather` is a new plugin: a sky that changes from a seed,
+weather laid over one place for a time, soil that wets and dries, and fire
+that spreads with the wind and the dryness of what burns. Leviathan has all of
+it, with six new miracles: Rain, Clear Skies, Mist, Wildfire, Part Waters and
+Tempest. Its saves from before are refused. `StrataLand.Ground` can part a
+river for a time (`part`, `unpart`). `StrataArmy.Field.step_suited` changes
+what soldiers can do by where they stand. `StrataCreature.Mind.feel` gives a
+creature a mood about its surroundings. The perks that `StrataTowns.step` asks
+for are now by town, not by side, and `CrMind` has a new field.
+
 **Rivers, walls and bridges.** `strata_land` can cut rivers with fords into an
 island, lay bridge decks over the ground, and mark its ways with walls, gates
 and rough ground. `strata_works` is a new plugin for long things built of

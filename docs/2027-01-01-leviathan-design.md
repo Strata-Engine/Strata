@@ -30,6 +30,7 @@ others' rules, and none edits the world. The game joins them.
 | `strata_faith` | mana, influence, belief | Strata |
 | `strata_gesture` | strokes, and which shape one is | nothing |
 | `strata_works` | the pieces of walls and ditches, and how they join | nothing |
+| `strata_weather` | the sky, how wet the soil is, and fire | Strata |
 | `strata_towns` | people, goods, buildings | `strata_land` |
 
 The names of things live in the game: `lib/rules.march` holds the techs, the
@@ -175,12 +176,52 @@ still be chosen from the list and clicked.
 `strata_gesture` stretches a stroke and every known shape to the same square
 and takes the mean distance between them. Size, direction and a slant of up to
 20 degrees do not matter. A stroke like no shape, or as like two, is refused,
-as a wrong meteor is worse than none.
+as a wrong meteor is worse than none. A test draws each of the fourteen
+shapes with a shaky hand and allows no wrong one.
 
 The sign hangs in the air on a sheet that faces the eye, a little over half
 way to the land (`trails.march`). It is blue until it looks like a shape, then
 gold. It falls on the land if the miracle works, and goes red and comes apart
 if not.
+
+## Weather
+
+`strata_weather` runs three things and knows nothing of the game. The **sky**
+changes from a seed: fair, cloudy, rain, storm, drought, fog, gale. A god can
+lay other weather over a circle of it for a time. The **soil** is a grid of
+8 m squares that rain wets and sun dries; squares by open water never dry out.
+**Fire** burns on 4 m squares and spreads by wind, dryness and what there is
+to burn. `lib/skies.march` says what these mean in Leviathan, and
+`Leviathan.Realm` applies them once a second.
+
+- **Fields** give 50% in dust, 65% in a flood, and up to 125% on good soil in
+  bright sun. A village with a well never falls below 90% in a drought.
+- **Fire** takes trees and timber buildings, and hurts whoever stands in it.
+  Trees leave stumps, and about a tenth grow back every half minute or so if
+  the ground is not parched. Stone walls do not burn. From the age of Iron
+  roofs burn less, and a well halves the danger.
+- **Fog** cuts sight and shooting range by up to half, for towers too.
+  **Mud** slows engines by up to 60%.
+- **Lightning** strikes anyone. A Tempest spares the god who sent it.
+- **Part Waters** opens a river for 30 seconds. Most of those still on the bed
+  when it closes drown, and so will a young leviathan that cannot swim.
+- **Leviathans** have views. The fenrir loves storms, the behemoth loves rain
+  and dreads drought, the tarasque does not mind fire, the kitsune dreads
+  storms and the roc dreads fog. A frightened one gets used to it with time.
+
+Rain, Clear Skies and Mist are open from the start; Shift with F1 to F6 picks
+the new six. Rivals bring rain to their own fires and dry fields, clear the
+sky over flooded ones, and use mist, wildfire and tempests against an army at
+their gates. They do not part rivers.
+
+An early version let rivals charm villages with rain at any time. Wars then
+went on for ever, as each god won back what it had lost. Now rain only wins
+hearts where the fields are dry, and sun where they are drowned. Wars are
+still longer than before the weather: of seven played by the computer, four
+ended within 25 minutes, where six had.
+
+To see one thing, set `STRATA_SKY` (the weather) or `STRATA_CAST` (a miracle)
+with `STRATA_LOOK`; the top of `lib/leviathan.march` lists them.
 
 ## Not done
 
