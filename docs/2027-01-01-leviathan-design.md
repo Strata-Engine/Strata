@@ -110,9 +110,10 @@ as numbers, so add new ones at the end of their lists.
 ## Peoples
 
 There are four peoples (`Leviathan.Culture`): Ashkar of the highlands, Ixim of
-the forests, Sumari of the marshes and Oruk of the steppe. The player picks
-one, each rival has the next, and villages that follow no god have one by the
-map's seed.
+the forests, Sumari of the marshes and Oruk of the steppe. Nobody
+picks one. Villages that follow no god get the people their land suits: high,
+wooded, by water or open, shared out evenly. Each god, the player too, wakes
+among the people of the nearest such village.
 
 | People | Gift to all their god's villages | Soldier of their own |
 |---|---|---|

@@ -14,7 +14,8 @@ its saves from before are refused. `LdGround`, `LdShape`, `LdWays` and
 `LdWalker` have new fields.
 
 **Four peoples in Leviathan.** Gods and villages belong to one of four peoples,
-each with its own village names, gift and soldier. A village keeps its people
+each with its own village names, gift and soldier. The land decides who lives
+where, and a god has the people it wakes among. A village keeps its people
 when it is taken.
 
 **Text after a window is opened again.** A game that closed its window and
