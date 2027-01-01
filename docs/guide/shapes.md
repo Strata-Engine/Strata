@@ -48,6 +48,25 @@ let (sh4, fallen) = Strata.Shapes.unrooted(sh3, Strata.Edit.world(o), o)
   very grid; `Strata.Fracture` and `Strata.Physics.cut` then apply to it
   as to any body.
 
+- **Guests.** What an attach layer grows on props
+  ([Population](population.md)) stands with them once `with_guests` is told
+  how to list it, after the prototypes are registered and before any chunk
+  stands:
+
+  ```march
+  let (sh1, moss) = Strata.Shapes.add_set(sh0, moss_fine)
+  let sh2 = Strata.Shapes.with_guests(sh1, fn (pr, hash) ->
+      List.map(Pq.prop_guests(plan, forest, (pr - base) / 4, (pr - base) % 4, hash), fn g ->
+        Strata.Shapes.guest(Strata.Shapes.proto_index(moss, Strata.Growth.gu_variant(g), Strata.Growth.gu_rot(g)),
+                            Strata.Growth.gu_hash(g), Strata.Growth.gu_support(g), Strata.Growth.gu_corner(g))))
+  ```
+
+  A guest is a shape of its own that shares its prototype. It stands while the
+  voxel it sits on does. When that voxel is cut away it falls; when the voxel
+  leaves with a part of the host, the guest's voxels join that part's grid; a
+  guest that is cut itself comes off. Only that last case is remembered, by the
+  guest's own hash: the rest follows from what the host is remembered as.
+
 **Limits.**
 
 - Walkers, entities and falling bodies pass through a standing shape:

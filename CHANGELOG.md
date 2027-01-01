@@ -61,6 +61,16 @@ Above half strength the figure glows a little, so a hit reads at night. Mirrors
 show it on traced figures. Colour changes no mark, hit or hash. In the viewer's
 match a fighter flashes when hit.
 
+**Growth on surfaces.** Populations have three new layers: `hang` (roots and
+stalactites from ceilings), `attach` (moss and mushrooms on the instances of
+another layer, stamped or props) and `climb` (ivy over walls).
+`Strata.Blocks.register_growth` makes blocks that lie on a face, and
+`Strata.Edit.unsupported` lists them when what is behind them goes. Guests of a
+prop fall or leave with it. `Strata.Populate.with_density` tells a Ground what
+is solid. Functions of `Strata.Populate` that take a Ground now take `Ground
+needs capture`. The viewer shows examples with `STRATA_GROWTH=1` and in scenes
+155 to 157.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,

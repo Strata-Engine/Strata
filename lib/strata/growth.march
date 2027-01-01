@@ -1,0 +1,137 @@
+-- Growth — where one template can grow on another.
+--
+-- A guest (moss, a mushroom, a nest) sits on a voxel of its host, against
+-- one of that voxel's faces. The places a host offers depend on its shape
+-- alone, so they are worked out once for each of its variants, in the
+-- template's own frame, and turned with the host where it stands. Both the
+-- placer (Strata.Populate, hosts stamped into the world) and the props
+-- (Strata.Shapes, hosts that are physics shapes) read them.
+--
+-- A spot is one Int: its voxel (each coordinate below 4096) and the face of
+-- it (0 +y, 1 -y, 2 +x, 3 -x, 4 +z, 5 -z) the guest is against.
+mod Strata.Growth do
+
+  -- layer and variant of the guest, its quarter turn and stream; the host voxel it sits on and its own lowest corner, both in voxels from the corner of the turned host; the face it is on
+  type PopGuest = PopGuest(Int, Int, Int, Int, (Int, Int, Int), (Int, Int, Int), Int)
+
+  doc "The guest's layer, an index in run order."
+  fn gu_layer(g : PopGuest) : Int do match g do PopGuest(v, _, _, _, _, _, _) -> v end end
+  doc "Which variant of its layer's shape set it is."
+  fn gu_variant(g : PopGuest) : Int do match g do PopGuest(_, v, _, _, _, _, _) -> v end end
+  doc "Its quarter turn about Y, 0..3."
+  fn gu_rot(g : PopGuest) : Int do match g do PopGuest(_, _, v, _, _, _, _) -> v end end
+  doc "The stream its probabilities are drawn from: its own hash, made from the host's."
+  fn gu_hash(g : PopGuest) : Int do match g do PopGuest(_, _, _, v, _, _, _) -> v end end
+  doc "The host voxel it sits on, counted from the lowest corner of the host as it is turned."
+  fn gu_support(g : PopGuest) : (Int, Int, Int) do match g do PopGuest(_, _, _, _, v, _, _) -> v end end
+  doc "The guest's lowest corner, counted from the lowest corner of the host as it is turned."
+  fn gu_corner(g : PopGuest) : (Int, Int, Int) do match g do PopGuest(_, _, _, _, _, v, _) -> v end end
+  doc "The face of the support voxel it is on (0 +y, 1 -y, 2 +x, 3 -x, 4 +z, 5 -z), as the host is turned."
+  fn gu_face(g : PopGuest) : Int do match g do PopGuest(_, _, _, _, _, _, v) -> v end end
+
+  -- ── Spots ────────────────────────────────────────────────────────────────
+
+  pfn spot(x : Int, y : Int, z : Int, face : Int) : Int do face + 8 * (x + 4096 * (y + 4096 * z)) end
+  doc "A spot's (x, y, z, face)."
+  fn spot_at(s : Int) : (Int, Int, Int, Int) do ((s / 8) % 4096, (s / 32768) % 4096, s / 134217728, s % 8) end
+
+  -- the first of n cells from i, a step apart, that is not a hole; -1 for none
+  pfn first_solid(ids : NativeI32Arr, i : Int, step : Int, k : Int, n : Int) : Int do
+    if k >= n do -1 else if NativeArray.get_i32(ids, i) != 0 do k else first_solid(ids, i + step, step, k + 1, n) end end
+  end
+  pfn on_sides(ids : NativeI32Arr, sx : Int, sy : Int, sz : Int, y : Int) : List(Int) do
+    let along_x = List.flat_map(List.range(0, sz), fn z ->
+      let row = sx * (y + sy * z)
+      let a = first_solid(ids, row, 1, 0, sx)
+      if a < 0 do Nil else [spot(a, y, z, 3), spot(sx - 1 - first_solid(ids, row + sx - 1, -1, 0, sx), y, z, 2)] end)
+    let along_z = List.flat_map(List.range(0, sx), fn x ->
+      let col = x + sx * y
+      let a = first_solid(ids, col, sx * sy, 0, sz)
+      if a < 0 do Nil else [spot(x, y, a, 5), spot(x, y, sz - 1 - first_solid(ids, col + sx * sy * (sz - 1), 0 - sx * sy, 0, sz), 4)] end)
+    List.append(along_x, along_z)
+  end
+
+  doc "The spots of template t at place where_ (0 side: voxels with nothing of the template further out that way, each on that face; 1 top: the highest voxel of each column, on its upper face; 2 under: the lowest voxel of each column, on its lower face, but for the template's bottom row, which stands on the ground) whose height, the middle of the voxel over the template's, is within h0..h1. Holes are holes whatever the probabilities: a voxel left out by its draw is known only where the template is drawn."
+  fn spots(t : Strata.Template.Template, where_ : Int, h0 : Float, h1 : Float) : NativeIntArr do
+    let sx = Strata.Template.t_sx(t)
+    let sy = Strata.Template.t_sy(t)
+    let sz = Strata.Template.t_sz(t)
+    let ids = Strata.Template.t_ids(t)
+    let within_h = fn y ->
+      let share = (int_to_float(y) +. 0.5) /. int_to_float(sy)
+      if share >= h0 do share <= h1 else false end
+    let found = if sx > 4096 || sy > 4096 || sz > 4096 do Nil
+      else if where_ == 0 do List.flat_map(List.filter(List.range(0, sy), within_h), fn y -> on_sides(ids, sx, sy, sz, y))
+      else
+        List.filter_map(List.range(0, sx * sz), fn c ->
+          let x = c % sx
+          let z = c / sx
+          let foot = x + sx * sy * z
+          let k = if where_ == 1 do first_solid(ids, foot + sx * (sy - 1), 0 - sx, 0, sy) else first_solid(ids, foot, sx, 0, sy) end
+          let y = if where_ == 1 do sy - 1 - k else k end
+          if k < 0 do None
+          else if !within_h(y) do None
+          else if where_ == 1 do Some(spot(x, y, z, 0))
+          else if y == 0 do None
+          else Some(spot(x, y, z, 1)) end end end end)
+      end end
+    NativeArray.from_list_int(Cons(List.length(found), found))
+  end
+  doc "How many spots an array from `spots` holds; its i-th (0..) is at i + 1."
+  fn spot_count(a : NativeIntArr) : Int do NativeArray.get_int(a, 0) end
+
+  -- ── Guests ───────────────────────────────────────────────────────────────
+
+  -- a face after r quarter turns, as Strata.Template.blit turns the voxels
+  pfn turn_face(face : Int, r : Int) : Int do
+    if r <= 0 do face
+    else turn_face(if face == 2 do 4 else if face == 4 do 3 else if face == 3 do 5 else if face == 5 do 2 else face end end end end, r - 1) end
+  end
+  -- the turn that takes a guest's +z to a side face; the hash's for the top and under
+  pfn side_turn(face : Int, any : Int) : Int do if face == 4 do 0 else if face == 3 do 1 else if face == 5 do 2 else if face == 2 do 3 else any end end end end end
+
+  doc "The cell against face f (0 +y, 1 -y, 2 +x, 3 -x, 4 +z, 5 -z) of (x, y, z)."
+  fn beside(x : Int, y : Int, z : Int, f : Int) : (Int, Int, Int) do
+    if f == 0 do (x, y + 1, z) else if f == 1 do (x, y - 1, z) else if f == 2 do (x + 1, y, z) else if f == 3 do (x - 1, y, z) else if f == 4 do (x, y, z + 1) else (x, y, z - 1) end end end end end
+  end
+
+  -- guest i of the host with stream h: the spot, variant and turn from successive hashes
+  pfn guest(h : Int, salt : Int, layer : Int, host : Strata.Template.Template, hrot : Int, places : NativeIntArr, ts : List(Strata.Template.Template), nv : Int, i : Int) : PopGuest do
+    let a = Strata.Seed.cell(h, salt, i, 0, 0)
+    let b = Strata.Seed.next(a)
+    let c = Strata.Seed.next(b)
+    let pick = fn (u, n) -> Math.min_int(n - 1, float_to_int(Strata.Seed.unit(u) *. int_to_float(n)))
+    let v = pick(b, nv)
+    match spot_at(NativeArray.get_int(places, 1 + pick(a, spot_count(places)))) do
+      (x, y, z, face0) ->
+        match Strata.Template.turned_at(host, x, z, hrot) do
+          (rx, rz) ->
+            let face = turn_face(face0, int_and(hrot, 3))
+            let rot = side_turn(face, int_and(c, 3))
+            match beside(rx, y, rz, face) do
+              (ax, ay, az) ->
+                match List.nth_opt(ts, v) do
+                  None -> PopGuest(layer, v, 0, Strata.Seed.next(c), (rx, y, rz), (ax, ay, az), face)
+                  Some(t) ->
+                    match Strata.Template.bounds(t, 0, 0, 0, rot) do
+                      (_, _, _, w1, h1, d1) ->
+                        let ox = if face == 2 do ax else if face == 3 do ax - w1 else ax - (w1 + 1) / 2 end end
+                        let oy = if face == 0 do ay else if face == 1 do ay - h1 else ay - (h1 + 1) / 2 end end
+                        let oz = if face == 4 do az else if face == 5 do az - d1 else az - (d1 + 1) / 2 end end
+                        PopGuest(layer, v, rot, Strata.Seed.next(c), (rx, y, rz), (ox, oy, oz), face)
+                    end
+                end
+            end
+        end
+    end
+  end
+
+  doc "The guests attach layer [layer] (its salt, its lo..hi a host, nv variants, ts their templates or Nil for blocks) puts on one host: the template host turned hrot with stream h, whose spots are places. A pure function of these: the number is hashed from Strata.Seed.cell(h, salt, -1, 0, 0) and guest i from Strata.Seed.cell(h, salt, i, 0, 0). None for a host without a spot. A support voxel the host's own probabilities left out is the caller's to look for."
+  fn guests(h : Int, salt : Int, layer : Int, host : Strata.Template.Template, hrot : Int, places : NativeIntArr, ts : List(Strata.Template.Template), nv : Int, lo : Int, hi : Int) : List(PopGuest) do
+    if spot_count(places) <= 0 || nv <= 0 do Nil
+    else
+      let n = lo + Math.min_int(hi - lo, float_to_int(Strata.Seed.unit(Strata.Seed.cell(h, salt, -1, 0, 0)) *. int_to_float(hi - lo + 1)))
+      List.map(List.range(0, n), fn i -> guest(h, salt, layer, host, hrot, places, ts, nv, i))
+    end
+  end
+end

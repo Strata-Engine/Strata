@@ -166,6 +166,9 @@ far-island-from-hill:STRATA_SCENE=135 STRATA_LEVELS=4 STRATA_LIGHT=4 STRATA_FRAM
 far-light-shadow:STRATA_SCENE=159 STRATA_LEVELS=4 STRATA_LIGHT=4 STRATA_FAR_LIGHT=1 STRATA_SUN=9 STRATA_FRAMES=123
 far-light-mirror:STRATA_SCENE=160 STRATA_LEVELS=4 STRATA_LIGHT=4 STRATA_FAR_LIGHT=1 STRATA_SUN=30 STRATA_FRAMES=123
 far-ring-boundary:STRATA_SCENE=136 STRATA_LEVELS=4 STRATA_RADIUS=4 STRATA_LIGHT=4 STRATA_FRAMES=123
+growth-cave-roots:STRATA_SCENE=155 STRATA_LIGHT=4
+growth-mossy-trunk:STRATA_SCENE=156 STRATA_LIGHT=4
+growth-ivy-bank:STRATA_SCENE=157 STRATA_LIGHT=4
 '
 # indirect draw calls a frame must issue, whatever the scene holds; a scene
 # with a kind of geometry nowhere in it says DRAWS=n (a figure scene adds one

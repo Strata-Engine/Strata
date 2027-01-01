@@ -694,6 +694,60 @@ mod StrataViewer.Test.Island do
         r
     end
   end
+  pfn in_chunk(x : Int, y : Int, z : Int) : Bool do x >= 0 && x < 32 && y >= 0 && y < 32 && z >= 0 && z < 32 end
+  -- of a chunk with the example growth: roots, moss, ivy, and those with nothing where their hold should be (looked for inside the chunk)
+  pfn grown_go(c : Strata.Chunk.Chunk, i : Int, acc : (Int, Int, Int, Int)) : (Int, Int, Int, Int) do
+    if i >= 32768 do acc
+    else
+      let id = Strata.Chunk.get_idx(c, Strata.Chunk.index(i))
+      if id < 28 do grown_go(c, i + 1, acc)
+      else
+        let back = if id < 30 do 0 else int_xor((id - 30) % 6, 1) end
+        let held = match Strata.Growth.beside(i % 32, i / 1024, (i / 32) % 32, back) do
+            (x, y, z) ->
+              if !in_chunk(x, y, z) do true
+              else
+                let b = Strata.Chunk.get_idx(c, Strata.Chunk.index(x + 32 * (z + 32 * y)))
+                if id < 30 do b == 28 || (b > 0 && b < 5) || b == 6 else b > 0 && b < 28 && b != 5 end
+              end
+          end
+        match acc do
+          (r, m, v, bad) -> grown_go(c, i + 1, (if id < 30 do r + 1 else r end, if id >= 30 && id < 36 do m + 1 else m end, if id >= 36 do v + 1 else v end, if held do bad else bad + 1 end))
+        end
+      end
+    end
+  end
+
+  describe "The island with the example growth" do
+    test "roots, moss and ivy hold on to something, alone, by the column and with every column supplied" do
+      let a = island()
+      let d0 = Vw.decor(a, 1.0, 7)
+      let text = match Authority.must(File.read(Vw.pop_path())) do
+          Ok(t) -> t
+          Err(_) -> ""
+        end
+      match Vw.decor_with(d0, a, 1.0, text ++ "\n" ++ Vw.growth_text()) do
+        Err(m) -> Test.assert_true(false, m)
+        Ok(d) ->
+          let g = Vw.island_gen(a, d, 1.0)
+          let full = Vw.island_gen(a, Vw.decor_everywhere(d), 1.0)
+          -- a cave with roots, a bank with ivy, and woods between
+          let (r, m, v, bad) = List.fold_left([(2, -2), (3, -2), (0, -2), (1, -2), (1, -1)], (0, 0, 0, 0), fn (acc, e) ->
+            match e do
+              (cx, cz) ->
+                let ks = List.map(List.range(1, 4), fn cy -> Strata.Coord.key(cx, cy, cz))
+                let cs = List.map(ks, fn k -> Strata.Terrain.run(g, k, 7))
+                let hashes = fn xs -> List.map(xs, fn c -> Strata.Chunk.hash(c))
+                Test.assert_true(hashes(Strata.Terrain.run_column(g, ks, 7)) == hashes(cs), "by the column")
+                Test.assert_true(hashes(List.map(ks, fn k -> Strata.Terrain.run(full, k, 7))) == hashes(cs), "every column supplied")
+                List.fold_left(cs, acc, fn (b, c) -> grown_go(c, 0, b))
+            end)
+          Test.assert_true(r > 200 && m > 20 && v > 100, "all three grow: " ++ int_to_string(r) ++ " " ++ int_to_string(m) ++ " " ++ int_to_string(v))
+          Test.assert_eq_int(bad, 0, "with nothing to hold on to")
+      end
+    end
+  end
+
   describe "The island streamed in batches" do
     -- This is the test that catches a batch putting the queue out of order (it did once: the keys
     -- passed over while a column's mates were looked for went back reversed, coarse chunks loaded

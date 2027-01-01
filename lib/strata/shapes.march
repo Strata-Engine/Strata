@@ -26,9 +26,13 @@ mod Strata.Shapes do
   type ShStanding = ShStanding(Int, Int, Int, Strata.Shape.Shape)
   -- what happened to the prop of a hash: it left, or it stands carved as this grid of this voxel size
   type ShMemo = ShGone(Int) | ShCarved(Int, Strata.Body.Grid, Float)
+  -- a guest of a prop: its prototype, its hash, and in voxels of its host's grid the voxel it sits on and its own low corner
+  type ShGuest = ShGuest(Int, Int, (Int, Int, Int), (Int, Int, Int))
+  -- the guests of the prop of a prototype and a hash
+  type ShGuests = ShGuests(Int -> Int -> List(ShGuest))
   type ShJob = ShJob(Strata.Coord.Key, Task(List(Strata.Terrain.PropAt)))
 
-  type Shapes = { sh_reg : Strata.Blocks.Registry, sh_scale : Float, sh_protos : List(Strata.Shape.Shape), sh_ptree : Strata.Tree.Tree(Strata.Shape.Shape), sh_reach : Float,
+  type Shapes = { sh_guests : Option(ShGuests), sh_reg : Strata.Blocks.Registry, sh_scale : Float, sh_protos : List(Strata.Shape.Shape), sh_ptree : Strata.Tree.Tree(Strata.Shape.Shape), sh_reach : Float,
                   sh_chunks : Strata.Store.Store(List(ShStanding)), sh_props : Strata.Store.Store(List(Strata.Terrain.PropAt)), sh_where : Strata.Store.Store(Strata.Coord.Key), sh_next : Int, sh_count : Int,
                   sh_memo : Strata.Store.Store(List(ShMemo)), sh_dirty : Strata.Store.Store(Bool), sh_met : Strata.Store.Store(Bool), sh_new_regions : List((Int, Int, Int)),
                   sh_fresh : List(Int), sh_gone : List(Int), sh_jobs : List(ShJob), sh_asked : Strata.Store.Store(Bool), sh_refused : Int }
@@ -37,7 +41,7 @@ mod Strata.Shapes do
 
   doc "No shapes, in a world of registry r whose voxels are [world_scale] metres."
   fn new(r : Strata.Blocks.Registry, world_scale : Float) : Shapes do
-    { sh_reg: r, sh_scale: world_scale, sh_protos: Nil, sh_ptree: Strata.Tree.from_list(Nil, nothing()), sh_reach: 0.0,
+    { sh_guests: None, sh_reg: r, sh_scale: world_scale, sh_protos: Nil, sh_ptree: Strata.Tree.from_list(Nil, nothing()), sh_reach: 0.0,
       sh_chunks: So.empty(Nil), sh_props: So.empty(Nil), sh_where: So.empty(Strata.Coord.key(0, 0, 0)), sh_next: 1, sh_count: 0,
       sh_memo: So.empty(Nil), sh_dirty: So.empty(false), sh_met: So.empty(false), sh_new_regions: Nil,
       sh_fresh: Nil, sh_gone: Nil, sh_jobs: Nil, sh_asked: So.empty(false), sh_refused: 0 }
@@ -99,10 +103,78 @@ mod Strata.Shapes do
   pfn memo_of(ms : List(ShMemo), hash : Int) : Option(ShMemo) do List.find(ms, fn m -> memo_hash(m) == hash) end
 
   pfn st_id(e : ShStanding) : Int do match e do ShStanding(i, _, _, _) -> i end end
+  pfn st_hash(e : ShStanding) : Int do match e do ShStanding(_, h, _, _) -> h end end
   pfn st_shape(e : ShStanding) : Strata.Shape.Shape do match e do ShStanding(_, _, _, sp) -> sp end end
 
-  -- one prop stood (or not, when the memory says it left): the entries so far, the next id
+  -- ── Guests ───────────────────────────────────────────────────────────────
+  -- What grows on a prop (Strata.Populate.prop_guests) stands as shapes of
+  -- its own in its host's chunk, listed before the host. Nothing is kept of
+  -- whose guest a shape is: the chunk's props name the hosts and the guests
+  -- follow from each one's prototype and hash. A guest stands while the
+  -- voxel it sits on does, so a host remembered as gone or carved has said
+  -- what became of its guests, and only a guest cut itself is remembered.
+  doc "A guest of a prop: an instance of prototype [proto] with hash [hash], on the host's voxel [support], its low corner at [corner], both in voxels of the host's grid."
+  fn guest(proto_ : Int, hash : Int, support : (Int, Int, Int), corner : (Int, Int, Int)) : ShGuest do ShGuest(proto_, hash, support, corner) end
+  doc "The shapes with guests on their props: f(prototype, hash) lists those of a prop, and must be a pure function of the two (`Strata.Populate.prop_guests` is one). Each stands with its host, on it, for as long as the voxel it sits on does: when that voxel is cut away the guest falls, and when it leaves with a part of the host the guest leaves in that part's grid. A guest that is cut itself comes off. Call it once, after every prototype is registered and before any chunk's props are added; a guest's voxels are its host's size."
+  fn with_guests(s : Shapes needs capture, f : Int -> Int -> List(ShGuest)) : (Shapes needs capture) do
+    -- a guest reaches past its host by at most its own width
+    { s with sh_guests: Some(ShGuests(f)), sh_reach: 2.0 *. s.sh_reach }
+  end
+
+  pfn guest_hash(g : ShGuest) : Int do match g do ShGuest(_, h, _, _) -> h end end
+  pfn guests_of(s : Shapes, p : Strata.Terrain.PropAt) : List(ShGuest) do
+    match s.sh_guests do
+      None -> Nil
+      Some(ShGuests(f)) -> f(Strata.Terrain.placed_proto(p), Strata.Terrain.placed_hash(p))
+    end
+  end
+  -- the guests that prop [hash] of chunk k has when whole
+  pfn guests_at(s : Shapes, k : Strata.Coord.Key, hash : Int) : List(ShGuest) do
+    match List.find(So.get(s.sh_props, k), fn p -> Strata.Terrain.placed_hash(p) == hash) do
+      None -> Nil
+      Some(p) -> guests_of(s, p)
+    end
+  end
+  pfn is_guest(s : Shapes, k : Strata.Coord.Key, hash : Int) : Bool do
+    if Option.is_none(s.sh_guests) do false
+    else if List.any(So.get(s.sh_props, k), fn p -> Strata.Terrain.placed_hash(p) == hash) do false
+    else List.any(So.get(s.sh_props, k), fn p -> List.any(guests_of(s, p), fn g -> guest_hash(g) == hash)) end end
+  end
+  -- the world point at the middle of voxel (x, y, z) of sp
+  pfn middle(sp : Strata.Shape.Shape, v : (Int, Int, Int)) : (Float, Float, Float) do
+    match v do (x, y, z) -> Shp.point(sp, int_to_float(x) +. 0.5, int_to_float(y) +. 0.5, int_to_float(z) +. 0.5) end
+  end
+  -- does sp, not turned, have a voxel at the point?
+  pfn holds_point(sp : Strata.Shape.Shape, p : (Float, Float, Float)) : Bool do
+    match p do
+      (x, y, z) ->
+        let vs = Shp.voxel(sp)
+        Bg.grid_get(Shp.grid(sp), fl((x -. Shp.corner_x(sp)) /. vs), fl((y -. Shp.corner_y(sp)) /. vs), fl((z -. Shp.corner_z(sp)) /. vs)) != 0
+    end
+  end
+  -- prop p stood with its guests, each on a voxel the host still has
   pfn stand_one(s : Shapes, ms : List(ShMemo), acc : (List(ShStanding), Int), p : Strata.Terrain.PropAt) : (List(ShStanding), Int) do
+    if Option.is_none(s.sh_guests) do stand_own(s, ms, acc, p)
+    else
+      match stand_own(s, ms, (Nil, 0), p) do
+        (Cons(ShStanding(_, hash, pi, host), _), _) ->
+          let vs = Shp.voxel(host)
+          let at = fn (corner, i) -> corner +. int_to_float(i) *. vs
+          match List.fold_left(guests_of(s, p), acc, fn (a, g) ->
+            match g do
+              ShGuest(gp, gh, sup, (cx, cy, cz)) ->
+                if holds_point(host, middle(host, sup)) do stand_own(s, ms, a, Strata.Terrain.placed(gp, gh, at(Shp.corner_x(host), cx), at(Shp.corner_y(host), cy), at(Shp.corner_z(host), cz)))
+                else a end
+            end) do
+            (es, next) -> (Cons(ShStanding(next, hash, pi, host), es), next + 1)
+          end
+        _ -> acc
+      end
+    end
+  end
+
+  -- one prop stood (or not, when the memory says it left): the entries so far, the next id
+  pfn stand_own(s : Shapes, ms : List(ShMemo), acc : (List(ShStanding), Int), p : Strata.Terrain.PropAt) : (List(ShStanding), Int) do
     match acc do
       (es, next) ->
         let hash = Strata.Terrain.placed_hash(p)
@@ -150,7 +222,7 @@ mod Strata.Shapes do
   fn world_scale(s : Shapes needs capture) : Float do s.sh_scale end
   doc "How many shapes stand."
   fn count(s : Shapes needs capture) : Int do s.sh_count end
-  doc "The ids of chunk k's standing shapes, in the order its props were listed."
+  doc "The ids of chunk k's standing shapes, in the order its props were listed, each one's guests before it."
   fn ids_in(s : Shapes needs capture, k : Strata.Coord.Key) : List(Int) do List.map(So.get(s.sh_chunks, k), st_id) end
 
   pfn entry(s : Shapes, id : Int) : Option(ShStanding) do
@@ -259,7 +331,119 @@ mod Strata.Shapes do
     end
   end
 
+  -- entry [id] of chunk k taken out, nothing remembered
+  pfn take_off(s : Shapes, k : Strata.Coord.Key, id : Int) : Shapes do
+    { s with sh_chunks: So.put(s.sh_chunks, k, List.filter(So.get(s.sh_chunks, k), fn x -> st_id(x) != id)), sh_where: So.remove(s.sh_where, id_key(id)), sh_gone: Cons(id, s.sh_gone), sh_count: s.sh_count - 1 }
+  end
+  -- a shape come off its host: its parts as loose shapes, and the crumbs
+  pfn come_off(s : Shapes, sp : Strata.Shape.Shape) : (List(Strata.Shape.Shape), Int) do
+    let ps = Bg.split(s.sh_reg, Shp.grid(sp))
+    let big = List.filter(ps, fn pc -> match pc do (g, _, _, _) -> Bg.solid_count(s.sh_reg, g) >= Shp.min_part() end)
+    (List.map(big, fn pc -> match pc do (g, ox, oy, oz) ->
+        match Shp.point(sp, int_to_float(ox), int_to_float(oy), int_to_float(oz)) do (x, y, z) -> Shp.make(g, Shp.voxel(sp), x, y, z, Shp.rotation(sp), Shp.dynamic()) end end),
+     List.length(ps) - List.length(big))
+  end
+  -- grid g's voxels written into [to] at (ox, oy, oz), where [to] has none
+  pfn join_go(to : Strata.Body.Grid, g : Strata.Body.Grid, ox : Int, oy : Int, oz : Int, i : Int) : Strata.Body.Grid do
+    let sx = Bg.size_x(g)
+    let sy = Bg.size_y(g)
+    if i >= sx * sy * Bg.size_z(g) do to
+    else
+      let x = i % sx
+      let y = (i / sx) % sy
+      let z = i / (sx * sy)
+      let id = Bg.grid_get(g, x, y, z)
+      if id == 0 do join_go(to, g, ox, oy, oz, i + 1)
+      else if Bg.grid_get(to, ox + x, oy + y, oz + z) != 0 do join_go(to, g, ox, oy, oz, i + 1)
+      else join_go(Bg.grid_set(to, ox + x, oy + y, oz + z, id), g, ox, oy, oz, i + 1) end end
+    end
+  end
+  -- a and b, neither turned and of one voxel size, as one shape in a's mode; None when it would be too large for a grid
+  pfn joined(a : Strata.Shape.Shape, b : Strata.Shape.Shape) : Option(Strata.Shape.Shape) do
+    let vs = Shp.voxel(a)
+    let off = fn (p, q) -> fl((q -. p) /. vs +. 0.5)
+    let ox = off(Shp.corner_x(a), Shp.corner_x(b))
+    let oy = off(Shp.corner_y(a), Shp.corner_y(b))
+    let oz = off(Shp.corner_z(a), Shp.corner_z(b))
+    let ga = Shp.grid(a)
+    let gb = Shp.grid(b)
+    let lx = Math.min_int(0, ox)
+    let ly = Math.min_int(0, oy)
+    let lz = Math.min_int(0, oz)
+    let sx = Math.max_int(Bg.size_x(ga), ox + Bg.size_x(gb)) - lx
+    let sy = Math.max_int(Bg.size_y(ga), oy + Bg.size_y(gb)) - ly
+    let sz = Math.max_int(Bg.size_z(ga), oz + Bg.size_z(gb)) - lz
+    if Math.max_int(sx, Math.max_int(sy, sz)) > Bg.max_side() || Shp.voxel(b) != vs do None
+    else
+      let g = join_go(join_go(Bg.grid(sx, sy, sz), ga, 0 - lx, 0 - ly, 0 - lz, 0), gb, ox - lx, oy - ly, oz - lz, 0)
+      match Shp.point(a, int_to_float(lx), int_to_float(ly), int_to_float(lz)) do (x, y, z) -> Some(Shp.make(g, vs, x, y, z, Shp.rotation(a), Shp.mode(a))) end
+    end
+  end
+  -- guest sp given to the first of the loose parts that has its support, or None
+  pfn give_to(ls : List(Strata.Shape.Shape), at : (Float, Float, Float), sp : Strata.Shape.Shape, seen : List(Strata.Shape.Shape)) : Option(List(Strata.Shape.Shape)) do
+    match ls do
+      Nil -> None
+      Cons(l, t) ->
+        if holds_point(l, at) do
+          match joined(l, sp) do
+            Some(j) -> Some(List.append(List.reverse(seen), Cons(j, t)))
+            None -> None
+          end
+        else give_to(t, at, sp, Cons(l, seen)) end
+    end
+  end
+  -- after host e of chunk k was cut or let go, [fresh] what came loose of it: each guest stays, leaves in the part it sits on, or falls; the shapes, the loose parts and the crumbs
+  pfn guests_after(s : Shapes, k : Strata.Coord.Key, e : ShStanding, fresh : List(Strata.Shape.Shape)) : (Shapes, List(Strata.Shape.Shape), Int) do
+    match e do
+      ShStanding(id, hash, _, was) ->
+        let now = entry(s, id)
+        List.fold_left(guests_at(s, k, hash), (s, fresh, 0), fn (acc, g) ->
+          match (acc, g) do
+            ((sa, ls, c), ShGuest(_, gh, sup, _)) ->
+              let at = middle(was, sup)
+              let stays = match now do
+                  Some(h) -> holds_point(st_shape(h), at)
+                  None -> false
+                end
+              let off = if stays do None else List.find(So.get(sa.sh_chunks, k), fn x -> st_hash(x) == gh) end
+              match off do
+                None -> acc
+                Some(ge) ->
+                  let s1 = take_off(sa, k, st_id(ge))
+                  match give_to(ls, at, st_shape(ge), Nil) do
+                    Some(ls2) -> (s1, ls2, c)
+                    None ->
+                      match come_off(s1, st_shape(ge)) do (more, c2) -> (s1, List.append(ls, more), c + c2) end
+                  end
+              end
+          end)
+    end
+  end
+  -- guest e of chunk k cut by the sphere: what is left of it comes off
+  pfn carve_guest(k : Strata.Coord.Key, x : Float, y : Float, z : Float, r : Float, acc : ShCut, e : ShStanding) : ShCut do
+    match (Shp.carve_sphere(st_shape(e), x, y, z, r), acc, e) do
+      ((cut, taken), ShCut(s, loose_, n, c), ShStanding(id, hash, _, _)) ->
+        if taken == 0 do acc
+        else match come_off(s, cut) do (more, c2) -> ShCut(remember(take_off(s, k, id), k, ShGone(hash)), List.append(loose_, more), n + taken, c + c2) end end
+    end
+  end
+  -- one shape cut, with what grows on it
   pfn carve_one(w : Strata.World.World, k : Strata.Coord.Key, x : Float, y : Float, z : Float, r : Float, acc : ShCut, e : ShStanding) : ShCut do
+    match acc do
+      ShCut(s, had, n, _) ->
+        if Option.is_none(s.sh_guests) do carve_own(w, k, x, y, z, r, acc, e)
+        else if is_guest(s, k, st_hash(e)) do carve_guest(k, x, y, z, r, acc, e)
+        else
+          match carve_own(w, k, x, y, z, r, acc, e) do
+            ShCut(s2, all, n2, c2) ->
+              if n2 == n do acc
+              else match guests_after(s2, k, e, List.drop(all, List.length(had))) do (s3, ls, c3) -> ShCut(s3, List.append(had, ls), n2, c2 + c3) end end
+          end
+        end end
+    end
+  end
+
+  pfn carve_own(w : Strata.World.World, k : Strata.Coord.Key, x : Float, y : Float, z : Float, r : Float, acc : ShCut, e : ShStanding) : ShCut do
     match Shp.carve_sphere(st_shape(e), x, y, z, r) do
       (cut, taken) ->
         if taken == 0 do acc
@@ -289,7 +473,24 @@ mod Strata.Shapes do
   pfn boxes_meet(b : (Float, Float, Float, Float, Float, Float), x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float) : Bool do
     match b do (a0, b0, c0, a1, b1, c1) -> a0 <= x1 && a1 >= x0 && b0 <= y1 && b1 >= y0 && c0 <= z1 && c1 >= z0 end
   end
+  -- one shape let go, with what grows on it; a guest is held by its host and never by the ground
   pfn unroot_one(w : Strata.World.World, k : Strata.Coord.Key, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float, acc : ShCut, e : ShStanding) : ShCut do
+    match acc do
+      ShCut(s, had, _, _) ->
+        if Option.is_none(s.sh_guests) do unroot_own(w, k, x0, y0, z0, x1, y1, z1, acc, e)
+        else if !boxes_meet(Shp.bounds(st_shape(e)), x0, y0, z0, x1, y1, z1) do acc
+        else if is_guest(s, k, st_hash(e)) do acc
+        else
+          match unroot_own(w, k, x0, y0, z0, x1, y1, z1, acc, e) do
+            ShCut(s2, Cons(sp, rest), n, c) ->
+              if List.length(rest) < List.length(had) do acc
+              else match guests_after(s2, k, e, Cons(sp, Nil)) do (s3, ls, c2) -> ShCut(s3, List.append(ls, rest), n, c + c2) end end
+            _ -> acc
+          end
+        end end end
+    end
+  end
+  pfn unroot_own(w : Strata.World.World, k : Strata.Coord.Key, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float, acc : ShCut, e : ShStanding) : ShCut do
     match acc do
       ShCut(s, loose_, n, c) ->
         -- gone already (two changes of one edit can reach one shape)

@@ -24,6 +24,22 @@
   half a wavelength. On a shelf wider than the island, or wider than three
   wavelengths, part of the lee can be missed. The browser host does not draw
   the refracted swell.
+- A figure has one tint and one flash at a time, over all its parts; a new
+  flash replaces the old, and lasts an hour at most. What hangs from the
+  figure keeps its own colours. A tint above half strength glows (light mode
+  4 and up), and that glow lights nothing round the figure.
+- Growth (hang, attach, climb) is placed at level 0 only; coarser levels do
+  not show it. It reads the generator, not edits: nothing grows on blocks a
+  player placed.
+- climb starts only at the foot of a wall beside a column's top, so cave
+  walls, trunks and ruins are not climbed. A walk is at most 32 long, and
+  lays at most four times its length with branches. A climb layer widens the
+  Ground every chunk needs by its length, so a density made of noise should
+  be sampled beforehand.
+- attach takes at most 64 guests a host and picks variants evenly. Guests
+  cannot have guests, and a prop's guest that is cut comes off its host. The
+  viewer's example moss stands on stamped trees only: it is left out with
+  `STRATA_PROPS=1`.
 - Particles meet the world only if their effect asks, and then as it was
   when they were born: a block placed or dug mid-flight is not seen, nor a
   chunk not yet loaded. They bounce once at most, and water, glass, thin
