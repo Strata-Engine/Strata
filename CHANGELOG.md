@@ -5,6 +5,10 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Lightning and fireballs.** Leviathan has a fireball to throw, and lightning
+from the start. `StrataCommand.Throw` is new: a thing held over the land,
+swung and let go. Leviathan's saves from before are refused.
+
 **Miracles are drawn.** `strata_gesture` is a new plugin that tells shapes
 drawn in one stroke apart. In Leviathan each miracle has a shape, drawn in the
 air over the land. In `strata_command` the right button now points as it comes

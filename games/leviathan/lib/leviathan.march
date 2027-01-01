@@ -49,6 +49,7 @@ mod Leviathan do
   alias StrataGesture as LvP
   alias Leviathan.Signs as LvW
   alias Leviathan.Trails as LvT
+  alias StrataCommand.Throw as LvTh
   alias StrataWeather.Sky as LvY
   alias Strata.Weather as LvAir
 
@@ -59,7 +60,9 @@ mod Leviathan do
   type LvGame = { lg_realm : Leviathan.Realm.Realm, lg_view : StrataCommand.View.CmView, lg_hand : StrataCommand.Hand.CmHand, lg_hud : Leviathan.Hud.HdView, lg_gui : Strata.Gui.GState,
                   lg_input : Strata.Input.Input, lg_acc : Float, lg_keen : Float, lg_map : List((Float, Float, (Float, Float, Float, Float))), lg_frame : Int, lg_go : LvGo, lg_pick : LvPick, lg_slot : Int, lg_saved : Float, lg_time : Float, lg_cost : Int, lg_focus : (Float, Float), lg_cues : List(Leviathan.Sounds.SnCue), lg_line : Option((Float, Float)),
                   -- the shape being drawn, the shapes there are, and which it looks like so far
-                  lg_pen : StrataGesture.GsPen, lg_shapes : List(StrataGesture.GsShape), lg_guess : String, lg_trail : Leviathan.Trails.TrAir, lg_air : Strata.Weather.Weather }
+                  lg_pen : StrataGesture.GsPen, lg_shapes : List(StrataGesture.GsShape), lg_guess : String, lg_trail : Leviathan.Trails.TrAir, lg_air : Strata.Weather.Weather,
+                  -- a fireball in the hand, and its swing once the button is down
+                  lg_ball : Option((Float, Float, Float)), lg_swing : Option(StrataCommand.Throw.CmSwing) }
   -- what a scripted run is asked for: frames, seconds to warp, what to look at, from how far, which panel
   type LvScript = { ls_frames : Int, ls_warp : Int, ls_look : Int, ls_dist : Int, ls_show : Int, ls_cast : Int, ls_hour : Int, ls_save : Int }
 
@@ -271,11 +274,45 @@ mod Leviathan do
   pfn conjured(g : LvGame, id : String, at : Option((Float, Float, Float))) : (LvGame, Bool) do
     let m = LvW.number(id)
     if m < 0 do (say(g, "No miracle has that shape."), false)
+    else if m == 14 do in_hand(g, at)
     else match at do
       None -> (say(g, "There is no land there."), false)
       Some((x, _, z)) -> match LvM.cast(g.lg_realm, 0, m, x, z) do
         (r, why) -> if why != "" do (say(g, (LvR.miracle(m)).mi_name ++ ": " ++ why), false) else (say({ g with lg_realm: r }, (LvR.miracle(m)).mi_name ++ "."), true) end
       end
+    end end end
+  end
+  -- a fireball drawn is not worked yet: it waits in the hand to be thrown
+  pfn in_hand(g : LvGame, at : Option((Float, Float, Float))) : (LvGame, Bool) do
+    let why = match at do
+      Some((x, _, z)) -> LvM.bars(g.lg_realm, 0, 14, x, z)
+      None -> "there is no land there"
+    end
+    if why != "" do (say(g, "Fireball: " ++ why), false)
+    else match g.lg_hud do h -> (say(hud(g, { h with hv_armed: 14 }), "Fireball: " ++ (LvR.miracle(14)).mi_about), true) end end
+  end
+  -- a frame with a fireball in the hand: it follows the pointer, is swung while the button is down, and goes when it comes up
+  pfn juggled(g : LvGame, inp : Strata.Input.Input, p : (Float, Float), free : Bool, ground : Float -> Float -> Float, dt : Float) : LvGame do
+    let here = match p do (px, py) -> LvTh.held(g.lg_view, px, py, 6.0, ground) end
+    if LvI.pressed(inp, "command.point") do armed({ g with lg_ball: None, lg_swing: None }, -1)
+    else match g.lg_swing do
+      None -> match here do
+        Some((x, y, z)) ->
+          let g1 = { g with lg_ball: here }
+          if !free || !LvI.pressed(inp, "command.pick") do g1
+          else match LvM.bars(g.lg_realm, 0, 14, x, z) do why -> if why != "" do say(g1, why) else { g1 with lg_swing: Some(LvTh.swing(x, y, z)) } end end end
+        None -> g
+      end
+      Some(s0) ->
+        let s = match p do (px, py) -> LvTh.on(s0, g.lg_view, px, py, dt) end
+        if LvI.held(inp, "command.pick") do { g with lg_swing: Some(s), lg_ball: Some(LvTh.place(s)) }
+        else match (LvTh.place(s), LvTh.speed(s, Leviathan.Fireball.fastest())) do
+          ((x, y, z), (vx, vz)) -> match LvM.throw(g.lg_realm, 0, x, Math.max_float(y, ground(x, z) +. 2.0), z, vx, vz) do
+            (r, why) ->
+              let g1 = { g with lg_realm: r, lg_ball: None, lg_swing: None }
+              if why != "" do say(g1, why) else if LvI.held(inp, "command.more") do g1 else armed(g1, -1) end end
+          end
+        end end
     end end
   end
   pfn speed(g : LvGame, n : Int) : LvGame do match g.lg_hud do h -> hud(g, { h with hv_speed: Math.max_int(0, Math.min_int(4, n)) }) end end
@@ -432,6 +469,12 @@ mod Leviathan do
   end
 
   -- ── Over the land ────────────────────────────────────────────────────────
+  pfn in_hand_drawn(g : LvGame) : List(Strata.Overlay.Item) do
+    match g.lg_ball do
+      Some((x, y, z)) -> if g.lg_hud.hv_armed == 14 do LvS.fireball(x, y, z, 1.9, g.lg_time) else Nil end
+      None -> Nil
+    end
+  end
   pfn marks_drawn(g : LvGame, s : Leviathan.Scene.Scene, part : Float, under : Option((Float, Float, Float))) : List(Strata.Overlay.Item) do
     let r = g.lg_realm
     let land = r.rm_land
@@ -459,7 +502,7 @@ mod Leviathan do
         end end
       None -> Nil
     end
-    List.append(LvS.flights(s, r, part), List.append(soldiers, List.append(beasts, List.append(town, List.append(held, List.append(planned(r), List.append(aim, LvT.lines(g.lg_trail))))))))
+    List.append(LvS.flights(s, r, part), List.append(soldiers, List.append(beasts, List.append(town, List.append(held, List.append(planned(r), List.append(aim, List.append(in_hand_drawn(g), LvT.lines(g.lg_trail)))))))))
   end
   pfn beast_is(p : Leviathan.Hud.HdPick, side : Int) : Bool do
     match p do
@@ -526,7 +569,8 @@ mod Leviathan do
     else match LvM.take_shows(Leviathan.Bench.played(LvM.step(g.lg_realm), false, g.lg_keen)) do
       (r, shows) ->
         let g1 = List.fold_left(shows, { g with lg_realm: r, lg_acc: g.lg_acc -. LvM.tick() }, fn (a, w) -> match LvM.shown(w) do (what, _, _, _, _, _, words) -> if what == 4 do say(a, words) else a end end)
-        steps({ g1 with lg_cues: List.append(LvQ.cues(r, shows, g.lg_view.cv_x, g.lg_view.cv_z), g1.lg_cues) }, LvS.stepped(s, r, shows), left - 1)
+        let g2 = if List.any(shows, fn w -> match LvM.shown(w) do (what, k, x, z, _, _, _) -> what == 2 && k == 15 && Math.abs(x -. g.lg_view.cv_x) +. Math.abs(z -. g.lg_view.cv_z) < 220.0 end) do { g1 with lg_air: { g1.lg_air with flash: 0.85 } } else g1 end
+        steps({ g2 with lg_cues: List.append(LvQ.cues(r, shows, g.lg_view.cv_x, g.lg_view.cv_z), g2.lg_cues) }, LvS.stepped(s, r, shows), left - 1)
     end end end
   end
   pfn apply(st : Strata.Stream.Stream, cells : List((Int, Int, Int, Int))) : Strata.Stream.Stream do
@@ -571,9 +615,9 @@ mod Leviathan do
         let lays = g3.lg_hud.hv_work >= 0
         let g3b = if live && !armed_ && !lays do penned(g3, inp, p, free, ground) else g3 end
         let draws = g3b.lg_hud.hv_draw || g3.lg_hud.hv_draw
-        let g4 = if lays do (if LvI.pressed(inp, "command.point") do laying(g3, -1) else drawn(g3, inp, under) end) else if armed_ do (if LvI.pressed(inp, "command.point") do armed(g3, -1) else if LvI.pressed(inp, "command.pick") do worked(g3, under) else g3 end end) else g3b end end
+        let g4 = if lays do (if LvI.pressed(inp, "command.point") do laying(g3, -1) else drawn(g3, inp, under) end) else if g3.lg_hud.hv_armed == 14 do (if live do juggled(g3, inp, p, free, ground, dt) else g3 end) else if armed_ do (if LvI.pressed(inp, "command.point") do armed(g3, -1) else if LvI.pressed(inp, "command.pick") do worked(g3, under) else g3 end end) else { g3b with lg_ball: None, lg_swing: None } end end end
         let g5 = match LvHand.step(g4.lg_hand, g4.lg_view, inp, if armed_ || lays || draws do None else here end, things(g4.lg_realm), dt, ground) do (hd, evs) -> List.fold_left(evs, { g4 with lg_hand: hd }, handed) end
-        let v = LvView.step(g5.lg_view, LvI.value(inp, "command.right"), LvI.value(inp, "command.ahead"), LvI.value(inp, "command.turn"), if free do LvK.scroll_y() else 0.0 end, if live && !g5.lg_pen.pn_on do Some(p) else None end, live, w, h, dt, ground)
+        let v = LvView.step(g5.lg_view, LvI.value(inp, "command.right"), LvI.value(inp, "command.ahead"), LvI.value(inp, "command.turn"), if free do LvK.scroll_y() else 0.0 end, if live && !g5.lg_pen.pn_on && Option.is_none(g5.lg_swing) do Some(p) else None end, live, w, h, dt, ground)
         (prune({ g5 with lg_view: v }), res, under)
     end
   end
@@ -627,7 +671,7 @@ mod Leviathan do
           let g1 = if live do autosaved(g00, false) else g00 end
           let fast = if g1.lg_hud.hv_menu do 0.0 else if g1.lg_realm.rm_won > -2 do 1.0 else int_to_float(g1.lg_hud.hv_speed) end end
           -- signs in the air go by the hand's time, paused or not
-          match LvT.take_sparks(LvT.step(g1.lg_trail, dt)) do (trail_, motes) -> match steps({ g1 with lg_trail: trail_, lg_acc: g1.lg_acc +. dt *. fast, lg_time: g1.lg_time +. dt }, LvS.sparks(s0, motes), 4) do
+          match LvT.take_sparks(LvT.step(g1.lg_trail, dt)) do (trail_, motes) -> match steps({ g1 with lg_trail: trail_, lg_acc: g1.lg_acc +. dt *. fast, lg_time: g1.lg_time +. dt }, LvS.embers(LvS.sparks(s0, motes), List.append(if g1.lg_hud.hv_armed == 14 do Option.unwrap_or(Option.map(g1.lg_ball, fn b -> [b]), Nil) else Nil end, if fast > 0.0 do LvS.balls(g1.lg_realm, Math.min_float(1.0, g1.lg_acc /. LvM.tick())) else Nil end)), 4) do
             (g2, s1) -> match LvS.take_edits(s1) do
               (s2, cells) ->
                 let part = Math.min_float(1.0, g2.lg_acc /. LvM.tick())
@@ -721,7 +765,7 @@ mod Leviathan do
   pfn guide(u : Strata.Ui.Ui, g : LvGame) : Strata.Ui.Ui do
     let ms = List.filter(LvR.miracles(), fn m -> !List.is_empty(LvW.corners(m.mi_id)))
     let wide = 84.0
-    let row = Math.min_int(7, List.length(ms))
+    let row = Math.min_int(8, List.length(ms))
     let x0 = (Strata.Ui.width(u) -. wide *. int_to_float(row)) *. 0.5
     let rows = (List.length(ms) + row - 1) / Math.max_int(1, row)
     List.fold_left(List.enumerate(ms), u, fn (a, e) -> match e do (i, m) ->
@@ -808,7 +852,7 @@ mod Leviathan do
           Some(s) -> s.sg_time
           None -> 0.0
         end
-        let g = { lg_realm: r1, lg_air: LvAir.settled(p.lp_seed, sky_drawn(LvY.at(r1.rm_sky, v.cv_x, v.cv_z), false)), lg_view: v, lg_hand: LvHand.hand(), lg_hud: { clear_hud() with hv_saves: LvD.held() }, lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_go: LvOn, lg_pick: p, lg_slot: if p.lp_load > 0 do p.lp_load else 1 end, lg_saved: began, lg_time: began, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil, lg_line: None, lg_pen: LvP.pen(), lg_shapes: LvW.shapes(), lg_guess: "", lg_trail: LvT.air() }
+        let g = { lg_realm: r1, lg_air: LvAir.settled(p.lp_seed, sky_drawn(LvY.at(r1.rm_sky, v.cv_x, v.cv_z), false)), lg_view: v, lg_hand: LvHand.hand(), lg_hud: { clear_hud() with hv_saves: LvD.held() }, lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_go: LvOn, lg_pick: p, lg_slot: if p.lp_load > 0 do p.lp_load else 1 end, lg_saved: began, lg_time: began, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil, lg_line: None, lg_pen: LvP.pen(), lg_shapes: LvW.shapes(), lg_guess: "", lg_trail: LvT.air(), lg_ball: None, lg_swing: None }
         let g0 = if sc.ls_cast < 0 || sc.ls_cast >= 8 do g else { g with lg_realm: { r1 with rm_due: [{ du_what: sc.ls_cast, du_x: v.cv_x, du_z: v.cv_z, du_left: 0.25, du_god: 0 }] } } end
         let g1 = match kept_ do
           Some(s) -> say(picked_up(g0, s), "You were away. They noticed.")

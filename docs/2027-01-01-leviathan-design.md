@@ -176,13 +176,27 @@ still be chosen from the list and clicked.
 `strata_gesture` stretches a stroke and every known shape to the same square
 and takes the mean distance between them. Size, direction and a slant of up to
 20 degrees do not matter. A stroke like no shape, or as like two, is refused,
-as a wrong meteor is worse than none. A test draws each of the fourteen
+as a wrong meteor is worse than none. A test draws each of the fifteen
 shapes with a shaky hand and allows no wrong one.
 
 The sign hangs in the air on a sheet that faces the eye, a little over half
 way to the land (`trails.march`). It is blue until it looks like a shape, then
 gold. It falls on the land if the miracle works, and goes red and comes apart
 if not.
+
+## Lightning and fireballs
+
+Both can be worked from the start. Lightning strikes one spot, and after Storm
+Rites it leaps on to the three nearest foes within 18 m.
+
+A fireball drawn is not paid for yet: it waits in the hand. Press, swing and
+let go, and it flies on with the hand's speed (`StrataCommand.Throw`). A click
+drops it, and a right click puts it out at no cost. It must be let go inside
+the god's influence but may land well outside it. `fireball.march` flies it: it
+skips off the land up to twice when low and fast, water puts it out, and it
+bursts on buildings, walls and leviathans. Its own god's buildings stop it and
+can catch fire, though the blast does not hurt them. Rivals lob theirs from
+over their nearest village.
 
 ## Weather
 
@@ -209,7 +223,7 @@ to burn. `lib/skies.march` says what these mean in Leviathan, and
   and dreads drought, the tarasque does not mind fire, the kitsune dreads
   storms and the roc dreads fog. A frightened one gets used to it with time.
 
-Rain, Clear Skies and Mist are open from the start; Shift with F1 to F6 picks
+Rain, Clear Skies and Mist are open from the start; Shift with F1 to F7 picks
 the new six. Rivals bring rain to their own fires and dry fields, clear the
 sky over flooded ones, and use mist, wildfire and tempests against an army at
 their gates. They do not part rivers.
