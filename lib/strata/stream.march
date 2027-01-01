@@ -145,10 +145,20 @@ mod Strata.Stream do
   -- the saved regions generation consults (sl_source; None, as a stream
   -- starts, and nothing is read), and the region files generation tasks
   -- have read, kept until the store takes them (`take_regions`).
+  --
+  -- And what `hold` asks for: each holder's keys (sl_holds), all of them as
+  -- one set (sl_held), and the chunks loaded for it alone (sl_hidden). To
+  -- meshing and to the readers a hidden chunk is not loaded: it has no mesh,
+  -- does not complete a neighbour's 27, and is in no list. All three are
+  -- empty, and cost a size check, while nothing is held.
+  type HoldSet = SlHold(String, List(Strata.Coord.Key))
   type ChunkLog = { sl_unloads : List(Strata.Coord.Key), sl_readers : List(Reader),
-                    sl_source : Option(Strata.Regions.RegionSource), sl_regions : List(Strata.Regions.Loaded) }
+                    sl_source : Option(Strata.Regions.RegionSource), sl_regions : List(Strata.Regions.Loaded),
+                    sl_holds : List(HoldSet), sl_held : Strata.Store.Store(Bool), sl_hidden : Strata.Store.Store(Bool) }
 
-  pfn no_log() : ChunkLog do { sl_unloads: Nil, sl_readers: Nil, sl_source: None, sl_regions: Nil } end
+  pfn no_log() : ChunkLog do
+    { sl_unloads: Nil, sl_readers: Nil, sl_source: None, sl_regions: Nil, sl_holds: Nil, sl_held: So.empty(false), sl_hidden: So.empty(false) }
+  end
   pfn log_unload(lg : ChunkLog, k : Strata.Coord.Key) : ChunkLog do
     { lg with sl_unloads: Cons(k, lg.sl_unloads), sl_readers: List.map(lg.sl_readers, fn r ->
       match r do SlReader(n, ch, gone) -> SlReader(n, So.remove(ch, k), So.put(gone, k, true)) end) }
@@ -159,11 +169,15 @@ mod Strata.Stream do
       rs -> { lg with sl_readers: List.map(rs, fn r -> match r do SlReader(n, ch, gone) -> SlReader(n, So.put(ch, k, true), So.remove(gone, k)) end) }
     end
   end
+  pfn is_hidden(lg : ChunkLog, k : Strata.Coord.Key) : Bool do So.size(lg.sl_hidden) > 0 && So.has(lg.sl_hidden, k) end
+  pfn is_held(lg : ChunkLog, k : Strata.Coord.Key) : Bool do So.size(lg.sl_held) > 0 && So.has(lg.sl_held, k) end
+  pfn hide(lg : ChunkLog, k : Strata.Coord.Key) : ChunkLog do { lg with sl_hidden: So.put(lg.sl_hidden, k, true) } end
+  pfn unhide(lg : ChunkLog, k : Strata.Coord.Key) : ChunkLog do { lg with sl_hidden: So.remove(lg.sl_hidden, k) } end
   -- the loaded keys of [ks] as changed (an edit's dirty chunks)
   pfn log_edited(lg : ChunkLog, w : Strata.World.World, ks : List(Strata.Coord.Key)) : ChunkLog do
     match ks do
       Nil -> lg
-      Cons(k, t) -> log_edited(if Wo.is_loaded(w, k) do log_loaded(lg, k) else lg end, w, t)
+      Cons(k, t) -> log_edited(if Wo.is_loaded(w, k) && !is_hidden(lg, k) do log_loaded(lg, k) else lg end, w, t)
     end
   end
 
@@ -519,12 +533,99 @@ mod Strata.Stream do
         else
           match d do
             Dropped(w, m, gone) ->
-              let w2 = Wo.unload(w, k)
-              drop_far(Dropped(w2, wake(forget(m, k), w2, k, top), log_unload(gone, k)), t, top, bl)
+              -- hidden chunks were seen to already (review); a held one stays in the world, and is gone for everyone else
+              if is_hidden(gone, k) do drop_far(d, t, top, bl)
+              else if is_held(gone, k) do drop_far(Dropped(w, wake(forget(m, k), w, k, top), hide(log_unload(gone, k), k)), t, top, bl)
+              else
+                let w2 = Wo.unload(w, k)
+                drop_far(Dropped(w2, wake(forget(m, k), w2, k, top), log_unload(gone, k)), t, top, bl)
+              end end
           end
         end
     end
   end
+
+  -- The hidden chunks [ks] as the focus stands now: one in its box again is
+  -- shown (it arrives, with the water or the edits it has), one no longer
+  -- held is unloaded, which nobody else needs telling.
+  pfn review(d : Dropped, ks : List(Strata.Coord.Key), c : Config, fs : List(Strata.Coord.Key)) : Dropped do
+    match ks do
+      Nil -> d
+      Cons(k, t) ->
+        match d do
+          Dropped(w, m, lg) ->
+            if in_box(c, top(c, w), fs, k, 0) do review(Dropped(w, arrived(m, w, k), log_loaded(unhide(lg, k), k)), t, c, fs)
+            else if is_held(lg, k) do review(d, t, c, fs)
+            else review(Dropped(Wo.unload(w, k), forget(m, k), unhide(lg, k)), t, c, fs) end end
+        end
+    end
+  end
+
+  -- the held keys not loaded, in the order they were asked for
+  pfn held_missing(w : Strata.World.World, lg : ChunkLog) : List(Strata.Coord.Key) do
+    List.fold_left(lg.sl_holds, Nil, fn (acc, h) -> match h do SlHold(_, ks) -> List.append(List.filter(ks, fn k -> !Wo.is_loaded(w, k)), acc) end)
+  end
+  -- the queue: what the boxes want, then what is held
+  pfn wanted(w : Strata.World.World, c : Config, fs : List(Strata.Coord.Key), lg : ChunkLog) : List(Strata.Coord.Key) do
+    let q = missing(w, c, fs)
+    match lg.sl_holds do
+      Nil -> q
+      _ -> List.append(q, held_missing(w, lg))
+    end
+  end
+
+  pfn union_of(hs : List(HoldSet), acc : Strata.Store.Store(Bool)) : Strata.Store.Store(Bool) do
+    match hs do
+      Nil -> acc
+      Cons(SlHold(_, ks), t) -> union_of(t, List.fold_left(ks, acc, fn (a, k) -> So.put(a, k, true)))
+    end
+  end
+  -- the first [n] level-0 keys of [ks], each once
+  pfn hold_keys(ks : List(Strata.Coord.Key), n : Int, seen : Strata.Store.Store(Bool), acc : List(Strata.Coord.Key)) : List(Strata.Coord.Key) do
+    match ks do
+      Nil -> List.reverse(acc)
+      Cons(k, t) ->
+        if n <= 0 do List.reverse(acc)
+        else if Ko.level(k) != 0 || So.has(seen, k) do hold_keys(t, n, seen, acc)
+        else hold_keys(t, n - 1, So.put(seen, k, true), Cons(k, acc)) end end
+    end
+  end
+
+  -- the keys of [ks] neither held already nor loaded, in order
+  pfn unheld(ks : List(Strata.Coord.Key), lg : ChunkLog, w : Strata.World.World, acc : List(Strata.Coord.Key)) : List(Strata.Coord.Key) do
+    match ks do
+      Nil -> List.reverse(acc)
+      Cons(k, t) -> unheld(t, lg, w, if is_held(lg, k) || Wo.is_loaded(w, k) do acc else Cons(k, acc) end)
+    end
+  end
+
+  doc "The most chunks one holder may hold."
+  fn hold_max() : Int do 256 end
+
+  doc "Keep the level-0 chunks [keys] loaded for the holder called [name], wherever the focus is, in place of the keys it held before (Nil: none). Those not loaded are generated after everything the focus wants. A chunk loaded only because it is held is in `world`, so it can be edited and simulated, but it is not meshed, and `take_unloads` and the readers of `take_changed_for` see it as not loaded, until the focus comes near. At most the first `hold_max` keys count, so give the ones that matter most first. A chunk no longer held and out of the focus's range is unloaded at once. `Strata.Fluid.wants` lists the chunks moving water needs."
+  fn hold(s : Stream needs capture, name : String, keys : List(Strata.Coord.Key)) : (Stream needs capture) do
+    match s do
+      Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) ->
+        let others = List.filter(gone.sl_holds, fn h -> match h do SlHold(n, _) -> n != name end)
+        let ks = hold_keys(keys, hold_max(), So.empty(false), Nil)
+        let holds = match ks do
+          Nil -> others
+          _ -> Cons(SlHold(name, ks), others)
+        end
+        let lg = { gone with sl_holds: holds, sl_held: union_of(holds, So.empty(false)) }
+        let fresh = unheld(ks, gone, w, Nil)
+        match review(Dropped(w, m, lg), So.keys(lg.sl_hidden), c, fs) do
+          Dropped(w2, m2, lg2) ->
+            Stream(w2, c, fs, match fresh do
+                Nil -> q
+                _ -> List.append(q, fresh)
+              end, got, gts, mts, m2, lg2, gts2, mts2, rd)
+        end
+    end
+  end
+
+  doc "How many loaded chunks are there only because they are held."
+  fn held_count(s : Stream needs capture) : Int do match s do Stream(_, _, _, _, _, _, _, _, gone, _, _, _) -> So.size(gone.sl_hidden) end end
 
   pfn focus_keys(w : Strata.World.World, points : List((Float, Float, Float)), acc : List(Strata.Coord.Key)) : List(Strata.Coord.Key) do
     match points do
@@ -541,12 +642,13 @@ mod Strata.Stream do
     match s do
       Stream(w, c, _, _, got, gts, mts, m, gone, gts2, mts2, rd) ->
         let fs = focus_keys(w, points, Nil)
-        match drop_far(Dropped(w, m, gone), So.keys(Wo.chunks(w)), top(c, w), bands(c, top(c, w), fs)) do
+        let seen_to = review(Dropped(w, m, gone), So.keys(gone.sl_hidden), c, fs)
+        match drop_far(seen_to, match seen_to do Dropped(w1, _, _) -> So.keys(Wo.chunks(w1)) end, top(c, w), bands(c, top(c, w), fs)) do
           Dropped(w2, m2, gone2) ->
             -- stale keys still loaded (kept within the unload band) or wanted keep their place at the head of the queue
             let rd2 = match rd do Redo(st, n) -> Redo(So.fold(st, So.empty(0), fn (acc, k, v) -> if stale_wanted(c, top(c, w2), fs, w2, k) do So.put(acc, k, v) else acc end), n) end
             let ks = match rd2 do Redo(st, _) -> So.keys(st) end
-            Stream(w2, c, fs, prepend(ks, missing(w2, c, fs)), got, gts, mts, m2, gone2, gts2, mts2, rd2)
+            Stream(w2, c, fs, prepend(ks, wanted(w2, c, fs, gone2)), got, gts, mts, m2, gone2, gts2, mts2, rd2)
         end
     end
   end
@@ -560,7 +662,7 @@ mod Strata.Stream do
           (w2, dropped) ->
             let m2 = List.fold_left(dropped, m, fn (acc, k) -> forget(acc, k))
             let m3 = stale(m2, w2, So.keys(Wo.chunks(w2)))
-            Stream(w2, c, fs, missing(w2, c, fs), Nil, Nil, Nil, m3, List.fold_left(dropped, gone, fn (lg, k) -> log_unload(lg, k)), Nil, Nil, Redo(So.empty(0), n))
+            Stream(w2, c, fs, wanted(w2, c, fs, gone), Nil, Nil, Nil, m3, List.fold_left(dropped, gone, fn (lg, k) -> if is_hidden(lg, k) do unhide(lg, k) else log_unload(lg, k) end), Nil, Nil, Redo(So.empty(0), n))
         end
     end
   end
@@ -592,14 +694,23 @@ mod Strata.Stream do
 
   -- Are all eight children of coarse chunk [k] loaded and meshable (all their
   -- neighbours loaded)? Then they draw its region and it needs no mesh.
-  pfn under(w : Strata.World.World, k : Strata.Coord.Key) : Bool do
-    if Ko.level(k) <= 0 do false else all_meshable(w, Ko.children(k)) end
+  pfn under(w : Strata.World.World, hid : Strata.Store.Store(Bool), k : Strata.Coord.Key) : Bool do
+    if Ko.level(k) <= 0 do false else all_meshable(w, hid, Ko.children(k)) end
   end
-  pfn all_meshable(w : Strata.World.World, ks : List(Strata.Coord.Key)) : Bool do
+  pfn all_meshable(w : Strata.World.World, hid : Strata.Store.Store(Bool), ks : List(Strata.Coord.Key)) : Bool do
     match ks do
       Nil -> true
-      Cons(k, t) -> if Strata.Mesh.has_all(Wo.chunks(w), k) do all_meshable(w, t) else false end
+      Cons(k, t) -> if meshable(w, hid, k) do all_meshable(w, hid, t) else false end
     end
+  end
+  -- Are [k] and its 26 neighbours loaded, and none of them hidden ([hid])?
+  pfn meshable(w : Strata.World.World, hid : Strata.Store.Store(Bool), k : Strata.Coord.Key) : Bool do
+    if !Strata.Mesh.has_all(Wo.chunks(w), k) do false else if So.size(hid) == 0 do true else none_hidden(hid, k, 0) end end
+  end
+  pfn none_hidden(hid : Strata.Store.Store(Bool), k : Strata.Coord.Key, i : Int) : Bool do
+    if i >= 27 do true
+    else if So.has(hid, Ko.offset(k, i % 3 - 1, i / 9 - 1, (i / 3) % 3 - 1)) do false
+    else none_hidden(hid, k, i + 1) end end
   end
 
   -- A chunk arrived: it needs a mesh, and it may complete a neighbour's 27.
@@ -662,7 +773,7 @@ mod Strata.Stream do
   type Applied = Applied(Strata.World.World, Meshing, List(GenRes), Strata.Store.Store(Int), List(Strata.Coord.Key), ChunkLog)
 
   -- Insert up to n generated chunks. One for a key no longer wanted is
-  -- dropped; one for a loaded key is dropped unless it answers that key's
+  -- dropped (a held one goes into the world hidden); one for a loaded key is dropped unless it answers that key's
   -- newest stale stamp, when it replaces the loaded chunk (and it and its
   -- loaded neighbours need meshes if it changed); one answering an older
   -- stamp is dropped and its key asked for again. What is over budget waits
@@ -675,8 +786,8 @@ mod Strata.Stream do
           Applied(w, m, rest, rd, again, lg) ->
             let cur = So.get(rd, k)
             -- a stale key is kept while loaded in the unload band; anything else must be wanted
-            let keep = if cur == 0 do in_box(c, top(c, w), fs, k, 0) else stale_wanted(c, top(c, w), fs, w, k) end
-            if !keep do apply_gens(Applied(w, m, rest, So.remove(rd, k), again, lg), t, n, c, fs)
+            let boxed = if cur == 0 do in_box(c, top(c, w), fs, k, 0) else stale_wanted(c, top(c, w), fs, w, k) end
+            if !boxed && !is_held(lg, k) do apply_gens(Applied(w, m, rest, So.remove(rd, k), again, lg), t, n, c, fs)
             else if cur != 0 && st != cur do apply_gens(Applied(w, m, rest, rd, Cons(k, again), lg), t, n, c, fs)
             else if cur == 0 && Wo.is_loaded(w, k) do apply_gens(a, t, n, c, fs)
             else if n <= 0 do apply_gens(Applied(w, m, Cons(GenRes(k, st, ch), rest), rd, again, lg), t, n, c, fs)
@@ -688,7 +799,8 @@ mod Strata.Stream do
                 apply_gens(Applied(w2, if changed do stale(m, w2, add_todo(Nil, w2, k, 0)) else m end, rest, So.remove(rd, k), again, if changed do log_loaded(lg, k) else lg end), t, n - 1, c, fs)
               else
                 let w2 = put_made(w, k, ch)
-                apply_gens(Applied(w2, arrived(m, w2, k), rest, So.remove(rd, k), again, log_loaded(lg, k)), t, n - 1, c, fs)
+                if !boxed do apply_gens(Applied(w2, m, rest, rd, again, hide(lg, k)), t, n - 1, c, fs)
+                else apply_gens(Applied(w2, arrived(m, w2, k), rest, So.remove(rd, k), again, log_loaded(lg, k)), t, n - 1, c, fs) end
               end
             end end end end
         end
@@ -832,15 +944,16 @@ mod Strata.Stream do
     let skip = if st == 0 do Wo.is_loaded(w, k) else false end
     if skip do 0 - 1
     else
-      let want = if st == 0 do in_box(c, top(c, w), fs, k, 0) else stale_wanted(c, top(c, w), fs, w, k) end
+      let want = if st == 0 do in_box(c, top(c, w), fs, k, 0) || held_in(ld, k) else stale_wanted(c, top(c, w), fs, w, k) end
       if !want do 0 - 1 else if waiting_has(waiting, k) do 0 - 1 else if running(out, k) do 0 - 1 else if region_busy(k, out, ld) do 0 - 2 else st end end end end
     end
   end
-  -- the store's regions as a dispatch sees them, and the tasks in flight
-  type Loading = Loading(Option(Strata.Regions.RegionSource), List(GenTask))
+  -- the store's regions as a dispatch sees them, the tasks in flight, and the held keys
+  type Loading = Loading(Option(Strata.Regions.RegionSource), List(GenTask), Strata.Store.Store(Bool))
+  pfn held_in(ld : Loading, k : Strata.Coord.Key) : Bool do match ld do Loading(_, _, hs) -> So.size(hs) > 0 && So.has(hs, k) end end
   pfn region_busy(k : Strata.Coord.Key, out : List(GenTask), ld : Loading) : Bool do
     match ld do
-      Loading(src, fly) ->
+      Loading(src, fly, _) ->
         match to_read(src, k) do
           None -> false
           Some(rk) -> if reading(out, rk) do true else reading(fly, rk) end
@@ -910,7 +1023,7 @@ mod Strata.Stream do
               -- gets the list as its last use here, so the two threads never hold it together
               let ks = stamped(items)
               let n = List.length(items)
-              let src = match ld do Loading(sr, _) -> sr end
+              let src = match ld do Loading(sr, _, _) -> sr end
               let rr = reads_of(items, src, Nil)
               let task = gen_task(Wo.terrain(w), Wo.registry(w), items, Wo.seed(w), src)
               send_gens(t2, Cons(GenTask(ks, task, rr), out), w, c, fs, waiting, room - n, rd, ld, held)
@@ -927,25 +1040,25 @@ mod Strata.Stream do
 
   -- Start a mesh task for each todo chunk that needs one and has its 27,
   -- up to [room]; what does not fit stays on the todo list in [left].
-  pfn send_meshes(todo : List(Strata.Coord.Key), seen : Strata.Store.Store(Bool), m : Meshing, out : List(MeshTask), left : List(Strata.Coord.Key), w : Strata.World.World, room : Int) : Asked do
+  pfn send_meshes(todo : List(Strata.Coord.Key), seen : Strata.Store.Store(Bool), m : Meshing, out : List(MeshTask), left : List(Strata.Coord.Key), w : Strata.World.World, hid : Strata.Store.Store(Bool), room : Int) : Asked do
     match todo do
       Nil -> Asked(m, out, left)
       Cons(k, t) ->
         -- an arriving chunk puts itself and its 26 neighbours on the list, so
         -- most keys are there many times over: look at each once
-        if So.has(seen, k) do send_meshes(t, seen, m, out, left, w, room)
+        if So.has(seen, k) do send_meshes(t, seen, m, out, left, w, hid, room)
         else
           let seen2 = So.put(seen, k, true)
           match m do
             Meshing(need, asked, ready, td, clock) ->
               let want = So.get(need, k)
-              if want == 0 || want == So.get(asked, k) || !Strata.Mesh.has_all(Wo.chunks(w), k) do send_meshes(t, seen2, m, out, left, w, room)
+              if want == 0 || want == So.get(asked, k) || !meshable(w, hid, k) do send_meshes(t, seen2, m, out, left, w, hid, room)
               -- a coarse chunk over meshable children is not meshed; wake looks at it again when one goes
-              else if under(w, k) do send_meshes(t, seen2, m, out, left, w, room)
-              else if room <= 0 do send_meshes(t, seen2, m, out, Cons(k, left), w, room)
+              else if under(w, hid, k) do send_meshes(t, seen2, m, out, left, w, hid, room)
+              else if room <= 0 do send_meshes(t, seen2, m, out, Cons(k, left), w, hid, room)
               else
                 let task = mesh_task(Wo.registry(w), Strata.Mesh.around_of(Wo.chunks(w), k), Ko.level(k))
-                send_meshes(t, seen2, Meshing(need, So.put(asked, k, want), ready, td, clock), Cons(MeshTask(k, want, task), out), left, w, room - 1)
+                send_meshes(t, seen2, Meshing(need, So.put(asked, k, want), ready, td, clock), Cons(MeshTask(k, want, task), out), left, w, hid, room - 1)
               end end end
           end
         end
@@ -1049,11 +1162,11 @@ mod Strata.Stream do
                 match start_stale(w1, c, fs, Redo(rst2, rn), prepend(again, prepend(failed, q))) do
                   (w2, rd2, q1) ->
                     let rs2 = match rd2 do Redo(st, _) -> st end
-                    match send_gens(skip_running(q1, List.append(still_g, gts_new)), Nil, w2, c, fs, waiting, nonneg(nworkers(c) - List.length(still_g)), rs2, Loading(gone2.sl_source, List.append(still_g, gts_new)), Nil) do
+                    match send_gens(skip_running(q1, List.append(still_g, gts_new)), Nil, w2, c, fs, waiting, nonneg(nworkers(c) - List.length(still_g)), rs2, Loading(gone2.sl_source, List.append(still_g, gts_new), gone2.sl_held), Nil) do
                       Handed(q2, gts2) ->
                         match take_todo(m2) do
                           (m3, todo) ->
-                            match send_meshes(todo, So.empty(false), m3, Nil, Nil, w2, nonneg(nworkers(c) - List.length(still_m))) do
+                            match send_meshes(todo, So.empty(false), m3, Nil, Nil, w2, gone2.sl_hidden, nonneg(nworkers(c) - List.length(still_m))) do
                               -- what was started last tick is collected next tick; what starts now, the tick after
                               Asked(m4, mts2, left) -> Stream(w2, c, fs, q2, waiting, List.append(still_g, gts_new), List.append(still_m, mts_new), with_todo(m4, left), gone2, gts2, mts2, rd2)
                             end
@@ -1114,10 +1227,16 @@ mod Strata.Stream do
       Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) ->
         let (changed, dropped) = match reader_of(gone.sl_readers, name) do
           Some(SlReader(_, ch, dr)) -> (So.keys(ch), So.keys(dr))
-          None -> (So.keys(Wo.chunks(w)), Nil)
+          None -> (if So.size(gone.sl_hidden) == 0 do So.keys(Wo.chunks(w)) else shown(So.keys(Wo.chunks(w)), gone.sl_hidden, Nil) end, Nil)
         end
         let lg = { gone with sl_readers: Cons(SlReader(name, So.empty(false), So.empty(false)), readers_but(gone.sl_readers, name)) }
         (Stream(w, c, fs, q, got, gts, mts, m, lg, gts2, mts2, rd), changed, dropped)
+    end
+  end
+  pfn shown(ks : List(Strata.Coord.Key), hid : Strata.Store.Store(Bool), acc : List(Strata.Coord.Key)) : List(Strata.Coord.Key) do
+    match ks do
+      Nil -> acc
+      Cons(k, t) -> shown(t, hid, if So.has(hid, k) do acc else Cons(k, acc) end)
     end
   end
   pfn reader_of(rs : List(Reader), name : String) : Option(Reader) do List.find(rs, fn r -> match r do SlReader(n, _, _) -> n == name end) end

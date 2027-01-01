@@ -37,7 +37,7 @@ vec3 class_emission(uint c) {
 // a pose, its voxels the world's size (pos.w 0) or its own (pos.w metres: a fine body). A ray that enters a chunk looks at the bodies listed for that
 // chunk's cell and steps through each one's grid in the body's own frame.
 // Traced figures (Strata.Anim) are listed the same way, one group row a
-// figure (pos.w -1; dims: its first part row, how many, its rig): each part
+// figure (pos.w -1; dims: its first part row, how many, its rig, its colour): each part
 // row is a grid of its rig's palette indices at its own voxel size (pos.w).
 #define SHAPE_BLOCK 4   // strata_vk.c SV_SHAPE_BLOCK: the coarse layer's block, in the shape's own voxels
 struct BodyRow { vec4 pos; vec4 rot; ivec4 dims; vec4 sphere; };   // low corner (metres) and voxel size (0: the world's), rotation, size and first word of its classes, bounding sphere (voxels)
@@ -51,7 +51,9 @@ struct Hit {
     int face;        // the face the ray entered it by: 0 +y, 1 -y, 2 +x, 3 -x, 4 +z, 5 -z
     float t;         // distance along the ray, in voxels
     uint cls;        // its light class; a figure's voxel: PALETTE_HIT | rig x 256 + palette index
+    uint tint;       // a figure's colour (ubo.glsl, tinted), 0 for none and for anything else
     vec3 glow;       // emission gathered from thin voxels the ray passed through
+    float left;      // a ray that hit nothing: where it left the loaded world or came to its end, in voxels; -1 where it ran out of steps
 };
 
 // The rigs' palettes (strata_vk.c, sv_rig_palette): 256 entries a rig, two
@@ -70,6 +72,12 @@ vec3 hit_color(uint c) {
 vec3 hit_emission(uint c) {
     if (c < PALETTE_HIT) return class_emission(c);
     return hit_color(c) * (float(palette.e[c & 65535u].y >> 16) / 65535.0);
+}
+// The same as a mirror shows it: a figure's glow from its tint with it (gbuffer.frag). The rays that gather light for
+// memory use the one above: a flash is over in a few frames, and what they remembered of its glow would linger on the walls.
+vec3 seen_emission(Hit h) {
+    if (h.tint == 0u) return hit_emission(h.cls);
+    return tinted(hit_color(h.cls), h.tint) * max(float(palette.e[h.cls & 65535u].y >> 16) / 65535.0, tint_glow(h.tint));
 }
 
 ivec3 wrap(ivec3 v, ivec3 size) { return ((v % size) + size) % size; }
@@ -173,14 +181,16 @@ void body_ray(uint bi, vec3 ro, vec3 rd, float tmax, bool stop_glass, uint pal, 
 }
 
 // A traced figure's group row [gi]: its sphere first, then each of its parts.
-void figure_ray(uint gi, vec3 ro, vec3 rd, float tmax, inout float best, inout uint bcls, inout int bface) {
+void figure_ray(uint gi, vec3 ro, vec3 rd, float tmax, inout float best, inout uint bcls, inout int bface, inout uint btint) {
     vec4 sp = body_table.rows[gi].sphere;
     vec3 oc = sp.xyz - ro;
     float tca = dot(oc, rd);
     if (dot(oc, oc) - tca * tca > sp.w * sp.w || tca + sp.w < 0.0 || tca - sp.w > min(tmax, best)) return;
     ivec4 gd = body_table.rows[gi].dims;
     uint pal = PALETTE_HIT | (uint(gd.z) << 8);
+    float was = best;
     for (int j = 0; j < gd.y && j < 64; j++) body_ray(uint(gd.x + j), ro, rd, tmax, false, pal, best, bcls, bface);
+    if (best < was) btint = uint(gd.w);
 }
 
 // A coarse cell holds how high its contents reach above its floor, 1..8, or 0
@@ -200,7 +210,7 @@ bool skip_cell(uint top, float y, float dy) { return top == 0u || (dy >= 0.0 && 
 // just over it beside cells of the same surface that reach a layer higher,
 // and the volume holds every one of those voxels as full.
 bool trace_steps(vec3 ro, vec3 rd, float tmax, bool stop_glass, int steps, float fine_until, int skip_y, out Hit h) {
-    h.glow = vec3(0.0); h.t = tmax; h.cls = 0u; h.face = 0; h.voxel = ivec3(0);
+    h.glow = vec3(0.0); h.left = -1.0; h.t = tmax; h.cls = 0u; h.face = 0; h.tint = 0u; h.voxel = ivec3(0);
     ivec3 dims = u.vol.xyz;                       // the volume's size in chunks
     vec3 d = rd + (1.0 - step(1.0e-6, abs(rd))) * 1.0e-6;      // no exact zeros to divide by
     vec3 inv = 1.0 / d;
@@ -216,28 +226,28 @@ bool trace_steps(vec3 ro, vec3 rd, float tmax, bool stop_glass, int steps, float
     bool strode = false;                          // the last advance skipped voxels
     float fine = fine_until;
     // the nearest body voxel found so far, from the bodies listed in the chunks the ray has entered
-    float bt = 1.0e30; uint bcls = 0u; int bface = 0;
+    float bt = 1.0e30; uint bcls = 0u; int bface = 0; uint btint = 0u;
 #ifdef STRATA_TRACE_WORLD_ONLY
     const bool any_bodies = false;                // the blocks alone: collide.comp's particles meet no body or figure
 #else
     bool any_bodies = u.bodies.y > 0;
 #endif
     for (int i = 0; i < steps; i++) {
-        if (t >= tmax || t >= bt) break;
+        if (t >= tmax || t >= bt) { h.left = t; break; }
         vec3 p = ro + d * t;
         ivec3 v = ivec3(floor(p));
         ivec3 ch = v >> 5;
         if (ch != last_chunk) {
             ivec3 cell = wrap(ch, dims);
             ivec4 own = texelFetch(owner, cell, 0);
-            if (own.w == 0 || own.xyz != ch) break;                // off the edge of what is loaded
+            if (own.w == 0 || own.xyz != ch) { h.left = t; break; }   // off the edge of what is loaded
             last_chunk = ch; shift = cell - ch; chunk_top = stop_glass ? float((own.w & 63) - 1) : float((own.w >> 6) & 63);
             page = page_of(own.w); whole = uint(own.w >> 13);
             if (any_bodies) {
                 uvec2 e = body_cells.cells[cell.x + dims.x * (cell.y + dims.y * cell.z)];
                 for (uint k = 0u; k < e.y && k < 128u; k++) {
                     uint id = body_list.ids[e.x + k];
-                    if (body_table.rows[id].pos.w < 0.0) figure_ray(id, ro, d, tmax, bt, bcls, bface);
+                    if (body_table.rows[id].pos.w < 0.0) figure_ray(id, ro, d, tmax, bt, bcls, bface, btint);
                     else body_ray(id, ro, d, tmax, stop_glass, 0u, bt, bcls, bface);
                 }
             }
@@ -281,7 +291,7 @@ bool trace_steps(vec3 ro, vec3 rd, float tmax, bool stop_glass, int steps, float
         face = tn == tb.y ? (d.y > 0.0 ? 1 : 0) : (tn == tb.x ? (d.x > 0.0 ? 3 : 2) : (d.z > 0.0 ? 5 : 4));
         t = max(tn, t) + 1.0e-3;
     }
-    if (bt < tmax) { h.voxel = ivec3(floor(ro + d * bt)); h.face = bface; h.t = bt; h.cls = bcls; return true; }
+    if (bt < tmax) { h.voxel = ivec3(floor(ro + d * bt)); h.face = bface; h.t = bt; h.cls = bcls; h.tint = bcls >= PALETTE_HIT ? btint : 0u; return true; }
     return false;
 }
 

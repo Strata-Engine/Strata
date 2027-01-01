@@ -33,7 +33,10 @@
  * update with its springs frozen. A skipped figure is stale, so a query poses
  * it first: the camera never changes a mark, a socket or a hit. Each figure
  * keeps its last two posed matrix sets; an_draw_matrices and an_draw_list
- * draw between them. */
+ * draw between them.
+ *
+ * Colour: a figure may carry a tint and a flash that fades over it (an_tint,
+ * an_flash), for the drawing alone. */
 #ifndef STRATA_ANIM_H
 #define STRATA_ANIM_H
 #include <stdint.h>
@@ -72,6 +75,7 @@
 #define AN_FAR_EVERY 2             /* a figure past the far distance poses one update in this many */
 #define AN_TRACED 64               /* figures drawn traced at once; more are counted in stat 9 and drawn plain */
 #define AN_DRAW_MAX (1 << 14)      /* parts in one draw list (twice the arena's 7 680); more are counted in stat 10 */
+#define AN_FLASH_MAX 3600.0f       /* seconds a flash lasts at most */
 #define AN_SHADOW_REACH 24.0f      /* metres along the ground a figure out of view may lie from the view and still be listed for its shadow */
 
 /* why the last refused call was refused: an_stat(5) */
@@ -232,6 +236,9 @@ typedef struct {
     float pend;                  /* seconds since its last scheduled pose (the springs' dt) */
     float dmove;                 /* drawing: updates of motion from the pose before last to the last */
     float vbmin[3], vbmax[3], vpos[3];   /* its bounds and placement at its last scheduled pose (culling reads them) */
+    /* its colour: drawing only, never in an_hash (an_tint, an_flash) */
+    float tint[4], flash[4];     /* linear r, g, b and strength, each 0..1 */
+    float flash_t, flash_len;    /* the flash's seconds left, and its length */
     AnLayer layer[AN_LAYERS];
 } AnFig;
 typedef struct { float u; int32_t fig, layer, tag; float weight; } AnEvent;   /* u: how far through the update */
@@ -303,7 +310,7 @@ struct AnWorld {
     int skipped;                                                 /* figures the last update did not pose (stat 11) */
     double draw_over;                                            /* parts left out of the last draw list (stat 10) */
     float *dscratch;                                             /* AN_PARTS x 12: an_draw_matrices */
-    int32_t *dl_rp, *dl_flags; float *dl_xf;                     /* AN_DRAW_MAX: the draw list */
+    int32_t *dl_rp, *dl_flags, *dl_tint; float *dl_xf;           /* AN_DRAW_MAX: the draw list */
 };
 typedef struct AnWorld AnWorld;
 
@@ -319,7 +326,7 @@ static inline void an_close(AnWorld *w) {
     free(w->procs); free(w->proc_free);
     free(w->sockets); free(w->shapes); free(w->shape_of); free(w->brick_index); free(w->bricks);
     free(w->grid_head); free(w->grid_next); free(w->grid_slot); free(w->big); free(w->stamp); free(w->scratch); free(w->cand);
-    free(w->prev); free(w->dscratch); free(w->dl_rp); free(w->dl_flags); free(w->dl_xf);
+    free(w->prev); free(w->dscratch); free(w->dl_rp); free(w->dl_flags); free(w->dl_tint); free(w->dl_xf);
     free(w);
 }
 
@@ -366,12 +373,13 @@ static inline AnWorld *an_open(int capacity) {
     w->dscratch = (float *)calloc(AN_PARTS * 12, sizeof *w->dscratch);
     w->dl_rp = (int32_t *)malloc(AN_DRAW_MAX * sizeof *w->dl_rp);
     w->dl_flags = (int32_t *)malloc(AN_DRAW_MAX * sizeof *w->dl_flags);
+    w->dl_tint = (int32_t *)malloc(AN_DRAW_MAX * sizeof *w->dl_tint);
     w->dl_xf = (float *)malloc((size_t)AN_DRAW_MAX * 12 * sizeof *w->dl_xf);
     if (!w->rigs || !w->masks || !w->clips || !w->keys || !w->key_interp || !w->mark_t || !w->mark_tag || !w->figs ||
         !w->mats || !w->ids || !w->free_slots || !w->events || !w->events_tmp || !w->procs || !w->proc_free ||
         !w->sockets || !w->shapes || !w->shape_of || !w->brick_index || !w->bricks || !w->grid_head || !w->grid_next ||
         !w->grid_slot || !w->big || !w->stamp || !w->scratch || !w->cand || !w->prev || !w->dscratch || !w->dl_rp ||
-        !w->dl_flags || !w->dl_xf) { an_close(w); return NULL; }
+        !w->dl_flags || !w->dl_tint || !w->dl_xf) { an_close(w); return NULL; }
     for (int i = 0; i < AN_RIGS * AN_PARTS; i++) w->shape_of[i] = -1;
     for (uint32_t i = 0; i < gn; i++) w->grid_head[i] = -1;
     for (int i = 0; i < w->nprocs; i++) w->proc_free[i] = w->nprocs - 1 - i;   /* record 0 handed out first */
@@ -1390,7 +1398,13 @@ static inline void an_update(AnWorld *w, float dt) {
     w->nevents = 0;
     w->posed = 0;
     w->skipped = 0;
-    for (int s = 0; s < w->capacity; s++) if (w->figs[s].id >= 0) an_advance(w, &w->figs[s], dt);
+    for (int s = 0; s < w->capacity; s++) {
+        AnFig *f = &w->figs[s];
+        if (f->id < 0) continue;
+        an_advance(w, f, dt);
+        /* its flash runs out in time whatever the camera sees; what rounding leaves of the last step counts as none */
+        if (f->flash_t > 0) { f->flash_t -= dt; if (f->flash_t < f->flash_len * 1e-4f) f->flash_t = 0; }
+    }
     for (int d = 0; d <= w->max_depth; d++)
         for (int s = 0; s < w->capacity; s++) {
             AnFig *f = &w->figs[s];
@@ -1656,7 +1670,8 @@ static inline uint64_t an_hash_layers(uint64_t h, const AnFig *f) {
  * update posed it (a skipped figure's are its last pose, rewritten whole at
  * its next, and a query may have posed it since); its schedule; its
  * placement and culling bounds; the drop,
- * the procedural records and the attachment */
+ * the procedural records and the attachment. Not its tint or flash: two runs
+ * that differ only in colour hash the same */
 static inline uint64_t an_hash(const AnWorld *w) {
     uint64_t h = 1469598103934665603ull;
     for (int s = 0; s < w->capacity; s++) {
@@ -2208,6 +2223,47 @@ static inline void an_traced(AnWorld *w, int fig, int on) {
     else { f->traced = 2; w->nwaiting++; }
 }
 
+/* a number clamped to 0..1; one that is not a number is 0 */
+static inline float an_unit(float v) { return v > 0 ? (v < 1 ? v : 1) : 0; }
+/* figure fig drawn mixed toward a linear colour, strength 0..1 of the way,
+ * from the next draw list until set again; strength 0 for none. Like the
+ * flash it is drawing only: it changes no pose, mark, hit or hash. */
+static inline void an_tint(AnWorld *w, int fig, float r, float g, float b, float strength) {
+    AnFig *f = an_fig(w, fig);
+    if (!f) { an_refuse(w, AN_R_FIGURE); return; }
+    f->tint[0] = an_unit(r); f->tint[1] = an_unit(g); f->tint[2] = an_unit(b); f->tint[3] = an_unit(strength);
+}
+/* a colour over figure fig's tint that fades to it evenly over seconds of
+ * updates. It replaces the flash before it; no strength or no time ends one. */
+static inline void an_flash(AnWorld *w, int fig, float r, float g, float b, float strength, float seconds) {
+    AnFig *f = an_fig(w, fig);
+    if (!f) { an_refuse(w, AN_R_FIGURE); return; }
+    f->flash[0] = an_unit(r); f->flash[1] = an_unit(g); f->flash[2] = an_unit(b); f->flash[3] = an_unit(strength);
+    f->flash_len = seconds > 0 && f->flash[3] > 0 ? (seconds < AN_FLASH_MAX ? seconds : AN_FLASH_MAX) : 0;
+    f->flash_t = f->flash_len;
+}
+/* figure fig with neither tint nor flash */
+static inline void an_clear_tint(AnWorld *w, int fig) {
+    AnFig *f = an_fig(w, fig);
+    if (!f) { an_refuse(w, AN_R_FIGURE); return; }
+    memset(f->tint, 0, sizeof f->tint); memset(f->flash, 0, sizeof f->flash);
+    f->flash_t = f->flash_len = 0;
+}
+/* f's colour now as the draw list carries it, packed: bit 0 clear (the
+ * renderer's own), strength 0..127 in bits 1-7, then r, g, b in a byte each,
+ * square-root coded; 0 for none. The flash lies over the tint: the figure's
+ * own colour c drawn is mix(mix(c, tint, its strength), flash, its strength),
+ * folded here into the one colour and strength that give the same. */
+static inline uint32_t an_tint_word(const AnFig *f) {
+    float s = f->flash_t > 0 ? f->flash[3] * (f->flash_t / f->flash_len) : 0;
+    float under = f->tint[3] * (1 - s), k = under + s;
+    uint32_t q = (uint32_t)(k * 127 + 0.5f);
+    if (q == 0) return 0;
+    uint32_t word = q << 1;
+    for (int c = 0; c < 3; c++) word |= (uint32_t)(sqrtf(an_unit((f->tint[c] * under + f->flash[c] * s) / k)) * 255 + 0.5f) << (8 + 8 * c);
+    return word;
+}
+
 /* how far along from the pose before last to the last pose f is drawn at
  * blend 0..1: a figure posed every update, blend itself; one posed every
  * span updates walks the span over that many updates, (since + blend) /
@@ -2269,10 +2325,10 @@ static inline int an_shadow_in_view(const AnWorld *w, const AnFig *f) {
  * an_draw_matrices draws it: rig x AN_PARTS + part, its 3x4 and its flags
  * (bit 0 traced; bit 1 out of view, listed only because its sun shadow may
  * fall in view (an_draw_sun): for the shadow and the rays, not to be drawn;
- * the figure's id from bit 8). Answers how many; the arrays are the world's,
+ * the figure's id from bit 8), and its figure's colour (an_tint_word). Answers how many; the arrays are the world's,
  * valid until the next call. Past AN_DRAW_MAX parts the rest are left out,
  * counted in stat 10. */
-static inline int an_draw_list(AnWorld *w, float blend, const int32_t **rig_part, const float **xf, const int32_t **flags) {
+static inline int an_draw_list(AnWorld *w, float blend, const int32_t **rig_part, const float **xf, const int32_t **flags, const int32_t **tints) {
     int n = 0;
     w->draw_over = 0;
     for (int s = 0; s < w->capacity; s++) {
@@ -2283,18 +2339,21 @@ static inline int an_draw_list(AnWorld *w, float blend, const int32_t **rig_part
         const AnRig *r = &w->rigs[f->rig];
         const float *a = an_fig_prev(w, f), *b = an_fig_mats(w, f);
         float u = an_draw_u(f, blend);
+        int32_t tint = (int32_t)an_tint_word(f);
         for (int p = 0; p < r->nparts; p++) {
             if (!an_has_box(r, p)) continue;
             if (n >= AN_DRAW_MAX) { w->draw_over += 1; continue; }
             an_mat_mix(a + p * 12, b + p * 12, u, w->dl_xf + (size_t)n * 12);
             w->dl_rp[n] = f->rig * AN_PARTS + p;
             w->dl_flags[n] = (f->traced == 1 ? 1 : 0) | shade | (f->id << 8);
+            w->dl_tint[n] = tint;
             n++;
         }
     }
     if (rig_part) *rig_part = w->dl_rp;
     if (xf) *xf = w->dl_xf;
     if (flags) *flags = w->dl_flags;
+    if (tints) *tints = w->dl_tint;
     return n;
 }
 

@@ -38,6 +38,50 @@ now pose the ones whose bounds the ray or box could meet. With 500 skipped
 figures of 16 parts, a ray went from 0.287 ms to 0.038 ms. Two hits at exactly
 the same distance now always go to the lower figure id.
 
+**See-through surfaces where detail levels meet.** Chunks of different levels
+were drawn by the distance of their centres, which can put a far one in front.
+They are now compared by the cells that hold them, coarsest first
+(`native/strata_order.h`). Pictures with one level near the eye are unchanged.
+
+**Light in the far field.** `Strata.Render.set_far_light(radius, top)` keeps a
+height map of every level, so hills shade far and near ground, far valleys are
+darker than ridges, and water and wet ground reflect far hills. Off until
+called. In the viewer, `STRATA_FAR_LIGHT=1`; 2 draws the map.
+
+**Waves cross behind an island.** `Strata.Waves.solve_crossing` keeps both
+halves of a swell that wraps round an island, and `Strata.Render.set_sea_field`
+draws them added together; `Waves.height` and the rest give the same sea.
+`solve_sea` is unchanged. `Swell` has two new fields, `phase2` and `amp2`: code
+that builds one by hand gives them as empty arrays. Viewer scenes 163 and 164
+show it.
+
+**A colour for one figure.** `Strata.Anim.tint`, `flash` and `clear_tint`
+colour one figure over its rig's palette. A flash fades to the tint by itself.
+Above half strength the figure glows a little, so a hit reads at night. Mirrors
+show it on traced figures. Colour changes no mark, hit or hash. In the viewer's
+match a fighter flashes when hit.
+
+**Growth on surfaces.** Populations have three new layers: `hang` (roots and
+stalactites from ceilings), `attach` (moss and mushrooms on the instances of
+another layer, stamped or props) and `climb` (ivy over walls).
+`Strata.Blocks.register_growth` makes blocks that lie on a face, and
+`Strata.Edit.unsupported` lists them when what is behind them goes. Guests of a
+prop fall or leave with it. `Strata.Populate.with_density` tells a Ground what
+is solid. Functions of `Strata.Populate` that take a Ground now take `Ground
+needs capture`. The viewer shows examples with `STRATA_GROWTH=1` and in scenes
+155 to 157.
+
+**Water pressure.** `Strata.Fluid.with_pressure(f, 8, 2048)` lets connected
+water find one level: a U-shaped tunnel fills on both sides, and a shaft joined
+to the sea fills to its level. Off by default, and the simulation is then what
+it was. `Strata.Stream.hold` keeps up to 256 chunks a name loaded away from the
+focus, unmeshed; `Strata.Fluid.wants` lists those that moving water needs, and
+`Strata.Sim.with_fluid_hold` joins the two. `Strata.Fluid.with_catch_up` runs a
+few steps a call while water that was set aside makes up what it missed. A game
+whose code reaches `Strata.Fluid` (`Strata.Sound` does) must list
+`native/strata_noise.c` in its `[ffi]` sources, and `Strata.Sim.step` and
+`Strata.Fluid.begin` now need `IO.Foreign`.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,

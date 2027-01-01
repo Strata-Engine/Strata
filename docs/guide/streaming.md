@@ -41,6 +41,17 @@ chunk has the edited level-0 chunks under it coarsened over it
 the chunk), and an edit makes its ancestors stale (`Strata.World.stale`),
 which the stream puts through its generation queue again without waiting.
 
+## Holding chunks
+
+`Strata.Stream.hold(s, name, keys)` keeps level-0 chunks loaded wherever the
+focus is, at most 256 (`hold_max`) a name. Each call replaces what that name
+held, and an empty list lets go. They are generated after everything the
+focus wants. A chunk loaded only because it is held is in the world, so it
+can be read, edited and simulated. It is not meshed or drawn, so it is not
+in the light volume, and the readers of `take_changed_for` are not told of
+it. When the focus comes near it becomes a chunk like any other. Moving
+water uses this: see `fluids.md`.
+
 ## The far field
 
 Past the near chunks the world goes on in rings of coarser chunks (Part F
@@ -68,7 +79,9 @@ let (r2, s2) = Strata.Render.sync(r, Strata.Stream.tick(s1))
   levels meet on whole coarse chunks.
 - **Lit without rays.** A coarse chunk is lit by the sun and the sky alone,
   as light mode 1 lights everything; it is not in the light volume, casts
-  no shadow and is reflected only as sky.
+  no shadow and is reflected only as sky. `Strata.Render.set_far_light`
+  gives it shadows, sky light and reflections from a height map
+  ([lighting](lighting.md)).
 - **Seams.** Where two levels meet the ground can step by one coarse voxel,
   and a ring passing over terrain changes its shape once. The fog closes
   at the outer ring.

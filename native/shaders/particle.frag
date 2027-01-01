@@ -47,7 +47,7 @@ void main() {
             // a particle takes the sun only where the sun reaches it, and less sky under a roof
             vec3 at = v_world / u.eye.w;
             Hit h;
-            sun = u.sun.y > 0.0 && !trace(at, u.sun.xyz, 384.0, false, h) ? 1.0 : 0.0;
+            sun = u.sun.y > 0.0 && !trace(at, u.sun.xyz, 384.0, false, h) && !far_stops(at, u.sun.xyz, h.left) ? 1.0 : 0.0;
             open_sky = trace(at, vec3(0.0, 1.0, 0.0), 24.0, false, h) ? 0.3 : 1.0;
         }
         vec3 lit = cube ? u.sun_color.rgb * max(dot(n, u.sun.xyz), 0.0) * 0.8 * sun + sky_flat(n) * open_sky + 0.03

@@ -66,6 +66,21 @@ shadow from a shadow map. `attach` hangs one figure from another's socket
 (a torch, a sword). `override`, `aim`, `reach` and `spring` work after the
 layers, in that order.
 
+Every figure of a rig shares its palette; colour for one figure alone lies
+over it:
+
+```march
+let c1 = Strata.Anim.tint(a, fig, 0.1, 0.2, 0.9, 0.4)              -- linear colour, how much of it 0..1; stays until set again
+let c2 = Strata.Anim.flash(c1, fig, 1.0, 1.0, 1.0, 0.8, 0.12)      -- a hit: over the tint, fading to it in 0.12 s of updates
+let c3 = Strata.Anim.clear_tint(c2, fig)                           -- neither
+```
+
+A tinted figure is lit like any other. Above half strength it also glows a
+little, so a flash reads at night: keep a lasting tint at 0.5 or under. The
+glow shows on the figure and in mirrors but lights nothing round it. What
+hangs from a figure is a figure of its own and keeps its colours. Colour
+changes no mark, socket, hit or `hash`.
+
 A game links the kernel beside the renderer (forge does not build a
 dependency's C sources). A game that draws lists both:
 
@@ -92,7 +107,8 @@ prints once a second
 to 41 show the figures (`STRATA_SCENE=n`): 37 the stairs, 38 the sword
 mid-swing, 39 the creatures by the lake, 40 the arena (512 runners; for
 timing, `STRATA_ARENA_LOG=1`, `STRATA_ARENA_RAYS=n`), 41 figure shadows
-under leaves. Measurements are in `RESULTS.md`.
+under leaves; 150 shows tints and flashes and 151 a flash beside a mirror
+(`STRATA_TINT=0` for the same figures without). Measurements are in `RESULTS.md`.
 
 `scripts/anim_check.sh` builds `animcheck/` and runs its scenes; to see the
 chain's matrices at t = 0, 0.25 and 0.5:

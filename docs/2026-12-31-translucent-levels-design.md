@@ -1,6 +1,9 @@
 # The order of see-through surfaces between chunks: design
 
-Status: proposed, not built. Date: 2026-12-31.
+Status: sections 1 and 2 built (`native/strata_order.h`), 2026-12-31. Section 3
+(dense chunks) is left until a game needs it. No golden scene was added: with
+the viewer's radii the wrong pairs lie at the edges of chunks 300 m away, a few
+pixels wide. `native/tests/order_test.c` checks the order along rays instead.
 Follows: the addendum on translucent order in `2026-11-10-renderer-design.md`.
 
 ## Intent

@@ -33,9 +33,10 @@ layout(set = 0, binding = 0) uniform U {
     vec4 sea_waves[9];  // sv_set_sea: the sea's nine waves, xy a direction (unit), z the wavenumber (radians a metre), w the angular speed (radians a second)
     vec4 sea_amps[3];   // their shares of the amplitude, in order (x, y, z, w of each)
     vec4 sea_field;     // sv_set_sea_field: xy the refracted swell's low corner, z its cell size (metres), w its angular frequency
-    vec4 sea_fgrid;     // its cells across and down (x 0: no field), zw its deep-water direction (unit)
+    vec4 sea_fgrid;     // its cells across and down (x 0: no field; under 0: a crossing sea, two trains a cell), zw its deep-water direction (unit)
     vec4 rain_meta;  // sv_set_rain_cells: x how many cells, y the rain falling everywhere 0..1, z 1 when rain is local (else u.weather.w and .y hold everywhere)
     vec4 rain_cells[16]; // two a cell: (x, z, radius m, rain 0..1), (trail x, z: back along its path, m; 0, 0)
+    vec4 far;        // the far map (sv_set_far_map, sv_set_far_light): x its levels (0: off), y its size in chunks, z 1 to draw the map itself
 } u;
 
 // The cutaway: is the surface at p (metres) hidden this frame? Above the
@@ -127,6 +128,17 @@ vec3 oct_dec(vec2 e) {
     n.z += n.z >= 0.0 ? -t : t;
     return normalize(n);
 }
+// A figure's colour (strata_anim.h, an_tint_word): its strength in bits 1 to
+// 7, then r, g, b in a byte each, square-root coded; no strength, none.
+float tint_strength(uint t) { return float((t >> 1) & 127u) / 127.0; }
+vec3 tinted(vec3 col, uint t) {
+    vec3 q = vec3(float((t >> 8) & 255u), float((t >> 16) & 255u), float(t >> 24)) / 255.0;
+    return mix(col, q * q, tint_strength(t));
+}
+// The least such a figure emits, so a flash reads in the dark: nothing up to half strength, FLASH_GLOW at full.
+const float FLASH_GLOW = 0.15;
+float tint_glow(uint t) { return max(tint_strength(t) - 0.5, 0.0) * 2.0 * FLASH_GLOW; }
+
 // The nearest of the six face directions to n: 0 +y, 1 -y, 2 +x, 3 -x, 4 +z, 5 -z.
 int nearest_face(vec3 n) {
     vec3 a = abs(n);

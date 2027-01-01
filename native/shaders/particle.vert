@@ -136,7 +136,7 @@ void main() {
         if (u.light.x >= 2.0 && u.light.x < 9.0) {
             vec3 at = pos / u.eye.w;
             Hit h;
-            sun = u.sun.y > 0.0 && !trace(at, u.sun.xyz, 384.0, false, h) ? 1.0 : 0.0;
+            sun = u.sun.y > 0.0 && !trace(at, u.sun.xyz, 384.0, false, h) && !far_stops(at, u.sun.xyz, h.left) ? 1.0 : 0.0;
             open_sky = trace(at, vec3(0.0, 1.0, 0.0), 24.0, false, h) ? 0.3 : 1.0;
         }
         v_light = vec4(sun, open_sky, 0.0, 1.0);

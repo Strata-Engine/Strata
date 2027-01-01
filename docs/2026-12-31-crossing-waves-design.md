@@ -1,6 +1,8 @@
 # Waves that cross behind an island: design
 
-Status: proposed, not built. Date: 2026-12-31.
+Status: built, in the spec's order; see "As built" at the end for where it
+differs. Not built: the browser host, which has no refracted swell to add to.
+Date: 2026-12-31.
 Follows: `2026-11-23-waves-design.md`, which left this as its follow-up.
 
 ## Intent
@@ -160,3 +162,44 @@ scene at a fixed time.
 - **The seam in section 3** is the hardest part. If it shows, the fallback is
   to store three trains (open, left, right) at six floats a cell, with no
   switch at all.
+
+## As built
+
+`Strata.Waves.solve_crossing`, `begin_solve_crossing` and `crossing_labels`
+(the labels, to look at); `Vk.set_sea_fields`; viewer scenes 163 (from above)
+and 164 (low over the lee). Where it differs from the text above:
+
+- **Labels start on the shelf too.** A shelf turns the swell in long before
+  it nears the shore, so with labels at the shore alone the scene's own island
+  had no lee. They also start straight out from each of the island's ends, for
+  as far as the shelf shortens the swell by over 2%.
+- **Labels are shares.** A cell takes its two neighbours' labels weighed as
+  its phase was, so the line follows the swell and not the grid. Copying one
+  neighbour's label bent the line toward the grid's axes.
+- **The side** is the half of the island, across the swell, that a shore cell
+  is on. On a shore that faces along the swell the nearer widest point can be
+  the wrong one.
+- **Land that touches the grid's border** is no island: the end it has may be
+  past the border.
+- **The lee** is the water within the island's width of the line, kept to one
+  to three wavelengths, and past the island's end on its side.
+- **The seam** is at the lee's outer edge on the right. There both fields hold
+  the right train's phase, and its height passes from A to B over four cells:
+  the sum does not change. A's height is then 0 for four cells, its phase
+  becomes the left train's in the middle of those, and the left train rises
+  from nothing. The fallback of three trains was not needed.
+- **Each side is marched again from six cells behind the line**, as the first
+  march let the other half in there a little.
+- **The scene is a tank**, drawn at a tenth of its size. The ocean shader
+  flattens the swell in a view from so high up.
+
+| | target | measured |
+|---|---|---|
+| solve with one island, 512 x 512 | 40% more | 20% more |
+| a sea with no lee | under 5% more | no difference |
+| GPU, sea filling the view | under 0.1 ms more | not measured on a real GPU |
+| memory, 512 x 512 | 4 MB in place of 2 | 4 MB a frame's copy, once a crossing sea is set |
+
+`native/tests/sea_swell_test.cpp` compiles the shader's `sea_swell.glsl` and
+reads it at 1,000 points; `waves_test` holds `Strata.Waves.surface` to the same
+sums.

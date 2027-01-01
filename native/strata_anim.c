@@ -27,7 +27,7 @@
  * themselves on the monotonic clock (an_x_timing). The kernel never reads a
  * clock, so no answer depends on it. */
 /* Rewritten by stamp_anim.sh whenever strata_anim.h changes (GAPS S14). */
-#define STRATA_ANIM_STAMP "c5b76ab9690c3350"
+#define STRATA_ANIM_STAMP "72bb5aa4b0063947"
 #include <stdint.h>
 #include <time.h>
 #include "strata_anim.h"
@@ -215,6 +215,14 @@ void an_x_draw_sun(double x, double y, double z) {
 }
 void an_x_always(int64_t fig, int64_t on) { if (g_w) an_always(g_w, (int)fig, on != 0); }
 void an_x_traced(int64_t fig, int64_t on) { if (g_w) an_traced(g_w, (int)fig, on != 0); }
+/* figure fig's colour, for the drawing alone: a tint, a flash over it that fades by itself, or neither */
+void an_x_tint(int64_t fig, double r, double g, double b, double strength) {
+    if (g_w) an_tint(g_w, (int)fig, (float)r, (float)g, (float)b, (float)strength);
+}
+void an_x_flash(int64_t fig, double r, double g, double b, double strength, double seconds) {
+    if (g_w) an_flash(g_w, (int)fig, (float)r, (float)g, (float)b, (float)strength, (float)seconds);
+}
+void an_x_clear_tint(int64_t fig) { if (g_w) an_clear_tint(g_w, (int)fig); }
 
 /* how many parts figure fig has; 0 if there is no such figure */
 int64_t an_x_parts(int64_t fig) {
@@ -358,7 +366,7 @@ double an_x_stat(int64_t which) { return g_w ? an_stat(g_w, (int)which) : 0; }
  * animate still links): every visible part of every figure, drawn at blend
  * 0..1 between its last two poses, as an_draw_list lists them. The arrays
  * are the world's, valid until the next call; 0 with no world. */
-int an_x_draw_list(double blend, const int32_t **rig_part, const float **xf, const int32_t **flags) {
-    if (!g_w) { if (rig_part) *rig_part = NULL; if (xf) *xf = NULL; if (flags) *flags = NULL; return 0; }
-    return an_draw_list(g_w, (float)blend, rig_part, xf, flags);
+int an_x_draw_list(double blend, const int32_t **rig_part, const float **xf, const int32_t **flags, const int32_t **tints) {
+    if (!g_w) { if (rig_part) *rig_part = NULL; if (xf) *xf = NULL; if (flags) *flags = NULL; if (tints) *tints = NULL; return 0; }
+    return an_draw_list(g_w, (float)blend, rig_part, xf, flags, tints);
 }

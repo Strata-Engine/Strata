@@ -604,3 +604,10 @@ and then says `using ::free`, but only the renamed function was declared:
 `no member named 'free' in the global namespace`. libc++ (macOS) does not do
 this. `native/strata_vox.cpp` works round it by including `<stdlib.h>` with
 the macros set aside and declaring what they expand to.
+
+## S58: `sig` cannot be a name
+
+A parameter named `sig` ends the parse of the whole module: the error is
+"This `mod` has no matching `end`", with "I only noticed at `sig`" under it
+from `march --check` and nothing about it from `forge test`. Workaround:
+another name.
