@@ -18,6 +18,7 @@ for d in . demo viewer soundcheck animcheck entcheck savecheck plugins/strata_ta
 done
 # C tests, the audio goldens, then the golden images; all need a compiler, the last a GPU
 mkdir -p native/tests/bin
+if ! native/stamp_water.sh --check > .verify.log 2>&1; then echo "FAIL: native/stamp_water.sh --check"; tail -5 .verify.log; exit 1; fi
 # (*_test.cpp: tests of native/strata_vox.cpp, C++ because ogt_vox.h is;
 # -fno-exceptions keeps them free of the C++ runtime, and -ffp-contract=off keeps
 # floating point unfused, as in the forge builds, so the noise test runs the kernel forge builds)

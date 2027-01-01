@@ -1,6 +1,21 @@
 # Water pressure, and water that keeps moving out of sight: design
 
-Status: proposed, not built. Date: 2026-12-31.
+Status: built, both parts, off by default. Date: 2026-12-31.
+Numbers: `RESULTS.md`, "Water pressure". Where it differs from the text below:
+
+- The search is in C (`native/strata_water.h`). March took 315 ms for the
+  8 searches of the budget.
+- One search serves every cell it visits, so "mark the outlets awake" is not
+  a rule of its own: waking any full cell, or a cell on top of one, is enough.
+- A source goes on to the next outlet when the first is full, and an outlet to
+  the next source when the first is used up. One pair a step was too slow.
+- The sea gives through a tunnel and takes nothing in. A lake above sea level,
+  joined to the sea only under water, does not drain.
+- Catching up ends when the steps missed are made up (1200 at most) or all
+  water is at rest, not when the returned cells rest. `Fluid.owe` tells it of
+  steps missed by a saved game; nothing calls it for a game yet.
+- `Fluid.wants` lists all 26 chunks about an active one, not only those a cell
+  touches, because a way down is sought up to 16 cells away.
 Follows: `2026-11-10-fluid-design.md`, which left both out.
 
 ## Intent

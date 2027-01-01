@@ -359,7 +359,8 @@ and each guide's own limits. The ones a game meets first:
   so a game lists them (above).
 - The lighting reaches only as far as the loaded chunks, with one bounce; the
   far field is lit without rays.
-- Water has no pressure and moves only in loaded chunks.
+- Water has no pressure unless a game turns it on, and moves only in loaded
+  chunks; a game can hold up to 256 more for it.
 - A store survives the game crashing, not the machine losing power (GAPS S49).
 - Generating an island chunk costs about 3.7 ms of CPU against a 1 ms target,
   and entering a new chunk spends 5 to 7 ms in `Strata.Stream.set_focus`.

@@ -1,7 +1,9 @@
 -- How long pressure takes in a fluid step, built as a release program by
 -- `forge bench`. First tanks of water at rest, each larger than a search:
 -- 8 searches of 2048 cells a step. Then a U-tunnel 200 voxels round with
--- one side filled: steps to level, and the dearest step.
+-- one side filled: steps to level, and the dearest step. Last, what water
+-- out of sight costs the main thread: `wants` with 4096 active cells, and
+-- `hold` with 256 chunks, the same ones each time.
 mod PressureStep do
   needs IO
   alias Strata.World as Wpr
@@ -69,6 +71,9 @@ mod PressureStep do
     if y > 90 do acc else height(w, x, z, y + 1, acc + (match Wpr.get_block(w, x, y, z) do id -> if id >= 2 do id - 1 else 0 end end)) end
   end
 
+  pfn wants_go(f : Strata.Fluid.Fluid, n : Int, acc : Int) : Int do if n <= 0 do acc else wants_go(f, n - 1, acc + List.length(Fpr.wants(f))) end end
+  pfn hold_go(s : Strata.Stream.Stream, ks : List(Strata.Coord.Key), n : Int) : Strata.Stream.Stream do if n <= 0 do s else hold_go(Strata.Stream.hold(s, "fluid", ks), ks, n - 1) end end
+
   fn main() : Unit needs IO do
     let w0 = load(Wpr.new(reg(), flat(), 7, 1.0), 0)
     let n = Authority.must(Env.get_int("PRESSURE_TANKS", 8))
@@ -80,6 +85,18 @@ mod PressureStep do
     let _s = times(f, w, reps, 0)
     let ms = System.monotonic_time() - t0
     println("pressure: " ++ int_to_string(n) ++ " searches of 2048 cells, " ++ float_to_string(int_to_float(ms) /. int_to_float(reps)) ++ " ms a step (" ++ int_to_string(_s) ++ ")")
+    let active = List.fold_left(List.range(0, 4096), f0, fn (a, i) -> Fpr.wake_cell(a, 2 * (i % 64), 4 * (i / 1024), 2 * (i / 64 % 16)))
+    let t2 = System.monotonic_time()
+    let got = wants_go(active, 100, 0)
+    let t3 = System.monotonic_time()
+    let st = Strata.Stream.run_until_settled(Strata.Stream.set_focus(Strata.Stream.start(Wpr.new(reg(), flat(), 7, 1.0), Strata.Stream.config(6, 3, 64, 4)), [(0.5, 0.5, 0.5)]), 100000)
+    let far = List.map(List.range(0, 256), fn i -> Cpr.key(40 + i % 16, i / 128, (i / 16) % 8))
+    let held = Strata.Stream.run_until_settled(Strata.Stream.hold(st, "fluid", far), 100000)
+    let t4 = System.monotonic_time()
+    let held2 = hold_go(held, far, 100)
+    let t5 = System.monotonic_time()
+    Strata.Stream.stop(held2)
+    println("out of sight: wants, 4096 active cells, " ++ float_to_string(int_to_float(t3 - t2) /. 100.0) ++ " ms (" ++ int_to_string(got / 100) ++ " chunks); hold, 256 chunks, " ++ float_to_string(int_to_float(t5 - t4) /. 100.0) ++ " ms (" ++ int_to_string(Strata.Stream.held_count(held2)) ++ " held)")
     -- the U: shafts s x s and 80 tall, 40 apart: 200 round
     let s = Authority.must(Env.get_int("PRESSURE_SIDE", 4))
     let rock = box(w0, -1, 0, -1, 2 * s + 32, 80, s, 1)

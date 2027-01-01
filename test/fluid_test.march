@@ -1144,4 +1144,140 @@ mod FluidTest do
       end
     end
   end
+
+  -- ── Out of sight ─────────────────────────────────────────────────────────
+  -- Stone to y = 5, and in it a channel from x = 1 to x = 100, two wide, z = 10 and 11, its floor at y = 1, with a pit four deep at x = 70 to 72.
+  pfn channel_land() : Strata.Terrain.Gen do
+    Strata.Terrain.gen(fn (k, seed) ->
+      let x0 = 32 * Cf.kx(k)
+      let solid = if Cf.ky(k) < 0 do Chf.uniform(1) else if Cf.ky(k) == 0 do Chf.fill_box(Chf.uniform(0), 0, 0, 0, 31, 5, 31, 1) else Chf.uniform(0) end end
+      if Cf.kz(k) != 0 do solid
+      else if Cf.ky(k) == 0 do cut(solid, x0, 1, 100, 1, 5)
+      else if Cf.ky(k) == -1 do cut(solid, x0, 70, 72, 29, 31) else solid end end end)
+  end
+  -- [c], whose x starts at [x0], with z = 10 and 11 of x = a to b, rows y0 to y1, emptied; the pit's top row is the channel's floor, y = 0
+  pfn cut(c : Strata.Chunk.Chunk, x0 : Int, a : Int, b : Int, y0 : Int, y1 : Int) : Strata.Chunk.Chunk do
+    let lo = if a > x0 do a - x0 else 0 end
+    let hi = if b < x0 + 31 do b - x0 else 31 end
+    if lo > hi do c
+    else
+      let c2 = Chf.fill_box(c, lo, y0, 10, hi, y1, 11, 0)
+      if y0 == 1 && x0 == 64 do Chf.fill_box(c2, 6, 0, 10, 8, 0, 11, 0) else c2 end
+    end
+  end
+  pfn begin_channel() : Strata.Stream.Stream do
+    Strata.Stream.run_until_settled(Strata.Stream.set_focus(Strata.Stream.start(Wf.new(reg(), channel_land(), 7, 1.0), Strata.Stream.config(1, 1, 64, 4)), [(0.5, 0.5, 0.5)]), 20000)
+  end
+  -- [n] steps of fluid and stream; with [hold], what the water wants is held
+  pfn flow(f : Strata.Fluid.Fluid, s : Strata.Stream.Stream, hold : Bool, n : Int) : (Strata.Fluid.Fluid, Strata.Stream.Stream) do
+    if n <= 0 do (f, s)
+    else
+      match F.step(f, s, Nil) do
+        (f2, s2) ->
+          let s3 = if hold do Strata.Stream.hold(s2, "fluid", F.wants(f2)) else s2 end
+          flow(f2, Strata.Stream.run_until_settled(s3, 20), hold, n - 1)
+      end
+    end
+  end
+  pfn to(s : Strata.Stream.Stream, x : Float) : Strata.Stream.Stream do Strata.Stream.run_until_settled(Strata.Stream.set_focus(s, [(x, 0.5, 0.5)]), 20000) end
+  -- the channel's water, and a signature of it
+  pfn channel_water(s : Strata.Stream.Stream) : Int do F.amount(Strata.Stream.world(s), reg(), 0, -4, 9, 101, 6, 12) end
+  pfn channel_stamp(s : Strata.Stream.Stream) : Int do
+    let w = Strata.Stream.world(s)
+    List.fold_left(List.range(0, 101 * 9 * 2), 7, fn (acc, i) -> int_and(int_wrapping_mul(acc, 1000003) + Wf.get_block(w, i % 101, (i / 101) % 9 - 3, 10 + i / 909), 1152921504606846975))
+  end
+  -- A flood let go at the channel's near end, left after five steps for a place 20 chunks off, 400 steps, and back; [f] the fluid.
+  -- (what was active or set aside while away at the end, the fluid and stream once back and [back] steps on)
+  pfn leave_flood(f : Strata.Fluid.Fluid, hold : Bool, away : Bool, back : Int) : (Int, Strata.Fluid.Fluid, Strata.Stream.Stream) do
+    let s0 = begin_channel()
+    let o = Ef.fill_box(Strata.Stream.world(s0), 1, 1, 10, 8, 5, 11, 9)
+    match flow(F.wake(f, Ef.world(o), o), Strata.Stream.apply(s0, o), hold, 5) do
+      (f1, s1) ->
+        match flow(f1, if away do to(s1, 640.5) else s1 end, hold, 400) do
+          (f2, s2) -> match flow(f2, to(s2, 48.5), hold, back) do (f3, s3) -> (F.active_count(f2) + F.dormant_count(f2), f3, s3) end
+        end
+    end
+  end
+
+  describe "Fluid out of sight" do
+    test "a flood left behind runs on in held chunks, to the same end as one that was watched" do
+      match (leave_flood(fluid(), true, true, 5), leave_flood(fluid(), true, false, 5)) do
+        ((left, f1, s1), (_, _, s2)) ->
+          Test.assert_eq_int(left, 0, "it came to rest while nobody was there")
+          Test.assert_eq_int(List.length(F.wants(f1)), 0, "water at rest wants no chunks")
+          Test.assert_eq_int(channel_water(s1), 640, "no water is lost")
+          Test.assert_eq_int(channel_stamp(s1), channel_stamp(s2), "the same water in the same cells")
+          Strata.Stream.stop(s1)
+          Strata.Stream.stop(s2)
+      end
+    end
+    test "without holding, the flood stops where it was and goes on when the focus is back" do
+      match leave_flood(fluid(), false, true, 0) do
+        (left, f1, s1) ->
+          Test.assert_true(left > 0, "set aside, not at rest")
+          Test.assert_eq_int(F.owed(f1), 0, "nothing is owed without catching up")
+          match flow(f1, s1, false, 400) do
+            (f2, s2) ->
+              Test.assert_eq_int(F.active_count(f2), 0, "then it comes to rest")
+              Test.assert_eq_int(channel_water(s2), 640, "with all its water")
+              Strata.Stream.stop(s2)
+          end
+      end
+    end
+    test "wants lists the chunk with most active cells first, then those about it, and no more than can be held" do
+      let f = F.wake_cell(F.wake_cell(F.wake_cell(fluid(), 100, 5, 5), 101, 5, 5), 5, 5, 5)
+      match F.wants(f) do
+        Cons(a, Cons(b, t)) ->
+          Test.assert_true(Cf.key_eq(a, Cf.key(3, 0, 0)) && Cf.key_eq(b, Cf.key(0, 0, 0)), "the two with active cells, in order")
+          Test.assert_eq_int(List.length(t), 52, "and the 26 about each")
+        _ -> Test.assert_true(false, "no chunks")
+      end
+      let many = List.fold_left(List.range(0, 40), fluid(), fn (g, i) -> F.wake_cell(g, 96 * i, 0, 0))
+      Test.assert_eq_int(List.length(F.wants(many)), Strata.Stream.hold_max(), "40 chunks 3 apart would want 1080")
+    end
+    test "water set aside catches up when it is back, several steps a call, and stops when it is at rest" do
+      match leave_flood(F.with_catch_up(fluid(), 4), false, true, 0) do
+        (_, f0, s0) ->
+          match flow(f0, s0, false, 1) do
+            (f1, s1) ->
+              Test.assert_true(F.owed(f1) > 0, "steps are owed")
+              Test.assert_eq_int(F.steps(f1) - F.steps(f0), 4, "one call, four steps")
+              match flow(f1, s1, false, 200) do
+                (f2, s2) ->
+                  Test.assert_eq_int(F.active_count(f2), 0, "at rest")
+                  Test.assert_eq_int(F.owed(f2), 0, "nothing is owed any more")
+                  Test.assert_eq_int(channel_water(s2), 640, "no water is lost")
+                  Strata.Stream.stop(s2)
+              end
+          end
+      end
+    end
+    test "a call that catches up is the same as its steps one by one, on a worker too" do
+      let w = box(box(box(fresh(), -6, 0, -6, 12, 6, 12, 1), 0, 1, 0, 9, 6, 2, 0), 0, 1, 0, 2, 6, 2, water(8))
+      let woken = wake_box(pressed(), 0, 1, 0, 9, 6, 2, 0, 1, 0)
+      let plain = run(woken, w, 12)
+      let quick = F.owe(F.with_catch_up(woken, 4), 1000)
+      let caught = run(quick, w, 3)
+      Test.assert_eq_int(F.steps(fluid_of(caught)), 12, "three calls, twelve steps")
+      Test.assert_eq_int(stamp(world_of(caught), -2, 0, -2, 7), stamp(world_of(plain), -2, 0, -2, 7), "the same world")
+      Test.assert_eq_int(F.active_count(fluid_of(caught)), F.active_count(fluid_of(plain)), "as many cells still active")
+      match F.begin(quick, w, Nil) do
+        (fl, job) ->
+          match F.finish_world(job, fl, w) do
+            (_, o) -> Test.assert_eq_int(stamp(Ef.world(o), -2, 0, -2, 7), stamp(world_of(run(woken, w, 4)), -2, 0, -2, 7), "and from a worker")
+          end
+      end
+    end
+    test "catching up on a worker beside a growing sea is never dropped" do
+      let w = put(sea_shaft(), 0, -3, 10, 0)
+      match F.begin(F.owe(F.with_catch_up(wake_box(F.with_pressure(seafluid(), 8, 2048), -3, -3, 5, 3, -1, 16, -3, -3, 5), 4), 100), w, Nil) do
+        (fl, job) ->
+          match F.finish_world(job, fl, w) do
+            (f2, o) ->
+              Test.assert_eq_int(F.steps(f2), 4, "four steps were applied")
+              Test.assert_true(seas(Ef.world(o), 0, -3, 10, 0, -1, 16) >= 4, "and the sea went on into the tunnel in each")
+          end
+      end
+    end
+  end
 end

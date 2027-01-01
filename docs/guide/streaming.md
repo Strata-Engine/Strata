@@ -41,6 +41,17 @@ chunk has the edited level-0 chunks under it coarsened over it
 the chunk), and an edit makes its ancestors stale (`Strata.World.stale`),
 which the stream puts through its generation queue again without waiting.
 
+## Holding chunks
+
+`Strata.Stream.hold(s, name, keys)` keeps level-0 chunks loaded wherever the
+focus is, at most 256 (`hold_max`) a name. Each call replaces what that name
+held, and an empty list lets go. They are generated after everything the
+focus wants. A chunk loaded only because it is held is in the world, so it
+can be read, edited and simulated. It is not meshed or drawn, so it is not
+in the light volume, and the readers of `take_changed_for` are not told of
+it. When the focus comes near it becomes a chunk like any other. Moving
+water uses this: see `fluids.md`.
+
 ## The far field
 
 Past the near chunks the world goes on in rings of coarser chunks (Part F
