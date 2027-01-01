@@ -909,6 +909,8 @@ static int ui_art_make(uint32_t w, uint32_t h, const unsigned char *rgba) {
 static int glyphs_make(void) {
     g.glyph_px = (uint32_t)st_atlas_page_px(); g.glyph_pages = (uint32_t)st_atlas_max_pages();
     if (!g.glyph_px || !g.glyph_pages) { die("text could not start", 0); return 0; }
+    /* this window's atlas is empty: glyphs drawn for a window closed since must be drawn again */
+    st_atlas_config((int64_t)g.glyph_px, (int64_t)g.glyph_pages);
     if (!make_sampled(VK_FORMAT_R8_UNORM, g.glyph_px, g.glyph_px, g.glyph_pages, 1, NULL, 1, &g.glyphs)) return 0;
     VkSamplerCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
         .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,

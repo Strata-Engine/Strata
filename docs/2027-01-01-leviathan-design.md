@@ -91,6 +91,21 @@ The world is a strange myth, not low fantasy.
   `lib/voice.march`.
 - Flowers spring from a kind leviathan's steps, embers from a cruel one's.
 
+## Saving
+
+A save is the realm, not the blocks: the world is made from the realm on
+loading, as it is when a map starts. The file is about 650 KB. Saving takes
+about 25 ms and reading about 125 ms on the test machine.
+
+There are three slots and an autosave, written every five minutes and when a
+war is left. Files are in `~/.local/share/leviathan`, or the folder named by
+`STRATA_SAVES`. A test plays a war and its loaded copy on for 90 seconds and
+compares them byte for byte.
+
+When a saved type changes shape, raise `version` in `lib/saves.march`. Older
+files are then refused with a message. Kinds of soldier and building are kept
+as numbers, so add new ones at the end of their lists.
+
 ## Not done
 
-Saving, walls with gates, and picking things up with the hand.
+Walls with gates, and picking things up with the hand.

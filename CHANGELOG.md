@@ -5,6 +5,14 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Text after a window is opened again.** A game that closed its window and
+opened another drew no text in the second one. It does now.
+
+**A game's own state in one file.** `Strata.Pack` turns a tree of plain
+values into a checksummed file and back. The land, army, creature, faith and
+towns plugins each have a `Saved` module that gives their state as such a
+tree. Leviathan has a save menu, quick saves and autosaves built on them.
+
 **Block textures without image files.** `strata_tiles` paints 29 patterns
 (grass, turf, bark, brick, thatch and so on) from two colours and a seed.
 

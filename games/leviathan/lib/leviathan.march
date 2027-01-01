@@ -11,7 +11,8 @@
 -- look at (0 home, 1 your leviathan, 2 a fight, 3 a rival), STRATA_DIST from
 -- how far; STRATA_SHOW opens a panel (1 techs, 2 help, 3 your village, 4 your
 -- leviathan, 5 a line of every soldier); STRATA_CAST=6 or 7 brings a meteor or an earthquake down there;
--- STRATA_HOUR (0 to 99) is how far through the day it starts;
+-- STRATA_LOAD=n starts from slot n and STRATA_SAVE=n saves there at the end;
+-- STRATA_SAVES is the folder they are in; STRATA_HOUR (0 to 99) is how far through the day it starts;
 -- STRATA_AUDIO is 0 for silence or wav:path; STRATA_MENU=1 shows the title. STRATA_BENCH=1 plays a war with
 -- no window, for STRATA_MINUTES.
 mod Leviathan do
@@ -42,16 +43,20 @@ mod Leviathan do
   alias Leviathan.Hud as LvH
   alias Leviathan.Sounds as LvQ
   alias Leviathan.Voice as LvV
+  alias Leviathan.Saves as LvD
 
-  type LvPick = { lp_seed : Int, lp_size : Int, lp_rivals : Int, lp_beast : Int, lp_keen : Int }
+  -- what the title chose; lp_load is the slot to go on from, or -1 for a new war; lp_note is something to tell the player there
+  type LvPick = { lp_seed : Int, lp_size : Int, lp_rivals : Int, lp_beast : Int, lp_keen : Int, lp_load : Int, lp_note : String }
+  -- where to go when a war is left: on with it, the title, the title for another map, a slot
+  type LvGo = LvOn | LvTitle | LvAgain | LvSlot(Int)
   type LvGame = { lg_realm : Leviathan.Realm.Realm, lg_view : StrataCommand.View.CmView, lg_hand : StrataCommand.Hand.CmHand, lg_hud : Leviathan.Hud.HdView, lg_gui : Strata.Gui.GState,
-                  lg_input : Strata.Input.Input, lg_acc : Float, lg_keen : Float, lg_map : List((Float, Float, (Float, Float, Float, Float))), lg_frame : Int, lg_over : Bool, lg_time : Float, lg_cost : Int, lg_focus : (Float, Float), lg_cues : List(Leviathan.Sounds.SnCue) }
+                  lg_input : Strata.Input.Input, lg_acc : Float, lg_keen : Float, lg_map : List((Float, Float, (Float, Float, Float, Float))), lg_frame : Int, lg_go : LvGo, lg_pick : LvPick, lg_slot : Int, lg_saved : Float, lg_time : Float, lg_cost : Int, lg_focus : (Float, Float), lg_cues : List(Leviathan.Sounds.SnCue) }
   -- what a scripted run is asked for: frames, seconds to warp, what to look at, from how far, which panel
-  type LvScript = { ls_frames : Int, ls_warp : Int, ls_look : Int, ls_dist : Int, ls_show : Int, ls_cast : Int, ls_hour : Int }
+  type LvScript = { ls_frames : Int, ls_warp : Int, ls_look : Int, ls_dist : Int, ls_show : Int, ls_cast : Int, ls_hour : Int, ls_save : Int }
 
   -- ── Keys ─────────────────────────────────────────────────────────────────
   pfn bindings() : List((String, Strata.Input.Source, Float)) do
-    let mine = List.append(List.map([("game.away", 256), ("game.techs", 258), ("game.home", 32), ("game.beast", 66), ("game.help", 72), ("game.form", 71), ("game.praise", 82), ("game.blame", 84), ("game.free", 76), ("game.guard", 86), ("game.pause", 80), ("game.slower", 45), ("game.faster", 61)],
+    let mine = List.append(List.map([("game.away", 256), ("game.techs", 258), ("game.home", 32), ("game.beast", 66), ("game.help", 72), ("game.form", 71), ("game.praise", 82), ("game.blame", 84), ("game.free", 76), ("game.guard", 86), ("game.pause", 80), ("game.slower", 45), ("game.faster", 61), ("game.save", 298), ("game.load", 299)],
       fn k -> match k do (n, c) -> (n, Strata.Input.Key(c), 1.0) end), List.map(List.range(0, 8), fn i -> ("game.miracle" ++ int_to_string(i), Strata.Input.Key(290 + i), 1.0)))
     match LvI.merge([("game", mine), ("command", LvHand.bindings())]) do (bs, _) -> bs end
   end
@@ -163,7 +168,48 @@ mod Leviathan do
     match g.lg_hud do h -> if h.hv_armed == i || i < 0 do hud(g, { h with hv_armed: -1 }) else say(hud(g, { h with hv_armed: i }), (LvR.miracle(i)).mi_name ++ ": " ++ (LvR.miracle(i)).mi_about) end end
   end
   pfn speed(g : LvGame, n : Int) : LvGame do match g.lg_hud do h -> hud(g, { h with hv_speed: Math.max_int(0, Math.min_int(4, n)) }) end end
-  pfn panels(g : LvGame, techs : Bool, help : Bool) : LvGame do match g.lg_hud do h -> hud(g, { h with hv_techs: techs, hv_help: help }) end end
+  pfn panels(g : LvGame, techs : Bool, help : Bool) : LvGame do match g.lg_hud do h -> hud(g, { h with hv_techs: techs, hv_help: help, hv_menu: false }) end end
+
+  -- ── Saving ───────────────────────────────────────────────────────────────
+  -- what is open is closed; with nothing open, the menu opens
+  pfn away(g : LvGame) : LvGame do
+    let h = g.lg_hud
+    if h.hv_menu || h.hv_techs || h.hv_help || h.hv_armed >= 0 do panels(armed(g, -1), false, false) else menu(g, true) end
+  end
+  pfn menu(g : LvGame, yes : Bool) : LvGame do
+    match panels(armed(g, -1), false, false) do g1 -> match g1.lg_hud do h -> hud(g1, { h with hv_menu: yes }) end end
+  end
+  pfn as_saved(g : LvGame) : Leviathan.Saves.SvGame do
+    let p = g.lg_pick
+    let v = g.lg_view
+    { sg_realm: g.lg_realm, sg_pick: (p.lp_seed, p.lp_size, p.lp_rivals, p.lp_beast, p.lp_keen), sg_view: (v.cv_x, v.cv_z, v.cv_dist, v.cv_yaw), sg_time: g.lg_time, sg_form: g.lg_hud.hv_form, sg_groups: g.lg_hand.ch_groups }
+  end
+  pfn kept(g : LvGame, slot : Int) : LvGame do
+    if g.lg_realm.rm_won > -2 do say(g, "This war is over; there is nothing to save.")
+    else if LvD.save(slot, as_saved(g)) do say(listed({ g with lg_slot: slot }, slot), "Saved in " ++ LvD.name(slot) ++ ".")
+    else say(g, "It could not be saved in " ++ LvD.name(slot) ++ ".") end end
+  end
+  -- the menu's line for a slot just written; reading every file again would be felt
+  pfn listed(g : LvGame, slot : Int) : LvGame do
+    let h = g.lg_hud
+    let others = List.filter(h.hv_saves, fn s -> match s do (i, _, _) -> i != slot end)
+    hud(g, { h with hv_saves: Cons((slot, LvD.about(as_saved(g)), true), others) })
+  end
+  pfn reload(g : LvGame, slot : Int) : LvGame do
+    match LvD.load(slot) do
+      Ok(_) -> { g with lg_go: LvSlot(slot) }
+      Err(why) -> say(g, LvD.name(slot) ++ " cannot be loaded: " ++ why ++ ".")
+    end
+  end
+  -- the game's own save: every five minutes, and when a war is left
+  pfn autosaved(g : LvGame, now_ : Bool) : LvGame do
+    if g.lg_realm.rm_won > -2 || !now_ && g.lg_time -. g.lg_saved < 300.0 do g
+    else
+      let ok = LvD.save(0, as_saved(g))
+      let g1 = { g with lg_saved: g.lg_time }
+      if ok do listed(g1, 0) else say(g1, "The autosave could not be written.") end
+    end
+  end
 
   pfn keys(g : LvGame) : LvGame do
     let i = g.lg_input
@@ -172,7 +218,7 @@ mod Leviathan do
     let g1 = on_(on_(on_(on_(g, "techs", fn a -> panels(a, !h.hv_techs, false)), "help", fn a -> panels(a, false, !h.hv_help)), "home", home), "beast", to_beast)
     let g2 = on_(on_(on_(on_(g1, "form", fn a -> formed(a, h.hv_form + 1)), "praise", fn a -> teach(a, 1.0)), "blame", fn a -> teach(a, -1.0)), "free", fn a -> { a with lg_realm: LvM.mind(a.lg_realm, 0, LvC.free) })
     let g3 = on_(on_(on_(on_(g2, "guard", guard), "pause", fn a -> speed(a, if h.hv_speed == 0 do 1 else 0 end)), "slower", fn a -> speed(a, h.hv_speed - 1)), "faster", fn a -> speed(a, h.hv_speed + 1))
-    let g4 = on_(g3, "away", fn a -> panels(armed(a, -1), false, false))
+    let g4 = on_(on_(on_(g3, "away", away), "save", fn a -> kept(a, a.lg_slot)), "load", fn a -> reload(a, a.lg_slot))
     List.fold_left(List.range(0, 8), g4, fn (a, n) -> on_(a, "miracle" ++ int_to_string(n), fn b -> armed(b, n)))
   end
 
@@ -195,7 +241,12 @@ mod Leviathan do
     else if id == "blame" do teach(g, -1.0)
     else if id == "free" do { g with lg_realm: LvM.mind(r, 0, LvC.free) }
     else if id == "guard" do guard(g)
-    else if id == "again" do { g with lg_over: true }
+    else if id == "again" do { g with lg_go: LvAgain }
+    else if id == "menu" do menu(g, !h.hv_menu)
+    else if id == "back" do menu(g, false)
+    else if id == "title" do { g with lg_go: LvTitle }
+    else if n("save") >= 0 do kept(g, n("save"))
+    else if n("load") >= 0 do reload(g, n("load"))
     else if String.starts_with(id, "tech-") do { g with lg_realm: LvM.aim(r, 0, String.slice_bytes(id, 5, String.byte_size(id) - 5)) }
     else if n("miracle") >= 0 do armed(g, n("miracle"))
     else if n("form") >= 0 do formed(g, n("form"))
@@ -203,7 +254,7 @@ mod Leviathan do
     else if n("focus") >= 0 do { g with lg_realm: LvM.focus(r, town, n("focus")) }
     else if n("build") >= 0 do told(g, LvM.ask(r, town, n("build")))
     else if n("raise") >= 0 do told(g, LvM.recruit(r, town, n("raise")))
-    else g end end end end end end end end end end end end end end end end end
+    else g end end end end end end end end end end end end end end end end end end end end end end
   end
   pfn gui_events(g : LvGame, res : Strata.Gui.GResult) : LvGame do
     List.fold_left(LvG.events(res), g, fn (a, e) -> match e do
@@ -409,20 +460,46 @@ mod Leviathan do
     end
   end
 
-  pfn play(st0 : Strata.Stream.Stream, rd0 : Strata.Render.Render, s0 : Leviathan.Scene.Scene, g0 : LvGame, t : Strata.Gui.GTheme, last : Float, sc : LvScript, buf : NativeF32Arr, snd : Strata.Sound.Sound, patches : List(Int), fl : Strata.Fluid.Fluid) : Bool do
+  pfn is_left(w : LvGo) : Bool do
+    match w do
+      LvOn -> false
+      _ -> true
+    end
+  end
+  -- a scripted run's save, and how long it took
+  pfn timed(g : LvGame, slot : Int) : LvGame do
+    let t0 = System.monotonic_ns() / 1000
+    let g1 = kept(g, slot)
+    let t1 = System.monotonic_ns() / 1000
+    let back = match LvD.load(slot) do
+      Ok(_) -> "read back"
+      Err(why) -> why
+    end
+    Authority.must(println("leviathan: saved in " ++ int_to_string(t1 - t0) ++ " us; " ++ back ++ " in " ++ int_to_string(System.monotonic_ns() / 1000 - t1) ++ " us"))
+    g1
+  end
+
+  pfn play(st0 : Strata.Stream.Stream, rd0 : Strata.Render.Render, s0 : Leviathan.Scene.Scene, g0 : LvGame, t : Strata.Gui.GTheme, last : Float, sc : LvScript, buf : NativeF32Arr, snd : Strata.Sound.Sound, patches : List(Int), fl : Strata.Fluid.Fluid) : Option(LvGo) do
     LvK.poll()
     if LvK.should_close() || (sc.ls_frames > 0 && g0.lg_frame >= sc.ls_frames) do
       if sc.ls_frames > 0 do Authority.must(println("leviathan: " ++ int_to_string(g0.lg_cost / Math.max_int(1, g0.lg_frame)) ++ " us a frame for the game, drawing aside; " ++ int_to_string(List.length(s0.sc_actors)) ++ " figures; " ++ int_to_string(Map.size(s0.sc_rigs)) ++ " rigs")) else () end
-      false
-    else if g0.lg_over do true
+      let _kept = if sc.ls_frames == 0 do autosaved(g0, true) else if sc.ls_save >= 0 do timed(g0, sc.ls_save) else g0 end end
+      None
+    else if is_left(g0.lg_go) do
+      let _kept = match g0.lg_go do
+        LvTitle -> autosaved(g0, true)
+        _ -> g0
+      end
+      Some(g0.lg_go)
     else
       let now = LvK.time()
       let t0 = System.monotonic_ns() / 1000
       let live = sc.ls_frames == 0
       let dt = if live do Math.max_float(0.001, Math.min_float(0.1, now -. last)) else 1.0 /. 30.0 end
       match hands(g0, t, dt, live) do
-        (g1, res, under) ->
-          let fast = if g1.lg_realm.rm_won > -2 do 1.0 else int_to_float(g1.lg_hud.hv_speed) end
+        (g00, res, under) ->
+          let g1 = if live do autosaved(g00, false) else g00 end
+          let fast = if g1.lg_hud.hv_menu do 0.0 else if g1.lg_realm.rm_won > -2 do 1.0 else int_to_float(g1.lg_hud.hv_speed) end end
           match steps({ g1 with lg_acc: g1.lg_acc +. dt *. fast, lg_time: g1.lg_time +. dt }, s0, 4) do
             (g2, s1) -> match LvS.take_edits(s1) do
               (s2, cells) ->
@@ -491,36 +568,68 @@ mod Leviathan do
   end
 
   -- ── A new map ────────────────────────────────────────────────────────────
-  pfn clear_hud() : Leviathan.Hud.HdView do { hv_pick: Leviathan.Hud.HdNone, hv_armed: -1, hv_techs: false, hv_help: false, hv_form: 0, hv_speed: 1, hv_news: Nil } end
+  pfn clear_hud() : Leviathan.Hud.HdView do { hv_pick: Leviathan.Hud.HdNone, hv_armed: -1, hv_techs: false, hv_help: false, hv_form: 0, hv_speed: 1, hv_news: Nil, hv_menu: false, hv_saves: Nil } end
   pfn levels() : Int do 3 end
-  pfn start(reg : Strata.Blocks.Registry, rd : Strata.Render.Render, t : Strata.Gui.GTheme, p : LvPick, sc : LvScript) : Bool do
-    waiting("Raising the land...")
-    let r0 = LvM.make(p.lp_seed, 320.0 +. 64.0 *. int_to_float(p.lp_size), p.lp_rivals, p.lp_beast)
+  pfn start(reg : Strata.Blocks.Registry, rd : Strata.Render.Render, t : Strata.Gui.GTheme, p : LvPick, sc : LvScript) : Option(LvPick) do
+    if p.lp_load < 0 do
+      waiting("Raising the land...")
+      begun(reg, rd, t, p, LvM.make(p.lp_seed, 320.0 +. 64.0 *. int_to_float(p.lp_size), p.lp_rivals, p.lp_beast), None, sc)
+    else
+      waiting("Remembering...")
+      match LvD.load(p.lp_load) do
+        Err(why) -> Some({ p with lp_load: -1, lp_note: LvD.name(p.lp_load) ++ " cannot be loaded: " ++ why ++ "." })
+        Ok(s) -> match s.sg_pick do
+          (seed, size, rivals, body, keen) -> begun(reg, rd, t, { p with lp_seed: seed, lp_size: size, lp_rivals: rivals, lp_beast: body, lp_keen: keen }, s.sg_realm, Some(s), sc)
+        end
+      end
+    end
+  end
+  -- a war played from a realm, new or kept; answers what the title should show next, or None to leave the game
+  pfn begun(reg : Strata.Blocks.Registry, rd : Strata.Render.Render, t : Strata.Gui.GTheme, p : LvPick, r0 : Leviathan.Realm.Realm, kept_ : Option(Leviathan.Saves.SvGame), sc : LvScript) : Option(LvPick) do
     let r1 = if sc.ls_warp > 0 do Leviathan.Bench.run(r0, sc.ls_warp * 10, true) else Tuple.first(LvM.take_shows(r0)) end
     let shapes = LvO.shapes(0.5)
     let gen = LvO.gen(shapes, r1.rm_land, LvN.all(r1.rm_nodes), levels())
     let w = Strata.World.new(reg, gen, p.lp_seed, 0.5)
-    let at = looked(r1, sc.ls_look)
-    let v = match at do (x, z, yaw) -> LvView.step(LvView.jump(LvView.view(x, z, 60.0, r1.rm_half), x, z, int_to_float(sc.ls_dist), yaw), 0.0, 0.0, 0.0, 0.0, None, false, int_to_float(LvK.win_w()), int_to_float(LvK.win_h()), 5.0, ground_of(r1)) end
+    let at = match kept_ do
+      Some(s) -> match s.sg_view do (x, z, dist, yaw) -> (x, z, yaw, dist) end
+      None -> match looked(r1, sc.ls_look) do (x, z, yaw) -> (x, z, yaw, int_to_float(sc.ls_dist)) end
+    end
+    let v = match at do (x, z, yaw, dist) -> LvView.step(LvView.jump(LvView.view(x, z, 60.0, r1.rm_half), x, z, dist, yaw), 0.0, 0.0, 0.0, 0.0, None, false, int_to_float(LvK.win_w()), int_to_float(LvK.win_h()), 5.0, ground_of(r1)) end
     let s0 = LvS.buildings(LvS.stepped(LvS.scene(r1.rm_land, shapes, p.lp_seed), r1, Nil), r1, 100000)
     match LvS.take_edits(s0) do
       (s1, cells) ->
         let st0 = Strata.Stream.set_focus(Strata.Stream.start(w, Strata.Stream.with_poll(Strata.Stream.config_levels(8, 3, 32, 3, 8, 1, levels()), sc.ls_frames == 0)), [(v.cv_x, v.cv_y, v.cv_z)])
         let st1 = apply(settle(st0, 200000), cells)
         let st2 = settle(st1, 100000)
-        let g = { lg_realm: r1, lg_view: v, lg_hand: LvHand.hand(), lg_hud: clear_hud(), lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_over: false, lg_time: 0.0, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil }
+        let began = match kept_ do
+          Some(s) -> s.sg_time
+          None -> 0.0
+        end
+        let g = { lg_realm: r1, lg_view: v, lg_hand: LvHand.hand(), lg_hud: { clear_hud() with hv_saves: LvD.held() }, lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_go: LvOn, lg_pick: p, lg_slot: if p.lp_load > 0 do p.lp_load else 1 end, lg_saved: began, lg_time: began, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil }
         let g0 = if sc.ls_cast < 0 do g else { g with lg_realm: { r1 with rm_due: [{ du_what: sc.ls_cast, du_x: v.cv_x, du_z: v.cv_z, du_left: 0.25, du_god: 0 }] } } end
-        let g1 = say(shown_panel(g0, sc.ls_show), "Welcome. H shows how to play.")
+        let g1 = match kept_ do
+          Some(s) -> say(picked_up(g0, s), "You were away. They noticed.")
+          None -> say(shown_panel(g0, sc.ls_show), "Welcome. H shows how to play.")
+        end
         match Strata.Render.sync(rd, st2) do
           (rd1, st3) ->
             match LvQ.open(Authority.must(Env.get("STRATA_AUDIO", if sc.ls_frames > 0 do "0" else "1" end))) do
               (snd, patches) ->
                 let again = play(st3, rd1, s1, g1, t, LvK.time(), sc, NativeArray.make_f32(16, 0.0), snd, patches, Strata.Fluid.new(reg, Nil))
                 LvQ.close()
-                again
+                match again do
+                  None -> None
+                  Some(LvSlot(n)) -> Some({ p with lp_load: n, lp_note: "" })
+                  Some(LvAgain) -> Some({ p with lp_seed: p.lp_seed % 999 + 1, lp_load: -1, lp_note: "" })
+                  Some(_) -> Some({ p with lp_load: -1, lp_note: "" })
+                end
             end
         end
     end
+  end
+  pfn picked_up(g : LvGame, s : Leviathan.Saves.SvGame) : LvGame do
+    let h = g.lg_hand
+    formed({ g with lg_hand: { h with ch_groups: s.sg_groups } }, s.sg_form)
   end
   pfn shown_panel(g : LvGame, n : Int) : LvGame do
     if n == 1 do panels(g, true, false) else if n == 2 do panels(g, false, true)
@@ -575,30 +684,36 @@ mod Leviathan do
   end
 
   -- ── The title ────────────────────────────────────────────────────────────
-  pfn title_layers(p : LvPick) : List(Strata.Gui.GLayer) do
+  pfn title_layers(p : LvPick, held : List((Int, String, Bool))) : List(Strata.Gui.GLayer) do
     let b = LvB.body(p.lp_beast)
-    [LvG.place(4, 0.0, 30.0, LvG.panel(LvG.fixed(560.0), LvG.fit(), [
+    let old = List.map(held, fn s -> match s do (i, words, ok) ->
+      let line = LvD.name(i) ++ ": " ++ words
+      if ok do LvG.button("load" ++ int_to_string(i), line) else LvG.label(line) end end)
+    let more = List.append(if p.lp_note == "" do Nil else [LvG.label(p.lp_note)] end, if List.is_empty(old) do Nil else Cons(LvG.label("Or go on with a war you left:"), old) end)
+    [LvG.place(4, 0.0, 60.0, LvG.panel(LvG.fixed(560.0), LvG.fit(), List.append([
       LvG.choice("beast", "Your leviathan", List.map(LvB.species(), fn s -> s.sb_name), p.lp_beast), LvG.label(b.sb_about),
       LvG.slider("rivals", "Rival gods", int_to_float(p.lp_rivals), 1.0, 4.0, 1.0),
       LvG.choice("keen", "They play", ["gently", "fairly", "to win"], p.lp_keen),
       LvG.choice("size", "The land", ["small", "middling", "large"], p.lp_size),
       LvG.slider("seed", "Seed", int_to_float(p.lp_seed), 1.0, 999.0, 1.0),
-      LvG.row(LvG.fit(), LvG.fit(), [LvG.button("begin", "Begin"), LvG.button("leave", "Leave")])]))]
+      LvG.row(LvG.fit(), LvG.fit(), [LvG.button("begin", "Begin"), LvG.button("leave", "Leave")])], more)))]
   end
   -- Some(what was chosen), or None to leave
-  pfn title(gs : Strata.Gui.GState, inp : Strata.Input.Input, t : Strata.Gui.GTheme, p : LvPick, frame : Int, frames : Int) : Option(LvPick) do
+  pfn title(gs : Strata.Gui.GState, inp : Strata.Input.Input, t : Strata.Gui.GTheme, p : LvPick, held : List((Int, String, Bool)), frame : Int, frames : Int) : Option(LvPick) do
     LvK.poll()
     if LvK.should_close() || (frames > 0 && frame >= frames) do None
     else
       let fr = if frames > 0 do LvG.frame(None, false, 0.0, Nil, inp) else Strata.GuiDraw.sample(inp, 1.0, true) end
-      match LvG.run(gs, t, fr, int_to_float(LvK.win_w()), int_to_float(LvK.win_h()), title_layers(p)) do
+      match LvG.run(gs, t, fr, int_to_float(LvK.win_w()), int_to_float(LvK.win_h()), title_layers(p, held)) do
         (gs1, res) ->
           let p1 = List.fold_left(LvG.events(res), p, fn (a, e) -> match e do
             Changed(id, v) -> if id == "seed" do { a with lp_seed: float_to_int(v +. 0.5) } else if id == "rivals" do { a with lp_rivals: float_to_int(v +. 0.5) } else a end end
             Chose(id, i) -> if id == "beast" do { a with lp_beast: i } else if id == "keen" do { a with lp_keen: i } else if id == "size" do { a with lp_size: i } else a end end end
             _ -> a
           end)
-          if LvG.clicked(res, "begin") do Some(p1)
+          let slot = List.fold_left(List.range(0, LvD.slots()), -1, fn (a, i) -> if LvG.clicked(res, "load" ++ int_to_string(i)) do i else a end)
+          if slot >= 0 do Some({ p1 with lp_load: slot })
+          else if LvG.clicked(res, "begin") do Some(p1)
           else if LvG.clicked(res, "leave") do None
           else
             let u0 = Strata.Text.text(Strata.Render.ui_begin(1.0), Strata.Ui.top(), 0.0, 90.0, Strata.Text.default_font(), 64.0, (1.0, 0.95, 0.82, 1.0), "LEVIATHAN")
@@ -606,8 +721,8 @@ mod Leviathan do
             if Strata.Render.draw_ui(Strata.GuiDraw.paint(u9, res)) do () else () end
             if frames > 0 && frame == frames - 3 do LvK.request_shot() else () end
             let n = if Strata.Render.draw(1.0) do frame + 1 else frame end
-            title(gs1, inp, t, p1, n, frames)
-          end end
+            title(gs1, inp, t, p1, held, n, frames)
+          end end end
       end
     end
   end
@@ -626,25 +741,25 @@ mod Leviathan do
       Strata.Render.set_sun(0.8, 0.2, 0.5, 1.0, 0.6, 0.45)
       LvK.set_fog(420.0, 900.0)
       let t = { Strata.GuiDraw.theme() with gt_size: 13.0, gt_pad: 6.0, gt_gap: 5.0, gt_line: 20.0, gt_min_w: 54.0 }
-      let chosen = if menu do title(LvG.start(), LvI.start(LvI.new(Nil)), Strata.GuiDraw.theme(), p, 0, sc.ls_frames) else Some(p) end
+      let chosen = if menu do title(LvG.start(), LvI.start(LvI.new(Nil)), Strata.GuiDraw.theme(), p, LvD.held(), 0, sc.ls_frames) else Some(p) end
       let again = match chosen do
         None -> None
-        Some(q) -> if start(reg, Strata.Render.new(16384), t, q, sc) do Some({ q with lp_seed: q.lp_seed % 999 + 1 }) else None end
+        Some(q) -> start(reg, Strata.Render.new(16384), t, q, sc)
       end
       LvK.close()
       match again do
-        Some(q) -> session(q, true, sc)
+        Some(q) -> session(q, q.lp_load < 0, sc)
         None -> ()
       end
     end
   end
 
   fn main() : Unit needs IO do
-    let p = { lp_seed: env("STRATA_MAP_SEED", 5), lp_size: 1, lp_rivals: env("STRATA_RIVALS", 2), lp_beast: env("STRATA_BEAST", 0), lp_keen: 1 }
+    let p = { lp_seed: env("STRATA_MAP_SEED", 5), lp_size: 1, lp_rivals: env("STRATA_RIVALS", 2), lp_beast: env("STRATA_BEAST", 0), lp_keen: 1, lp_load: env("STRATA_LOAD", -1), lp_note: "" }
     if env("STRATA_BENCH", 0) == 1 do Leviathan.Bench.war(p.lp_seed, p.lp_rivals, env("STRATA_MINUTES", 20))
     else
       let frames = env("STRATA_FRAMES", 0)
-      session(p, frames == 0 || env("STRATA_MENU", 0) == 1, { ls_frames: frames, ls_warp: env("STRATA_WARP", 0), ls_look: env("STRATA_LOOK", 0), ls_dist: env("STRATA_DIST", 60), ls_show: env("STRATA_SHOW", 0), ls_cast: env("STRATA_CAST", -1), ls_hour: env("STRATA_HOUR", 12) })
+      session(p, frames == 0 || env("STRATA_MENU", 0) == 1, { ls_frames: frames, ls_warp: env("STRATA_WARP", 0), ls_look: env("STRATA_LOOK", 0), ls_dist: env("STRATA_DIST", 60), ls_show: env("STRATA_SHOW", 0), ls_cast: env("STRATA_CAST", -1), ls_hour: env("STRATA_HOUR", 12), ls_save: env("STRATA_SAVE", -1) })
     end
   end
 end

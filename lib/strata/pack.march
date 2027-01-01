@@ -1,0 +1,196 @@
+-- Pack — a game's own state as one file.
+--
+-- Strata.Save keeps a world's chunks. Many games also have state of their
+-- own (units, towns, a tech tree), and some have nothing but that, because
+-- their world is made from it. Such a game turns its state into a tree of
+-- plain values, and this module turns the tree into bytes and back. The file
+-- has Strata.Savefile's frame, so a cut or damaged one is refused with a
+-- reason and never read as something else.
+--
+-- A module that owns a type usually offers a pair of functions, `of_it` and
+-- `to_it`; `to_it` answers None for a tree of the wrong shape. Put a version
+-- number first in the tree and refuse the versions you cannot read.
+--
+-- Whole-number arrays are kept as runs, so a height map costs little.
+mod Strata.Pack do
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  alias Strata.Savefile as PkFile
+
+  type PkValue = PkInt(Int) | PkFloat(Float) | PkText(String) | PkList(List(PkValue)) | PkInts(NativeIntArr)
+
+  -- ── Small pieces ─────────────────────────────────────────────────────────
+  doc "A whole number as a value."
+  fn of_int(v : Int) : PkValue do PkInt(v) end
+  doc "A float as a value; it comes back bit for bit."
+  fn of_float(v : Float) : PkValue do PkFloat(v) end
+  doc "A string as a value."
+  fn of_text(v : String) : PkValue do PkText(v) end
+  doc "True or false as a value."
+  fn of_bool(v : Bool) : PkValue do PkInt(if v do 1 else 0 end) end
+  doc "A place, or any two floats, as a value."
+  fn of_point(p : (Float, Float)) : PkValue do match p do (x, y) -> PkList([PkFloat(x), PkFloat(y)]) end end
+  doc "A list as a value, [f] turning each item into one."
+  fn of_list(xs : List(a), f : a -> PkValue needs c) : PkValue needs c do PkList(List.map(xs, f)) end
+  doc "An option as a value: a list of one item or none."
+  fn of_option(o : Option(a), f : a -> PkValue needs c) : PkValue needs c do
+    match o do
+      None -> PkList(Nil)
+      Some(v) -> PkList([f(v)])
+    end
+  end
+
+  doc "The whole number in a value; None if it is something else. So for the others."
+  fn to_int(v : PkValue) : Option(Int) do
+    match v do
+      PkInt(i) -> Some(i)
+      _ -> None
+    end
+  end
+  doc "The float in a value."
+  fn to_float(v : PkValue) : Option(Float) do
+    match v do
+      PkFloat(f) -> Some(f)
+      _ -> None
+    end
+  end
+  doc "The string in a value."
+  fn to_text(v : PkValue) : Option(String) do
+    match v do
+      PkText(s) -> Some(s)
+      _ -> None
+    end
+  end
+  doc "The two floats in a value."
+  fn to_point(v : PkValue) : Option((Float, Float)) do
+    match v do
+      PkList([PkFloat(x), PkFloat(y)]) -> Some((x, y))
+      _ -> None
+    end
+  end
+  doc "The list in a value, [f] reading each item. One item that cannot be read spoils the list."
+  fn to_list(v : PkValue, f : PkValue -> Option(a) needs c) : Option(List(a)) needs c do
+    match v do
+      PkList(xs) -> read_all(xs, f, Nil)
+      _ -> None
+    end
+  end
+  pfn read_all(xs : List(PkValue), f : PkValue -> Option(a), acc : List(a)) : Option(List(a)) do
+    match xs do
+      Nil -> Some(List.reverse(acc))
+      Cons(x, rest) -> match f(x) do
+        Some(v) -> read_all(rest, f, Cons(v, acc))
+        None -> None
+      end
+    end
+  end
+  doc "The option in a value, [f] reading what is in it. None if the value is no option or what is in it cannot be read."
+  fn to_option(v : PkValue, f : PkValue -> Option(a) needs c) : Option(Option(a)) needs c do
+    match v do
+      PkList(Nil) -> Some(None)
+      PkList([x]) -> Option.map(f(x), fn got -> Some(got))
+      _ -> None
+    end
+  end
+
+  -- ── Bytes ────────────────────────────────────────────────────────────────
+  -- "STRV" read as a little-endian u32
+  pfn magic() : Int do 1448236115 end
+
+  doc "The value as a file's bytes."
+  fn encode(v : PkValue) : Bytes do PkFile.finish(put(PkFile.writer(), v), magic()) end
+  pfn put(w : Strata.Savefile.Writer, v : PkValue) : Strata.Savefile.Writer do
+    match v do
+      PkInt(i) -> PkFile.put_i64(PkFile.put_u8(w, 0), i)
+      PkFloat(f) -> PkFile.put_f64(PkFile.put_u8(w, 1), f)
+      PkText(s) -> PkFile.put_string(PkFile.put_u8(w, 2), s)
+      PkList(xs) -> List.fold_left(xs, PkFile.put_u32(PkFile.put_u8(w, 3), List.length(xs)), fn (a, x) -> put(a, x))
+      PkInts(a) -> put_runs(PkFile.put_u32(PkFile.put_u8(w, 4), NativeArray.length_int(a)), a, NativeArray.length_int(a), 0, 0)
+    end
+  end
+  -- each run: how long, then how far its number is from the last run's
+  pfn put_runs(w : Strata.Savefile.Writer, a : NativeIntArr, n : Int, i : Int, was : Int) : Strata.Savefile.Writer do
+    if i >= n do w
+    else
+      let v = NativeArray.get_int(a, i)
+      let e = run_end(a, n, i + 1, v)
+      let d = v - was
+      put_runs(put_var(put_var(w, e - i), if d < 0 do 0 - 2 * d - 1 else 2 * d end), a, n, e, v)
+    end
+  end
+  pfn run_end(a : NativeIntArr, n : Int, i : Int, v : Int) : Int do if i >= n do i else if NativeArray.get_int(a, i) == v do run_end(a, n, i + 1, v) else i end end end
+  -- seven bits a byte, the lowest first, the top bit set on all but the last
+  pfn put_var(w : Strata.Savefile.Writer, v : Int) : Strata.Savefile.Writer do
+    if v < 128 do PkFile.put_u8(w, v) else put_var(PkFile.put_u8(w, 128 + v % 128), v / 128) end
+  end
+
+  doc "The value in a file's bytes, or why there is none."
+  fn decode(b : Bytes) : Result(PkValue, String) do
+    match PkFile.reader(b, magic()) do
+      Err(why) -> Err(why)
+      Ok(r) -> match get(r) do
+        Err(why) -> Err(why)
+        Ok((r1, v)) -> if PkFile.at_end(r1) do Ok(v) else Err("bytes left over") end
+      end
+    end
+  end
+  pfn get(r : Strata.Savefile.SaveReader) : Result((Strata.Savefile.SaveReader, PkValue), String) do
+    match PkFile.get_u8(r) do
+      Err(why) -> Err(why)
+      Ok((r1, kind)) ->
+        if kind == 0 do Result.map(PkFile.get_i64(r1), fn p -> match p do (q, v) -> (q, PkInt(v)) end)
+        else if kind == 1 do Result.map(PkFile.get_f64(r1), fn p -> match p do (q, v) -> (q, PkFloat(v)) end)
+        else if kind == 2 do Result.map(PkFile.get_string(r1), fn p -> match p do (q, v) -> (q, PkText(v)) end)
+        else if kind == 3 do match PkFile.get_u32(r1) do
+          Err(why) -> Err(why)
+          Ok((r2, n)) -> get_items(r2, n, Nil)
+        end
+        else if kind == 4 do match PkFile.get_u32(r1) do
+          Err(why) -> Err(why)
+          Ok((r2, n)) -> if n > 67108864 do Err("an array too long") else get_runs(r2, NativeArray.make_int(n, 0), n, 0, 0) end
+        end
+        else Err("a value of an unknown kind") end end end end end
+    end
+  end
+  pfn get_items(r : Strata.Savefile.SaveReader, n : Int, acc : List(PkValue)) : Result((Strata.Savefile.SaveReader, PkValue), String) do
+    if n <= 0 do Ok((r, PkList(List.reverse(acc))))
+    else match get(r) do
+      Err(why) -> Err(why)
+      Ok((r1, v)) -> get_items(r1, n - 1, Cons(v, acc))
+    end end
+  end
+  pfn get_runs(r : Strata.Savefile.SaveReader, a : NativeIntArr, n : Int, i : Int, was : Int) : Result((Strata.Savefile.SaveReader, PkValue), String) do
+    if i >= n do Ok((r, PkInts(a)))
+    else match get_var(r, 0, 1) do
+      Err(why) -> Err(why)
+      Ok((r1, len)) -> match get_var(r1, 0, 1) do
+        Err(why) -> Err(why)
+        Ok((r2, d)) ->
+          let v = was + (if d % 2 == 1 do 0 - (d + 1) / 2 else d / 2 end)
+          if len < 1 || len > n - i do Err("a run past the end of its array") else get_runs(r2, fill(a, i, i + len, v), n, i + len, v) end
+      end
+    end end
+  end
+  pfn fill(a : NativeIntArr, i : Int, e : Int, v : Int) : NativeIntArr do if i >= e do a else fill(NativeArray.set_int(a, i, v), i + 1, e, v) end end
+  pfn get_var(r : Strata.Savefile.SaveReader, acc : Int, unit_ : Int) : Result((Strata.Savefile.SaveReader, Int), String) do
+    match PkFile.get_u8(r) do
+      Err(why) -> Err(why)
+      Ok((r1, b)) ->
+        if b < 128 do Ok((r1, acc + b * unit_))
+        else if unit_ > 1000000000000000 do Err("a number too long")
+        else get_var(r1, acc + (b - 128) * unit_, unit_ * 128) end end
+    end
+  end
+
+  -- ── Files ────────────────────────────────────────────────────────────────
+  doc "Write the value to [path], whole or not at all: a game stopped half way leaves the file that was there. Its folder must exist. False if it could not be written."
+  fn write(path : String, v : PkValue) : Bool do Strata.Save.write_atomic(path, encode(v)) end
+  doc "The value in the file at [path], or why there is none: \"no file\", or what is wrong with it."
+  fn read(path : String) : Result(PkValue, String) do
+    match Strata.Save.read_file(path) do
+      None -> Err("no file")
+      Some(b) -> decode(b)
+    end
+  end
+end

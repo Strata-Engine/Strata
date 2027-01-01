@@ -333,6 +333,7 @@ packager builds a static site for a game.
 | `Strata.Falls` | spray where still water (a generated river) steps down: found on a worker, thrown each frame |
 | `Strata.Save` | a world kept in a folder as it is played: dirty regions written by workers, the header, player records, the game's sections; loading, flush and close |
 | `Strata.Savefile` | the encoding of every save file: framed, checksummed, decoded without a panic |
+| `Strata.Pack` | a game's own state (a tree of numbers, words, lists and arrays) as one checked file |
 | `Strata.Regions` | a store's region files as the stream's generation workers read them |
 | `Strata.Shape` | one voxel object that is not terrain: grid, voxel size, pose, mode; a ray through it, a carve, what the ground still holds, its bytes, its meshes |
 | `Strata.Shapes` | the standing shapes of a world: prototypes, each chunk's props stood, rays, carving, the memory of what was carved and its bytes |

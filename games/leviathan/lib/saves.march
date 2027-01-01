@@ -1,0 +1,164 @@
+-- Saves — a war kept in a file, and the slots the files are in.
+--
+-- The world's blocks are not kept: they are made from the realm, as they are
+-- when a map starts. So a save is one small file, written at once.
+--
+-- Slot 0 is the one the game saves by itself; 1 to 3 are the player's.
+mod Leviathan.Saves do
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  alias Strata.Pack as SvPk
+  alias StrataLand.Saved as SvLand
+  alias StrataArmy.Saved as SvArmy
+  alias StrataCreature.Saved as SvCreature
+  alias StrataFaith.Saved as SvFaith
+  alias StrataTowns.Saved as SvTowns
+  alias Leviathan.Rules as SvR
+  alias Leviathan.Realm as SvM
+
+  -- a war and how it was being looked at: what was chosen on the title (seed, size, rivals, leviathan, how well they play), the view (x, z, distance, turn), the time of day, the formation, the numbered groups
+  type SvGame = { sg_realm : Leviathan.Realm.Realm, sg_pick : (Int, Int, Int, Int, Int), sg_view : (Float, Float, Float, Float), sg_time : Float, sg_form : Int, sg_groups : List((Int, List(Int))) }
+
+  -- Raise this when anything kept changes shape; an older file is then refused.
+  pfn version() : Int do 1 end
+
+  doc "A line that tells one save from another."
+  fn about(g : SvGame) : String do
+    let r = g.sg_realm
+    let n = List.length(SvM.towns_of(r, 0))
+    let m = float_to_int(r.rm_time /. 60.0)
+    let seed = match g.sg_pick do (s, _, _, _, _) -> s end
+    (if n == 1 do "1 village" else int_to_string(n) ++ " villages" end) ++ ", " ++ StrataTech.Tree.era_name(r.rm_tree, SvM.era(r, 0)) ++ " Age, " ++ int_to_string(m) ++ " min, map " ++ int_to_string(seed)
+  end
+
+  doc "A war as a value: the version, the line about it, then the war."
+  fn of_game(g : SvGame) : Strata.Pack.PkValue do
+    let pick = match g.sg_pick do (a, b, c, d, e) -> PkList([PkInt(a), PkInt(b), PkInt(c), PkInt(d), PkInt(e)]) end
+    let view = match g.sg_view do (a, b, c, d) -> PkList([PkFloat(a), PkFloat(b), PkFloat(c), PkFloat(d)]) end
+    PkList([PkInt(version()), PkText(about(g)), pick, view, PkFloat(g.sg_time), PkInt(g.sg_form), SvPk.of_list(g.sg_groups, fn p -> of_group(p)), of_realm(g.sg_realm)])
+  end
+  doc "The war in a value, or why it cannot be played."
+  fn to_game(v : Strata.Pack.PkValue) : Result(SvGame, String) do
+    match v do
+      PkList([PkInt(k), PkText(_), PkList([PkInt(a), PkInt(b), PkInt(c), PkInt(d), PkInt(e)]), PkList([PkFloat(x), PkFloat(z), PkFloat(dist), PkFloat(yaw)]), PkFloat(time), PkInt(form), groups, realm]) ->
+        if k != version() do Err("it was saved by another version of the game")
+        else match (to_realm(realm), SvPk.to_list(groups, fn p -> to_group(p))) do
+          (Some(r), Some(gs)) -> Ok({ sg_realm: r, sg_pick: (a, b, c, d, e), sg_view: (x, z, dist, yaw), sg_time: time, sg_form: form, sg_groups: gs })
+          _ -> Err("it does not hold a war")
+        end end
+      PkList(Cons(PkInt(_), _)) -> Err("it was saved by another version of the game")
+      _ -> Err("it is not a save of this game")
+    end
+  end
+  pfn of_group(p : (Int, List(Int))) : Strata.Pack.PkValue do match p do (k, ids) -> PkList([PkInt(k), SvPk.of_list(ids, fn i -> SvPk.of_int(i))]) end end
+  pfn to_group(v : Strata.Pack.PkValue) : Option((Int, List(Int))) do
+    match v do
+      PkList([PkInt(k), ids]) -> Option.map(SvPk.to_list(ids, fn i -> SvPk.to_int(i)), fn got -> (k, got))
+      _ -> None
+    end
+  end
+
+  -- ── Slots ────────────────────────────────────────────────────────────────
+  doc "How many slots there are, the game's own included."
+  fn slots() : Int do 4 end
+  doc "A slot's name."
+  fn name(slot : Int) : String do if slot == 0 do "Autosave" else "Slot " ++ int_to_string(slot) end end
+  -- STRATA_SAVES names another folder
+  pfn folder() : String do
+    let set_ = Authority.must(Env.get("STRATA_SAVES", ""))
+    if set_ != "" do set_ else Authority.must(Env.get("HOME", ".")) ++ "/.local/share/leviathan" end
+  end
+  pfn path(slot : Int) : String do folder() ++ "/slot" ++ int_to_string(slot) ++ ".save" end
+
+  doc "Save in a slot, over what was there. False if the file could not be written, and then the old one is still there."
+  fn save(slot : Int, g : SvGame) : Bool do
+    match Authority.must(Dir.mkdir_p(folder())) do
+      Ok(_) -> SvPk.write(path(slot), of_game(g))
+      Err(_) -> false
+    end
+  end
+  doc "The war in a slot, or why there is none to play."
+  fn load(slot : Int) : Result(SvGame, String) do
+    match SvPk.read(path(slot)) do
+      Ok(v) -> to_game(v)
+      Err(why) -> Err(why)
+    end
+  end
+  doc "The slots with something in them, each with the line about it and whether it can be played."
+  fn held() : List((Int, String, Bool)) do List.filter_map(List.range(0, slots()), fn i -> held_in(i)) end
+  pfn held_in(slot : Int) : Option((Int, String, Bool)) do
+    match SvPk.read(path(slot)) do
+      Err(why) -> if why == "no file" do None else Some((slot, "the file is damaged", false)) end
+      Ok(PkList(Cons(PkInt(k), Cons(PkText(words), _)))) -> if k == version() do Some((slot, words, true)) else Some((slot, "from another version of the game", false)) end
+      Ok(_) -> Some((slot, "not a save of this game", false))
+    end
+  end
+
+  -- ── The realm ────────────────────────────────────────────────────────────
+  pfn of_study(r : StrataTech.Study.TcState) : Strata.Pack.PkValue do
+    PkList([SvPk.of_list(r.ts_known, fn v -> SvPk.of_text(v)), PkText(r.ts_now), PkFloat(r.ts_done), SvPk.of_list(r.ts_queue, fn v -> SvPk.of_text(v))])
+  end
+  pfn to_study(v : Strata.Pack.PkValue) : Option(StrataTech.Study.TcState) do
+    match v do
+      PkList([known, PkText(now), PkFloat(done), queue]) -> match (SvPk.to_list(known, fn v -> SvPk.to_text(v)), SvPk.to_list(queue, fn v -> SvPk.to_text(v))) do
+        (Some(known_), Some(queue_)) -> Some({ ts_known: known_, ts_now: now, ts_done: done, ts_queue: queue_ })
+        _ -> None
+      end
+      _ -> None
+    end
+  end
+
+  pfn of_god(r : Leviathan.Realm.RmGod) : Strata.Pack.PkValue do
+    PkList([PkInt(r.go_id), PkInt(r.go_nature), SvPk.of_bool(r.go_out), of_study(r.go_study), SvTowns.of_perks(r.go_perks)])
+  end
+  pfn to_god(v : Strata.Pack.PkValue) : Option(Leviathan.Realm.RmGod) do
+    match v do
+      PkList([PkInt(id), PkInt(nature), PkInt(out), study, perks]) -> match (to_study(study), SvTowns.to_perks(perks)) do
+        (Some(study_), Some(perks_)) -> Some({ go_id: id, go_nature: nature, go_out: out == 1, go_study: study_, go_perks: perks_ })
+        _ -> None
+      end
+      _ -> None
+    end
+  end
+
+  pfn of_hold(r : Leviathan.Realm.RmHold) : Strata.Pack.PkValue do
+    PkList([PkInt(r.ho_town), PkInt(r.ho_side), PkFloat(r.ho_time)])
+  end
+  pfn to_hold(v : Strata.Pack.PkValue) : Option(Leviathan.Realm.RmHold) do
+    match v do
+      PkList([PkInt(town), PkInt(side), PkFloat(time)]) -> Some({ ho_town: town, ho_side: side, ho_time: time })
+      _ -> None
+    end
+  end
+
+  pfn of_due(r : Leviathan.Realm.RmDue) : Strata.Pack.PkValue do
+    PkList([PkInt(r.du_what), PkFloat(r.du_x), PkFloat(r.du_z), PkFloat(r.du_left), PkInt(r.du_god)])
+  end
+  pfn to_due(v : Strata.Pack.PkValue) : Option(Leviathan.Realm.RmDue) do
+    match v do
+      PkList([PkInt(what), PkFloat(x), PkFloat(z), PkFloat(left), PkInt(god)]) -> Some({ du_what: what, du_x: x, du_z: z, du_left: left, du_god: god })
+      _ -> None
+    end
+  end
+
+  -- the kinds of building and soldier are the rules', not the save's
+  pfn read_towns(v : Strata.Pack.PkValue) : Option(StrataTowns.TwState) do SvTowns.to_towns(v, SvR.buildings()) end
+  pfn read_field(v : Strata.Pack.PkValue) : Option(StrataArmy.Field.ArField) do SvArmy.to_field(v, SvR.soldiers()) end
+
+  doc "The whole war as a value, for Strata.Pack."
+  fn of_realm(r : Leviathan.Realm.Realm) : Strata.Pack.PkValue do
+    PkList([PkInt(r.rm_seed), PkFloat(r.rm_half), SvLand.of_ground(r.rm_land), SvLand.of_ways(r.rm_ways), SvLand.of_nodes(r.rm_nodes), SvTowns.of_towns(r.rm_towns), SvArmy.of_field(r.rm_army), SvFaith.of_faith(r.rm_faith), SvPk.of_list(r.rm_minds, fn v -> SvCreature.of_mind(v)), SvPk.of_list(r.rm_gods, fn v -> of_god(v)), PkInt(r.rm_next), PkFloat(r.rm_time), PkInt(r.rm_tick), PkInt(r.rm_won), SvPk.of_list(r.rm_holds, fn v -> of_hold(v)), SvPk.of_list(r.rm_due, fn v -> of_due(v))])
+  end
+  doc "The whole war back from its value; None if it is not one."
+  fn to_realm(v : Strata.Pack.PkValue) : Option(Leviathan.Realm.Realm) do
+    match v do
+      PkList([PkInt(seed), PkFloat(half), land, ways, nodes, towns, army, faith, minds, gods, PkInt(next0), PkFloat(time), PkInt(tick), PkInt(won), holds, due]) -> match (SvLand.to_ground(land), SvLand.to_ways(ways), SvLand.to_nodes(nodes), read_towns(towns), read_field(army), SvFaith.to_faith(faith), SvPk.to_list(minds, fn v -> SvCreature.to_mind(v)), SvPk.to_list(gods, fn v -> to_god(v)), SvPk.to_list(holds, fn v -> to_hold(v)), SvPk.to_list(due, fn v -> to_due(v))) do
+        (Some(land_), Some(ways_), Some(nodes_), Some(towns_), Some(army_), Some(faith_), Some(minds_), Some(gods_), Some(holds_), Some(due_)) -> Some({ rm_seed: seed, rm_half: half, rm_land: land_, rm_ways: ways_, rm_nodes: nodes_, rm_towns: towns_, rm_army: army_, rm_faith: faith_, rm_minds: minds_, rm_gods: gods_, rm_tree: SvR.tree(), rm_next: next0, rm_time: time, rm_tick: tick, rm_won: won, rm_holds: holds_, rm_due: due_, rm_shows: Nil })
+        _ -> None
+      end
+      _ -> None
+    end
+  end
+end

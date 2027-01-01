@@ -47,3 +47,19 @@ March cannot force a file's data to disk (GAPS S49).
 In the viewer, `STRATA_STORE=<dir>` keeps the walked world in that folder:
 carve, quit, start again with the same folder and the craters are there,
 the walker where it stood. Costs are in `RESULTS.md`.
+
+## A game whose state is not the world
+
+Some games make their world from their own state: a strategy map from its
+heights and buildings, say. They need no store. `Strata.Pack` keeps such a
+state as one file:
+
+```
+Strata.Pack.write(path, PkList([PkInt(1), PkText(title), StrataLand.Saved.of_ground(land)]))
+```
+
+`read` answers the tree again, or a reason: "no file", or what is wrong with
+it. Match the tree by shape, put a version number first, and refuse versions
+you cannot read. Arrays of whole numbers are kept as runs, so a height map
+of 590,000 columns takes a few hundred kilobytes. `games/leviathan/lib/saves.march`
+is an example.
