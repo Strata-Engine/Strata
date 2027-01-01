@@ -83,7 +83,8 @@ let path = Strata.Nav.find_past(world, Strata.Shapes.blocked(sh8), man, sx, sy, 
 - **What stops a walker.** Each shape has boxes (`Strata.ShapeBoxes`): its
   voxels that collide and are drawn opaque, taken together in cells of
   0.25 m (a cell half full is full) and merged to at most 64. A shape that
-  needs more, as a tree does, has cells of 0.5 m. Leaves do not stop anyone.
+  needs more, as a tree does, has cells of 0.5 m; one that lies turned may
+  have 256. Leaves do not stop anyone.
   `boxes_near` gives those about a place, `sweep` moves a box against the
   world and them, `sweep_all` against the bodies too, and
   `drive` is `Strata.Physics.drive` with them. A box that starts inside

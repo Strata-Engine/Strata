@@ -6,7 +6,8 @@ What was built differs from the sections below in these points. The reasons
 are in `shapes-ledger.md`.
 
 - Section 1. A tree needs more than 64 boxes at 0.25 m, so its cells are
-  0.5 m. A walker may stop up to 0.25 m from a trunk, not 0.12 m.
+  0.5 m. A walker may stop up to 0.25 m from a trunk, not 0.12 m. A turned
+  shape may have 256 boxes: a slanting trunk has gaps in cells of 0.5 m.
 - Section 2. A box that the swept one overlaps where it starts does not
   stop it.
 - Section 4. A cell is blocked from an eighth of its volume, not a quarter.
