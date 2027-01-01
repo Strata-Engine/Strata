@@ -1,0 +1,438 @@
+-- Build — how each people builds in its Stone Age, and the walls, wells and
+-- bridges each makes in any age.
+--
+-- A building is a painter: for a cell of its box it answers a block. The
+-- painters here share their parts (walls, flat roofs, thatch, racks, jars),
+-- and a table per people says what the parts are made of and which of the two
+-- shapes of each building they take. Ashkar build flat: mud-brick, columns,
+-- terraces to dry fruit on. Ixim build steep: thatch over white walls with a
+-- red foot, on stepped platforms.
+--
+-- Each painter lists its parts, the one that hides the others first. A part
+-- answers 0 where it is not, and air() where it cuts a hole.
+mod Leviathan.Build do
+
+  doc "The cloth of a side."
+  fn cloth(side : Int) : Int do if side < 0 || side > 4 do 36 else 31 + side end end
+  doc "The light of a side's shrines."
+  fn light(side : Int) : Int do if side < 0 || side > 4 do 30 else 44 + side end end
+
+  doc "A building's style: whose it is and of which age, in one number."
+  fn style(people : Int, era : Int) : Int do people * 4 + era end
+  doc "The people of a style."
+  fn people_of(s : Int) : Int do s / 4 end
+  doc "The age of a style."
+  fn era_of(s : Int) : Int do s % 4 end
+
+  -- What a people builds with, as blocks: wall, its bricks, its foot, posts, painted band, the face and
+  -- the tread of a step, floor, palings, mats, and the wall of a town; bs_steep is thatch and not a flat roof.
+  type BdSet = { bs_steep : Bool, bs_wall : Int, bs_brick : Int, bs_foot : Int, bs_post : Int, bs_band : Int, bs_step : Int, bs_tread : Int, bs_floor : Int, bs_pale : Int, bs_mat : Int, bs_rampart : Int }
+  pfn ashkar() : BdSet do { bs_steep: false, bs_wall: 74, bs_brick: 64, bs_foot: 21, bs_post: 71, bs_band: 67, bs_step: 64, bs_tread: 22, bs_floor: 64, bs_pale: 68, bs_mat: 65, bs_rampart: 64 } end
+  pfn ixim() : BdSet do { bs_steep: true, bs_wall: 49, bs_brick: 68, bs_foot: 50, bs_post: 69, bs_band: 66, bs_step: 50, bs_tread: 49, bs_floor: 49, bs_pale: 68, bs_mat: 65, bs_rampart: 49 } end
+  -- the marsh and the steppe build in the nearer of the two shapes, in reed and in felt
+  pfn set(people : Int) : BdSet do
+    if people == 1 do ixim()
+    else if people == 2 do { ixim() with bs_wall: 65, bs_brick: 63, bs_foot: 21, bs_post: 68, bs_band: 67, bs_step: 64, bs_tread: 64, bs_floor: 17, bs_rampart: 64 }
+    else if people == 3 do { ashkar() with bs_wall: 36, bs_brick: 68, bs_foot: 18, bs_post: 69, bs_band: 57, bs_step: 17, bs_tread: 17, bs_floor: 17, bs_rampart: 21 }
+    else ashkar() end end end
+  end
+
+  -- ── Parts ────────────────────────────────────────────────────────────────
+  pfn air() : Int do -1 end
+  pfn on_(b : Bool, block : Int) : Int do if b do block else 0 end end
+  pfn first(bs : List(Int)) : Int do
+    match bs do
+      Nil -> 0
+      Cons(b, rest) -> if b != 0 do b else first(rest) end
+    end
+  end
+  pfn iabs(n : Int) : Int do if n < 0 do 0 - n else n end end
+  -- how far off the middle, in half voxels: 1 for the two middle cells of an even width
+  pfn middle(x : Int, w : Int) : Int do iabs(2 * x + 1 - w) end
+  pfn inset(x : Int, z : Int, w : Int, d : Int) : Int do Math.min_int(Math.min_int(x, w - 1 - x), Math.min_int(z, d - 1 - z)) end
+  -- the same of a floor with two round ends
+  pfn rounded(x : Int, z : Int, w : Int, d : Int) : Int do
+    if d > w do rounded(z, x, d, w)
+    else
+      let r = int_to_float(d) /. 2.0
+      let px = int_to_float(x) +. 0.5
+      let off = Math.max_float(0.0, Math.max_float(r -. px, px -. int_to_float(w) +. r))
+      let dz = int_to_float(z) +. 0.5 -. r
+      float_to_int(Math.floor(r +. 0.3 -. Math.sqrt(off *. off +. dz *. dz)))
+    end
+  end
+  pfn in_box(x : Int, z : Int, x0 : Int, z0 : Int, x1 : Int, z1 : Int) : Bool do x >= x0 && x <= x1 && z >= z0 && z <= z1 end
+  -- a thatch [rise] tall over a floor [half] deep, [n] in from its eaves: dark and pale courses, a ragged edge
+  pfn thatch(n : Int, v : Int, half : Int, rise : Int, x : Int, z : Int) : Int do
+    let h = (x * 7 + z * 11 + v * 5) % 9
+    if v < 0 || v >= rise || n < v * half / rise || n > (v + 1) * half / rise || n < 0 do 0
+    else if v == 0 && n == 0 && (x * 3 + z * 5) % 4 == 0 do 0
+    else if v % 3 == 2 || h == 1 do 62 else if h == 0 || h == 4 do 63 else 19 end end end end
+  end
+  -- a ridge bound with matting, crossed poles standing out of it
+  pfn ridge(s : BdSet, x : Int, z : Int, v : Int, w : Int, d : Int) : Int do
+    let on_ridge = (z == d / 2 || z == d / 2 - 1) && x >= d / 2 - 1 && x <= w - d / 2
+    if !on_ridge do 0 else if v == 0 do s.bs_mat else if v == 1 && x % 3 == 1 && z == d / 2 do 18 else 0 end end end
+  end
+  -- the wall of a room at its height [y] from the floor, [h] tall: a foot, a painted band, and a beam over
+  pfn wall(s : BdSet, y : Int, h : Int, corner : Bool) : Int do
+    if y < 0 || y >= h do 0 else if y == 0 do s.bs_foot else if corner do (if s.bs_steep do s.bs_post else s.bs_brick end) else if y == h - 1 do (if s.bs_steep do 18 else s.bs_wall end) else if y == h - 2 do s.bs_band else s.bs_wall end end end end end
+  end
+  -- a round terrace's or a roof's edge, in steps
+  pfn merlon(x : Int, z : Int, v : Int) : Bool do if v == 0 do (x + z) % 4 != 3 else v == 1 && (x + z) % 4 == 1 end end
+  -- a flat roof of earth on poles whose ends stand out past the wall: [n] in from the poles' ends, [v] up from the poles
+  pfn flat(s : BdSet, n : Int, v : Int, x : Int, z : Int) : Int do
+    if v == 0 && n == 0 do on_((x + z) % 2 == 0, 18)
+    else if v == 1 && n >= 1 do s.bs_brick
+    else if v == 2 && n == 1 do on_((x + z) % 5 != 0, s.bs_wall)
+    -- fruit spread to dry, and jars
+    else if v == 2 && n >= 2 do (if x > 3 && x < 7 && z > 2 && z < 5 do 72 else if (x * 5 + z * 3) % 13 == 0 do 70 else 0 end end) else 0 end end end end
+  end
+  pfn brazier(u : Int, foot : Int) : Int do if u < 0 do 0 else if u < 2 do foot else if u == 2 do 59 else 0 end end end end
+  -- a flag on a pole at (px, pz), from the height y0 to h over it
+  pfn banner(side : Int, x : Int, y : Int, z : Int, px : Int, pz : Int, y0 : Int, h : Int) : Int do
+    if x == px && z == pz && y >= y0 && y < y0 + h do 18
+    else if z == pz && x > px && x <= px + 4 && y >= y0 + h - 5 && y < y0 + h - (x - px) / 3 do cloth(side) else 0 end end
+  end
+
+  -- ── Houses ───────────────────────────────────────────────────────────────
+  -- three to a people, 12 by 10 and 15 tall
+  pfn house(s : BdSet, look : Int, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    if s.bs_steep do (if look == 0 do long_hut(s, side, x, y, z, w, d) else if look == 1 do porch_hut(s, side, x, y, z, w, d) else two_huts(s, side, x, y, z, w, d) end end)
+    else if look == 0 do porch_house(s, side, x, y, z, w, d) else if look == 1 do court_house(s, side, x, y, z, w, d) else tower_house(s, side, x, y, z, w, d) end end end
+  end
+  -- round at both ends, white, with a banner each side of the door
+  pfn long_hut(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = rounded(x, z, w, d)
+    let m = middle(x, w)
+    first([thatch(n, y - 7, d / 2, 7, x, z), ridge(s, x, z, y - 13, w, d), on_(y == 0 && n >= 0, s.bs_tread),
+      on_(n == 1 && z > d / 2 && m <= 1 && y < 5, air()),
+      on_(n == 1 && z > d / 2 && m == 3 && y > 0 && y < 7, s.bs_post),
+      on_(n == 1 && (x == 1 || x == w - 2) && y == 3, 26),
+      on_(z == d - 1 && m == 5 && y > 1 && y < 6, cloth(side)),
+      on_(z == d - 1 && m == 7 && y == 1, 70),
+      on_(n == 1, wall(s, y - 1, 7, false))])
+  end
+  -- poles on a white foot, the front left open under the eaves with a bench and jars
+  pfn porch_hut(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let m = middle(x, w)
+    let room = in_box(x, z, 1, 1, w - 2, d - 4) && inset(x - 1, z - 1, w - 2, d - 4) == 0
+    first([thatch(n, y - 7, d / 2, 7, x, z), ridge(s, x, z, y - 13, w, d), on_(y == 0, if n == 0 do s.bs_step else s.bs_tread end),
+      on_(z == d - 2 && (x == 1 || x == w - 2 || m == 5) && y < 7, s.bs_post),
+      on_(z == d - 2 && y == 6 && n >= 1, cloth(side)),
+      on_(z == d - 4 && m <= 1 && y < 5, air()),
+      on_(room && (x == 1 || x == w - 2) && (z == 1 || z == d - 4) && y < 7, s.bs_post),
+      on_(room && y < 6, if y < 3 do wall(s, y - 1, 7, false) else if y == 5 do s.bs_band else s.bs_brick end end),
+      on_(z == d - 3 && m > 4 && m < 10 && y == 1, if x > w / 2 do 17 else 70 end),
+      on_(z == d - 3 && m == 7 && x > w / 2 && y == 2, s.bs_mat)])
+  end
+  -- a round hut, and beside it a store on legs with a cap of its own
+  pfn two_huts(s : BdSet, side : Int, x : Int, y : Int, z : Int, _w : Int, d : Int) : Int do
+    if x < 8 do
+      let n = rounded(x, z, 8, d)
+      let m = middle(x, 8)
+      first([thatch(n, y - 7, 4, 7, x, z), on_(y == 14 && (x == 3 || x == 4) && (z == 4 || z == 5), s.bs_mat), on_(y == 0 && n >= 0, s.bs_tread),
+        on_(z == d - 2 && m <= 1 && y < 5, air()), on_(z == d - 2 && m == 3 && y < 7, s.bs_post),
+        on_(z == d - 1 && m <= 3 && y == 6, cloth(side)),
+        on_(n == 1, wall(s, y - 1, 7, false))])
+    else
+      let u = x - 8
+      let n = inset(u, z - 2, 4, 5)
+      let heap = z == d - 2 && u > 0 && y < 2
+      if z < 2 || z > 6 do on_(heap, if u % 2 == 0 && y == 0 do 28 else if y == 0 do 70 else 0 end end)
+      else first([thatch(n, y - 6, 2, 5, x, z), on_(n == 0 && (u == 0 || u == 3) && (z == 2 || z == 6) && y < 3, 18), on_(y == 3, 17), on_(n == 0 && y > 3 && y < 6, if y == 4 do s.bs_brick else s.bs_mat end), on_(n == 1 && y == 0, 28)]) end end
+  end
+  -- a porch of painted columns across the front, an awning, and a terrace over all
+  pfn porch_house(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let m = middle(x, w)
+    let room = in_box(x, z, 1, 1, w - 2, d - 4) && inset(x - 1, z - 1, w - 2, d - 4) == 0
+    first([on_(y == 0, if z == d - 1 && m <= 3 do s.bs_tread else s.bs_floor end),
+      on_(z == d - 1 && n == 0 && x > 0 && x < w - 1 && (y == 6 || y == 5 && x % 2 == 0), cloth(side)),
+      on_(z == d - 2 && x % 3 == 1 && y < 7, if y == 1 do 22 else if y == 6 do 18 else s.bs_post end end),
+      on_(z == d - 2 && y == 6 && n >= 1, 18),
+      on_(z == d - 4 && m <= 1 && y < 5, air()), on_(z == d - 4 && m == 7 && y == 3, 26), on_(x == w - 2 && z == 3 && y == 3, 26),
+      on_(z == d - 3 && m == 9 && y == 1, 70), on_(z == d - 3 && m == 7 && x < w / 2 && y == 1, s.bs_mat),
+      on_(room && y < 7, wall(s, y - 1, 6, (x == 1 || x == w - 2) && (z == 1 || z == d - 4))),
+      flat(s, n, y - 6, x, z), on_(y == 9 && n == 1 && (x == 1 || x == w - 2) && (z == 1 || z == d - 2), s.bs_brick)])
+  end
+  -- two blocks round a yard with an oven in it, and a low wall with a gap to go in by
+  pfn court_house(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let back = z < 6
+    let wing = x < 5 && z >= 5
+    let nb = inset(x, z, w, 6)
+    let nw = inset(x, z - 4, 5, d - 4)
+    first([on_(y == 0, if back || wing do s.bs_floor else 12 end),
+      on_(back && z == 5 && (x == 8 || x == 9) && y < 5, air()), on_(back && z == 5 && (x == 7 || x == 10) && y > 0 && y < 6, s.bs_post), on_(z == 6 && x > 6 && x < 11 && y == 5, cloth(side)),
+      on_(back && nb == 0, wall(s, y - 1, 6, (x == 0 || x == w - 1) && (z == 0 || z == 5))), on_(back, flat(s, nb + 1, y - 6, x, z)),
+      on_(wing && x == 4 && z == 7 && y < 4, air()), on_(wing && z == d - 1 && x == 2 && y == 3, 26),
+      on_(wing && nw == 0, wall(s, y - 1, 4, (x == 0 || x == 4) && z == d - 1)), on_(wing && nw >= 0, flat(s, nw + 1, y - 4, x, z)),
+      on_(wing && nw == 1 && y == 6 && z == d - 2, 70),
+      on_(!back && !wing && (z == d - 1 || x == w - 1), if z == d - 1 && (x == 7 || x == 8) do 0 else if y == 1 do s.bs_foot else if y == 2 do s.bs_wall else if y == 3 && (x + z) % 3 == 0 do s.bs_brick else 0 end end end end),
+      -- the oven: a little dome with fire in its mouth
+      on_(in_box(x, z, 9, 7, 10, 8) && y < 3, if y == 1 && x == 9 && z == 8 do 59 else if y == 2 && x == 9 do 0 else s.bs_brick end end),
+      on_(x == 5 && z == d - 2 && y == 1, 70), on_(x == 6 && z == d - 2 && y == 1, 28)])
+  end
+  -- a low house with a room on its roof, and a tower to catch the wind
+  pfn tower_house(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let m = middle(x, w)
+    let up = in_box(x, z, 1, 1, 6, 5)
+    let nu = inset(x - 1, z - 1, 6, 5)
+    let wind = in_box(x, z, 8, 1, 10, 3)
+    let nt = inset(x - 8, z - 1, 3, 3)
+    first([on_(y == 0, if n == 0 do s.bs_tread else s.bs_floor end),
+      on_(wind && y > 5, if nt == 1 do 0 else if y == 12 do s.bs_brick else if y > 8 && y < 12 && (x == 9 || z == 2) do 18 else s.bs_wall end end end),
+      on_(up && y > 6 && nu == 0, if z == 5 && (x == 3 || x == 4) && y < 10 do air() else if y == 10 do s.bs_band else s.bs_wall end end),
+      on_(up && y == 11, s.bs_brick), on_(up && y == 12 && nu == 0 && (x + z) % 2 == 0, s.bs_wall),
+      on_(z == 6 && x > 0 && x < 8 && y == 10, cloth(side)), on_(z == 7 && x > 0 && x < 8 && (y == 9 || y > 6 && (x == 1 || x == 7)), if y == 9 do cloth(side) else 18 end),
+      on_(z == d - 2 && m <= 1 && y < 5, air()), on_(z == d - 2 && m == 3 && y > 0 && y < 6, s.bs_post), on_(z == d - 1 && m <= 3 && y == 5, 18), on_(z == d - 2 && m == 7 && y == 3, 26),
+      on_(z == d - 1 && m == 7 && y == 1, 70), on_(z == d - 1 && m == 9 && x > w / 2 && y == 1, 17),
+      on_(n == 1, wall(s, y - 1, 5, (x == 1 || x == w - 2) && (z == 1 || z == d - 2))), on_(y > 4, flat(s, n, y - 5, x, z))])
+  end
+
+  -- ── The village's middle ─────────────────────────────────────────────────
+  -- 18 by 18 and 22 tall: where all is kept, and the grandest thing there is
+  pfn centre(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do if s.bs_steep do temple(s, side, x, y, z, w, d) else audience(s, side, x, y, z, w, d) end end
+  -- three painted terraces, a stair with a carpet up the front, and a house on the top with a comb on its roof
+  pfn temple(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let m = middle(x, w)
+    let f = d - 1 - z
+    let tier = Math.min_int(2, y / 2)
+    let goods = y == 2 && n <= 1 && z < d - 3 && (x < 2 || x > w - 3)
+    first([on_(f < 7 && m <= 5 && y <= f && y < 6, if m <= 2 do cloth(side) else s.bs_tread end), on_(f < 7 && m == 7 && y <= f + 1 && y < 7, if y == f + 1 do 54 else s.bs_wall end),
+      on_(y < 6 && n >= tier * 2, if y % 2 == 0 do s.bs_step else if n == tier * 2 do (if tier == 2 do s.bs_band else 61 end) else s.bs_tread end end),
+      on_(f == 1 && m == 11, brazier(y - 2, 54)),
+      on_(goods && n == 1, if z % 4 == 1 do 70 else if z % 4 == 2 do 28 else 0 end end),
+      on_temple(s, side, n - 4, x, y, z, w, d),
+      -- its comb, pierced, with plumes along the top
+      on_(z == d / 2 - 1 && m < 8, if y == 17 || y == 18 do (if y == 18 && m % 4 == 3 do 0 else s.bs_band end) else if y == 19 do 50 else if y == 20 && m < 6 do 57 else if y == 21 && m == 1 do 57 else 0 end end end end),
+      (if z == d / 2 do on_(m < 8 && y == 17, s.bs_mat) else 0 end),
+      banner(side, x, y, z, 1, d - 2, 2, 9), banner(side, w - 1 - x, y, z, 1, d - 2, 2, 9)])
+  end
+  -- the house on it, [q] in from its own eaves
+  pfn on_temple(s : BdSet, side : Int, q : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let m = middle(x, w)
+    if q < 0 do 0
+    else first([thatch(q, y - 11, 5, 7, x, z), on_(z == d - 6 && m <= 1 && y < 11, air()), on_(z == d - 6 && m == 3 && y < 12, s.bs_post), on_(z == d - 5 && m == 5 && y > 7 && y < 11, cloth(side)), on_(q == 1, wall(s, y - 6, 6, (x == 5 || x == w - 6) && (z == 5 || z == d - 6)))]) end
+  end
+  -- a hall of columns on a painted platform, open at the front, its stores behind them
+  pfn audience(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let m = middle(x, w)
+    let f = d - 1 - z
+    let cx = Math.min_int(x, w - 1 - x)
+    let post = (cx == 3 || cx == 7) && (z == d - 4 || z == d - 8)
+    let back = in_box(x, z, 3, 3, w - 4, d - 8) && inset(x - 3, z - 3, w - 6, d - 10) == 0
+    let lantern = in_box(x, z, 6, 4, w - 7, 9)
+    let nl = inset(x - 6, z - 4, w - 12, 6)
+    first([on_(f < 3 && m <= 7 && y <= f, if m <= 3 do cloth(side) else s.bs_tread end),
+      on_(f == 1 && m == 11, if y < 3 do 22 else if y == 3 do 27 else if y == 4 do 59 else 0 end end end),
+      on_(y < 3 && n >= 2, if y == 1 && n == 2 do s.bs_band else if y == 2 do s.bs_tread else s.bs_step end end), on_(y == 0 && n == 1, 22),
+      -- a column: a stone foot, a red shaft, and two gilt beasts for a head
+      on_(post && y < 10, if y == 3 do 22 else if y == 9 do 27 else s.bs_post end end), on_(y == 9 && (z == d - 4 || z == d - 8) && (cx == 2 || cx == 4 || cx == 6 || cx == 8), 27),
+      on_(z == d - 4 && (cx == 4 || cx == 5 || cx == 6) && y > 6 && y < 9, if y == 7 && cx != 5 do 0 else cloth(side) end),
+      on_(z == d - 8 && m <= 1 && y < 8, air()), on_(z == d - 8 && m == 3 && y < 9, 22),
+      on_(back, if y == 3 do 21 else if y < 10 do (if y == 8 do s.bs_band else if (cx == 5 || z == 6 || z == 8) && y > 4 && y < 7 do 18 else s.bs_wall end end) else 0 end end),
+      on_(z > d - 8 && z < d - 4 && m > 7 && cx > 3 && y < 5 && (x * 5 + z * 3 + y) % 3 != 0, if (x + z) % 3 == 0 do 70 else 28 end),
+      on_(y == 10 && n == 2, on_((x + z) % 2 == 0, 18)), on_(y == 10 && n >= 3, 17), on_(y == 11 && n >= 2, if n == 2 do s.bs_band else s.bs_brick end),
+      on_(n == 2 && (y == 12 || y == 13), on_(merlon(x, z, y - 12), s.bs_wall)),
+      on_(lantern && y > 11 && y < 16 && nl == 0, if y == 12 do s.bs_wall else if (x + z) % 2 == 0 do s.bs_post else 0 end end), on_(y == 16 && in_box(x, z, 5, 3, w - 6, 10), s.bs_brick), on_(y == 17 && lantern && nl == 0, on_((x + z) % 3 != 0, s.bs_wall)),
+      on_(y == 12 && z == 12 && n >= 4 && x % 4 == 1, 70),
+      banner(side, x, y, z, 3, d - 3, 12, 9), banner(side, w - 1 - x, y, z, 3, d - 3, 12, 9)])
+  end
+
+  -- ── Where they study, pray and drill ─────────────────────────────────────
+  pfn hall(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let m = middle(x, w)
+    if s.bs_steep do
+      -- a long house on two steps, three doors to it, carved stones standing before them
+      let door = z == d - 3 && (m <= 1 || m == 9 || m == 11)
+      first([on_(z == d - 1 && m == 15 && y < 7, if y == 0 do s.bs_step else if y == 6 do cloth(side) else 54 end end), on_(z == d - 1 && m <= 5 && y == 0, s.bs_tread),
+        on_(y == 0 && n >= 0, s.bs_step), on_(y == 1 && n >= 1, if n == 1 do 61 else s.bs_floor end),
+        thatch(n - 1, y - 7, d / 2 - 1, 8, x, z), on_(z == d / 2 && m < 7 && (y == 15 || y == 16), if y == 15 do s.bs_mat else if m % 4 == 1 do 27 else 0 end end), on_(y == 17 && z == d / 2 && m == 1, 27),
+        on_(door && y < 6, air()), on_(z == d - 3 && (m == 3 || m == 7 || m == 13) && y < 8, s.bs_post), on_(z == d - 2 && m == 5 && y > 2 && y < 6, cloth(side)),
+        on_(n == 2, wall(s, y - 2, 6, (x == 2 || x == w - 3) && (z == 2 || z == d - 3)))])
+    else
+      -- a house for the sky: a tall dome in rings, slits in it for the stars, and a room before its door
+      let u = int_to_float(x) +. 0.5 -. int_to_float(w) /. 2.0
+      let t = int_to_float(z) +. 0.5 -. 6.0
+      let r = Math.sqrt(u *. u +. t *. t)
+      let out = if y < 5 do 6.0 else 6.0 *. Math.sqrt(Math.max_float(0.0, 1.0 -. sq(int_to_float(y - 5) /. 11.0))) +. (if y % 3 == 2 do 0.45 else 0.0 end) end
+      let shell = r < out && r > out -. 1.9
+      let room = m <= 7 && z > 9 && z < d - 1
+      first([on_(y == 0 && n >= 0, if n == 0 do s.bs_tread else s.bs_floor end),
+        on_(z == d - 2 && m <= 1 && y < 5, air()), on_(z == d - 2 && m == 3 && y < 6, s.bs_post), on_(z == d - 1 && m == 5 && y > 1 && y < 5, cloth(side)),
+        on_(room && r > out && (m == 7 || z == d - 2), wall(s, y - 1, 6, m == 7 && z == d - 2)), on_(room && y == 7 && r > out, s.bs_brick), on_(room && y == 8 && r > out && (m == 7 || z == d - 2), on_((x + z) % 2 == 0, s.bs_wall)),
+        on_(y == 16 && r < 1.0 || y == 17 && r < 0.8, 27),
+        on_(shell && (y == 8 || y == 9) && (Math.abs(u) < 1.0 || Math.abs(t) < 1.0), 26),
+        on_(shell && y > 0, if y == 1 do s.bs_foot else if y == 5 do s.bs_band else if y % 3 == 2 do s.bs_brick else s.bs_wall end end end),
+        on_(z == 1 && (m == 15 || m == 13) && y == 1, 70), on_(m == 15 && z == d - 2 && y < 5, if y < 4 do 54 else cloth(side) end)]) end
+  end
+  pfn sq(a : Float) : Float do a *. a end
+  pfn shrine(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let m = middle(x, w)
+    let f = d - 1 - z
+    if s.bs_steep do
+      -- a stepped mound, its god's light on the top under a small roof
+      first([on_(m <= 3 && f < 6 && y <= f && y < 6, if m <= 1 do cloth(side) else s.bs_tread end), on_(m == 5 && f < 6 && y <= f + 1 && y < 7, if y == f + 1 do 54 else s.bs_wall end),
+        on_(y < 6 && n >= y / 2, if y % 2 == 0 do s.bs_step else if n == y / 2 do (if y == 5 do s.bs_band else 61 end) else s.bs_tread end end),
+        on_(n == 5 && y > 5 && y < 9, if y == 6 do 54 else light(side) end),
+        on_(n == 3 && (x == 3 || x == w - 4) && (z == 3 || z == d - 4) && y > 5 && y < 11, s.bs_post), thatch(n - 2, y - 10, 4, 4, x, z), on_(y == 14 && n == 5, 57),
+        on_(z == d - 1 && m == 9 && y < 6, if y == 5 do cloth(side) else 54 end)])
+    else
+      -- a fire on an altar, between two pillars that carry horns
+      let pillar = (x == 1 || x == 2 || x == w - 2 || x == w - 3) && (z == 5 || z == 6)
+      first([on_(pillar && y < 11, if y < 2 do 21 else if y == 10 do 27 else if y == 6 || y == 7 do cloth(side) else if y % 4 == 1 do s.bs_band else s.bs_brick end end end end), on_(z == 5 && (y == 11 || y == 12) && (if y == 11 do x == 0 || x == 3 || x == w - 1 || x == w - 4 else x == 0 || x == w - 1 end), 40),
+        on_(y < 4 && n >= y, if y % 2 == 0 do s.bs_step else s.bs_tread end),
+        on_(n >= 4 && y < 7, if y == 5 do s.bs_band else s.bs_wall end), on_(n >= 3 && y == 7, 27), on_(n == 3 && y == 8, on_((x + z) % 2 == 0, 27)), on_(n >= 4 && y == 8, 59), on_(n == 5 && y > 8 && y < 12, light(side)),
+        on_(n == 0 && (x == 0 || x == w - 1) && z == d - 1 && y > 0, brazier(y - 1, s.bs_brick))]) end
+  end
+  -- a rack of spears, and a shield on each end of it
+  pfn rack(side : Int, x : Int, y : Int, z : Int, x0 : Int, x1 : Int, z0 : Int) : Int do
+    if z != z0 || x < x0 || x > x1 || y < 0 do 0
+    else if x == x0 || x == x1 do (if y < 3 do cloth(side) else if y == 3 do 27 else 0 end end)
+    else if y == 1 do 17 else if y < 4 && (x - x0) % 2 == 0 do (if y == 3 do 27 else 18 end) else 0 end end end end
+  end
+  -- a thatch on carved posts, 14 by 6, a bench with pelts at the back of it
+  pfn shade(s : BdSet, x : Int, y : Int, z : Int) : Int do
+    let q = inset(x - 3, z - 1, 14, 6)
+    first([thatch(q, y - 5, 3, 5, x, z), on_(y == 10 && z == 4 && x > 5 && x < 14, s.bs_mat), on_(y < 5 && q == 1 && x % 4 == 0, s.bs_post), on_(y < 2 && z == 2, if y == 0 do 17 else 73 end)])
+  end
+  pfn yard(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let m = middle(x, w)
+    let inside = first([rack(side, x, y, z, 2, 8, 9), on_(z == d - 5 && (x == 11 || x == 14 || x == 17) && y < 5, if y == 4 do s.bs_mat else if y > 1 do 19 else 18 end end), on_(y == 3 && z == d - 5 && (x == 10 || x == 12 || x == 13 || x == 15 || x == 16 || x == 18), 18), on_(in_box(x, z, 10, 9, 11, 9) && y == 0, 70)])
+    if s.bs_steep do
+      -- palings cut to waves, their tips red; two carved posts and a painted beam for a gate; a thatch to rest under
+      let crest = 4 + iabs((x + z) % 6 - 3) / 2
+      first([on_(z == d - 1 && (m == 7 || m == 9), if y < 8 do s.bs_post else if y == 8 do 57 else 0 end end), on_(z == d - 1 && m < 7, if y == 7 do s.bs_band else if y == 6 && m != 3 do cloth(side) else 0 end end),
+        on_(n == 0 && !(z == d - 1 && m < 10), if y == crest do 71 else if y < crest do s.bs_pale else 0 end end),
+        on_(z == d - 2 && (m == 13 || m == 15) && y > 1 && y < 4, 73),
+        on_(in_box(x, z, 3, 1, 16, 6), shade(s, x, y, z)),
+        inside, banner(side, x, y, z, 1, d - 3, 0, 12)])
+    else
+      -- a wall of mud-brick with a stepped top, shields hung along it; two towers for a gate; a flat shade
+      first([on_(z >= d - 2 && m >= 7 && m <= 11, if y == 0 do 21 else if y < 8 do (if z == d - 1 && m == 9 && y > 1 && y < 6 do cloth(side) else if y == 6 do s.bs_band else s.bs_brick end end) else if y < 10 && m != 9 do s.bs_wall else 0 end end end), on_(z == d - 1 && m < 7 && y == 7, 18), on_(z == d - 1 && m < 7 && y == 8 && m % 4 == 1, 40),
+        on_(n == 0 && m >= 7 || n == 0 && z < d - 1, if y == 0 do 21 else if y == 2 && (x + z) % 5 == 0 do 27 else if y < 4 do s.bs_wall else on_(merlon(x, z, y - 4), s.bs_brick) end end end),
+        on_(in_box(x, z, 3, 1, 16, 6), if y == 5 do (if (x + z) % 7 < 5 do s.bs_mat else 17 end) else if y < 5 && (z == 2 || z == 6) && x % 4 == 0 do s.bs_post else if y == 4 && z == 6 do cloth(side) else if y == 0 && z == 2 do 17 else 0 end end end end),
+        inside, banner(side, x, y, z, 1, d - 3, 0, 12)]) end
+  end
+  -- 8 by 8 and 25 tall
+  pfn tower(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let m = middle(x, w)
+    if s.bs_steep do
+      -- four carved posts, a ladder up the front, and a thatched lookout
+      let leg = (x == 1 || x == w - 2) && (z == 1 || z == d - 2)
+      first([on_(leg && y < 18, s.bs_post), on_(y == 0 && n >= 0, s.bs_tread), on_(z == d - 2 && m <= 1 && y < 13, if y % 2 == 1 do 17 else 18 end),
+        on_(y < 12 && y % 4 == 3 && n == 1, 18), on_(y == 12, if n == 0 do 18 else 17 end), on_(n == 0 && (y == 13 || y == 14), if y == 14 do (if (x + z) % 2 == 0 do cloth(side) else s.bs_pale end) else s.bs_pale end),
+        thatch(n, y - 17, 4, 6, x, z), on_((y == 23 || y == 24) && n == 3, if y == 23 do s.bs_mat else on_(x == z, 18) end)])
+    else
+      -- mud-brick that narrows as it goes up, the ends of its poles left in it
+      let t = if y < 8 do 0 else 1 end
+      first([on_(z == d - 1 && m <= 1 && y < 5, air()), on_(z == d - 1 && m == 3 && y < 6, 22), on_(z == d - 1 && m <= 1 && y > 10 && y < 17, cloth(side)),
+        on_(y == 8 && n == 0, s.bs_band), on_(n == 0 && (y == 12 || y == 16), on_((x + z) % 2 == 0, 18)), on_(n == t && m <= 1 && (y == 7 || y == 14), 26),
+        on_(n == t && y < 17, if y < 2 do 21 else if y % 5 == 4 do s.bs_brick else s.bs_wall end end),
+        on_(y == 17, s.bs_brick), on_(n == 0 && (y == 18 || y == 19), on_(merlon(x, z, y - 18), s.bs_wall)),
+        on_(n == 2 && (x == 2 || x == w - 3) && (z == 2 || z == d - 3) && y < 22, s.bs_post), on_(y == 22 && n >= 1, if n == 1 do 18 else s.bs_mat end), on_(y == 23 && n == 3, brazier(2, 27))]) end
+  end
+  pfn farm(s : BdSet, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let n = inset(x, z, w, d)
+    let corner = (x == 0 || x == w - 1) && (z == 0 || z == d - 1)
+    if n == 0 do
+      if s.bs_steep do on_(y < 2 && (x % 5 == 0 && (z == 0 || z == d - 1) || z % 5 == 0 && (x == 0 || x == w - 1)) || y == 1 && iabs(2 * x + 1 - w) > 4 && (x + z) % 2 == 0, s.bs_pale)
+      else if corner do on_(y < 2, s.bs_brick) else on_(y == 0 && middle(x, w) > 4, if (x + z) % 6 == 0 do 21 else s.bs_wall end) end end
+    -- one to frighten the birds, in its god's colour
+    else if x == w / 2 && z == d / 4 || y == 1 && z == d / 4 && iabs(x - w / 2) == 1 do (if y == 2 do 70 else if y == 1 do cloth(side) else 18 end end)
+    else if n > 1 && x % 3 != 0 && middle(z, d) > 2 do (if s.bs_steep do (if y == 0 do 15 else if y == 1 && (x * 7 + z * 13) % 5 < 3 do 28 else 0 end end) else if y == 0 || y == 1 && (x * 7 + z * 13) % 5 < 3 do 28 else 0 end end)
+    else 0 end end end
+  end
+
+  doc "A Stone Age building's block at (x, y, z) of its box, w by d, its door toward the high z side: kinds 0 to 6 as the game numbers them, [look] any number that is the building's own."
+  fn cell(people : Int, kind : Int, look : Int, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let s = set(people)
+    let b = if kind == 0 do centre(s, side, x, y, z, w, d)
+      else if kind == 1 do house(s, look % 3, side, x, y, z, w, d)
+      else if kind == 2 do farm(s, side, x, y, z, w, d)
+      else if kind == 3 do hall(s, side, x, y, z, w, d)
+      else if kind == 4 do shrine(s, side, x, y, z, w, d)
+      else if kind == 5 do yard(s, side, x, y, z, w, d)
+      else tower(s, side, x, y, z, w, d) end end end end end end
+    Math.max_int(0, b)
+  end
+
+  -- ── Wells, bridges and walls, in any age ─────────────────────────────────
+  doc "A well's block: a ring of stone with dark water in it, and a roof or a beam over it."
+  fn well(people : Int, era : Int, side : Int, x : Int, y : Int, z : Int, w : Int, d : Int) : Int do
+    let s = set(people)
+    let n = inset(x, z, w, d)
+    let post = (x == 1 || x == w - 2) && z == d / 2
+    if y < 2 do (if n == 0 do (if y == 1 && (x == 0 || x == w - 1) && z == d - 1 do 70 else on_(y == 0, s.bs_foot) end) else if n == 1 do (if y == 1 do s.bs_band else s.bs_brick end) else on_(y == 0, 43) end end)
+    else if post && y < 6 do s.bs_post
+    else if s.bs_steep do Math.max_int(0, thatch(n, y - 5, 3, 3, x, z))
+    else if y == 5 do on_(z == d / 2, 18)
+    else if y == 6 do (if n == 0 do cloth(side) else if era >= 2 do 22 else s.bs_mat end end)
+    else on_(post, 27) end end end end end
+  end
+  doc "A bridge's block, z along it: a deck on trestles or on piers, with rails."
+  fn bridge(people : Int, era : Int, x : Int, y : Int, z : Int, w : Int) : Int do
+    let s = set(people)
+    let edge = x == 0 || x == w - 1
+    let stone_ = era >= 2
+    if y == 3 do (if edge do (if stone_ do s.bs_band else 18 end) else if stone_ do 22 else if z % 5 == 0 do 18 else 17 end end end)
+    else if y == 4 do (if !edge do 0 else if z % 4 == 1 do s.bs_post else if stone_ do s.bs_rampart else on_(s.bs_steep, s.bs_mat) end end end)
+    else if stone_ do on_(z % 10 < 3 || y == 2 && (z % 10 < 4 || z % 10 == 9), if y == 0 do 21 else if s.bs_steep do s.bs_rampart else 22 end end)
+    else on_(edge && z % 4 == 1, s.bs_post) end end end
+  end
+  doc "A palisade's block [u] up from its foot; [core] is the thick part where the runs meet."
+  fn palisade(people : Int, side : Int, x : Int, u : Int, z : Int, core : Bool) : Int do
+    let s = set(people)
+    if s.bs_steep do
+      let top = 4 + iabs((x + z) % 6 - 3) / 2
+      if core && u > 1 && u < 7 do (if u == 6 do cloth(side) else s.bs_post end) else if u == top do 71 else if u < top do s.bs_pale else 0 end end end
+    else
+      let top = 4 + (x + z) % 2
+      if core && u > 1 && u < 7 do (if u == 6 do cloth(side) else s.bs_brick end) else if u < 2 do (if u < 1 do 21 else s.bs_brick end) else if u < top do s.bs_pale else 0 end end end
+    end
+  end
+  doc "What a people's stone wall is faced with in an age."
+  fn facing(people : Int, era : Int) : Int do
+    let s = set(people)
+    if era >= 3 do (if s.bs_steep do 54 else 60 end) else if era == 2 && !s.bs_steep do 22 else s.bs_rampart end end
+  end
+  doc "The block of a stone wall [u] up: [inner] where one walks along the top, [post] at the one column of a corner that carries a flag."
+  fn rampart(people : Int, era : Int, side : Int, x : Int, u : Int, z : Int, inner : Bool, post : Bool) : Int do
+    let s = set(people)
+    let m = facing(people, era)
+    if u < 0 do 21
+    else if u == 0 do s.bs_foot
+    else if u < 6 do (if u == 4 do s.bs_band else if u == 1 && s.bs_steep do s.bs_foot else m end end)
+    else if inner do (if post do (if u == 8 do cloth(side) else 18 end) else 0 end)
+    else if s.bs_steep do (if u == 6 do m else on_(u == 7 && (x + z) % 3 != 0, s.bs_foot) end)
+    else if u == 6 do m else on_(merlon(x, z, u - 7), m) end end end end end end
+  end
+  doc "The block of a gate: two towers with the way between them, closed above; [a] of 12 along the run, [c] of 4 across it."
+  fn gate(people : Int, era : Int, side : Int, a : Int, u : Int, c : Int) : Int do
+    let s = set(people)
+    let m = if era == 0 do (if s.bs_steep do s.bs_pale else s.bs_brick end) else facing(people, era) end
+    let face = c == 0 || c == 3
+    let out = Math.min_int(a, 11 - a)
+    if u < 0 do 21
+    else if out >= 4 do
+      if u < 6 do 0
+      else if u == 6 do s.bs_band
+      else if u < 9 do (if face do (if u == 8 && !s.bs_steep do 27 else cloth(side) end) else m end)
+      else if s.bs_steep do Math.max_int(0, on_(u == 9, if face do 62 else 19 end)) else on_(u == 9 && face && a % 2 == 0, s.bs_wall) end end end end
+    else if out == 3 && u < 9 do s.bs_post
+    else if u == 5 && face && out == 1 do 26
+    else if u == 3 && face && out == 1 do cloth(side)
+    else if u < 9 do (if u == 0 do s.bs_foot else if u == 8 do s.bs_band else m end end)
+    else if s.bs_steep do (if u == 9 do 62 else if u == 10 && out > 0 && out < 3 do 19 else on_(u == 11 && out == 1 && !face, 57) end end)
+    else if u == 9 do on_(out % 2 == 0 || face, s.bs_wall) else on_(out == 1 && !face, if u == 11 do light(side) else 27 end) end end end end end end end end
+  end
+end

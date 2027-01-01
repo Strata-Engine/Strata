@@ -112,7 +112,7 @@ mod Leviathan.Scene do
   pfn wanted(r : Leviathan.Realm.Realm, eras : List((Int, Int)), sides : Map(Int, Int), p : StrataTowns.TwPlace) : (Int, Int, Int) do
     let side = Map.get_or(sides, p.tp_town, -1, lt)
     let age = List.head_opt(List.filter_map(eras, fn e -> match e do (g, v) -> if g == side do Some(v) else None end end)) |> Option.unwrap_or(0)
-    (age, side, ScL.courses(p.tp_kind, StrataTowns.whole(r.rm_towns, p)))
+    (Leviathan.Build.style(ScM.people_of(r, p.tp_town), age), side, ScL.courses(p.tp_kind, StrataTowns.whole(r.rm_towns, p)))
   end
   pfn same(a : (Int, Int, Int), b : (Int, Int, Int)) : Bool do match (a, b) do ((x, y, z), (u, v, w)) -> x == u && y == v && z == w end end
   doc "Bring at most [most] buildings' blocks up to date with the realm."
@@ -151,22 +151,22 @@ mod Leviathan.Scene do
   pfn moved(x : Float, z : Float, a : Float, b : Float) : Float do Math.sqrt((x -. a) *. (x -. a) +. (z -. b) *. (z -. b)) /. ScM.tick() end
   doc "Everyone there is to draw."
   fn actors(r : Leviathan.Realm.Realm) : List(ScActor) do
-    let people = List.flat_map(r.rm_towns.ts_towns, fn t -> List.map(t.tw_people, fn p -> person(t.tw_side, p)))
+    let people = List.flat_map(r.rm_towns.ts_towns, fn t -> List.map(t.tw_people, fn p -> person(ScM.people_of(r, t.tw_id), t.tw_side, p)))
     let soldiers = List.map(r.rm_army.af_units, fn u -> soldier(r, u))
     let signs = List.filter_map(r.rm_towns.ts_towns, fn t -> if t.tw_side < 0 do None else Some({ ac_id: 5000000 + t.tw_id, ac_rig: 2000 + t.tw_side, ac_x: t.tw_x, ac_z: t.tw_z, ac_was_x: t.tw_x, ac_was_z: t.tw_z, ac_yaw: 0.0, ac_clip: 0, ac_rate: 1.0 }) end)
     List.append(signs, List.append(List.map(r.rm_minds, fn c -> beast(c)), List.append(soldiers, people)))
   end
-  pfn person(side : Int, p : StrataTowns.TwPerson) : ScActor do
+  pfn person(people : Int, side : Int, p : StrataTowns.TwPerson) : ScActor do
     let v = moved(p.pe_x, p.pe_z, p.pe_was_x, p.pe_was_z)
     let t = p.pe_task
     let clip = if v > 0.15 do 1 else if t == 2 || t == 4 || t == 7 do 2 else if t == 11 do 3 else 0 end end end
-    { ac_id: p.pe_id, ac_rig: (side + 1) * 4 + p.pe_look % 4, ac_x: p.pe_x, ac_z: p.pe_z, ac_was_x: p.pe_was_x, ac_was_z: p.pe_was_z, ac_yaw: p.pe_yaw, ac_clip: clip, ac_rate: if clip == 1 do v /. ScK.stride(-1) else 1.0 end }
+    { ac_id: p.pe_id, ac_rig: folk_rig(people, -1, side, p.pe_look), ac_x: p.pe_x, ac_z: p.pe_z, ac_was_x: p.pe_was_x, ac_was_z: p.pe_was_z, ac_yaw: p.pe_yaw, ac_clip: clip, ac_rate: if clip == 1 do v /. ScK.stride(-1) else 1.0 end }
   end
   pfn soldier(r : Leviathan.Realm.Realm, u : StrataArmy.Field.ArUnit) : ScActor do
     let v = moved(u.au_x, u.au_z, u.au_was_x, u.au_was_z)
     let clip = if v > 0.15 do 1 else if u.au_act == 2 do 2 else 0 end end
-    let rate = if clip == 1 do v /. ScK.stride(figure(u.au_kind)) else if clip == 2 do (if ScR.wheeled(u.au_kind) do 5.0 else 1.2 end) /. (ScF.kind_of(r.rm_army, u.au_kind) |> every()) else 1.0 end end
-    { ac_id: u.au_id, ac_rig: 100 + (u.au_kind * 6 + u.au_side + 1) * 4 + u.au_id % 4, ac_x: u.au_x, ac_z: u.au_z, ac_was_x: u.au_was_x, ac_was_z: u.au_was_z, ac_yaw: u.au_yaw, ac_clip: clip, ac_rate: rate }
+    let rate = if clip == 1 do v /. ScK.stride(u.au_kind) else if clip == 2 do (if ScR.wheeled(u.au_kind) do 5.0 else 1.2 end) /. (ScF.kind_of(r.rm_army, u.au_kind) |> every()) else 1.0 end end
+    { ac_id: u.au_id, ac_rig: folk_rig(ScM.people_of(r, u.au_home), u.au_kind, u.au_side, u.au_id), ac_x: u.au_x, ac_z: u.au_z, ac_was_x: u.au_was_x, ac_was_z: u.au_was_z, ac_yaw: u.au_yaw, ac_clip: clip, ac_rate: rate }
   end
   pfn every(k : StrataArmy.Kind.ArKind) : Float do Math.max_float(0.2, k.ak_every) end
   -- a leviathan is given a new rig each fifth of its growth
@@ -189,17 +189,16 @@ mod Leviathan.Scene do
       end
     end
   end
-  -- the figure a soldier kind is drawn with: the peoples' own soldiers borrow the nearest common one
-  pfn figure(k : Int) : Int do if k < 11 do k else List.nth_opt([2, 0, 8, 3], k - 11) |> Option.unwrap_or(0) end end
+  -- the rig of a villager (kind -1) or a soldier of a people: from 10000 on, unlike a leviathan's or a sigil's
+  pfn folk_rig(people : Int, kind : Int, side : Int, look : Int) : Int do 10000 + (((if ScK.engine(kind) do 0 else people end) * 20 + kind + 1) * 6 + side + 1) * 4 + look % 4 end
   pfn made(a : Strata.Anim.Anim, n : Int) : (Strata.Anim.Anim, Int, List(Int)) do
-    if n >= 2000 do match ScK.sigil(n - 2000, ScR.colour(n - 2000)) do g -> finished(a, g, ScK.sigil_clips(g)) end
-    else if n >= 1000 do ScB.finish(a, ScB.body(n / 10 % 10), grown(n % 10), ScR.colour((n - 1000) / 100))
-    else
-      let k = if n < 100 do -1 else figure((n - 100) / 24) end
-      let side = (if n < 100 do n / 4 else (n - 100) / 4 % 6 end) - 1
-      let g = ScK.rig(k, n % 4, ScR.colour(side), ScK.metal(k))
+    if n >= 10000 do
+      let m = n - 10000
+      let k = m / 24 % 20 - 1
+      let g = ScK.rig(m / 480, k, m % 4, ScR.colour(m / 4 % 6 - 1), ScK.metal(k))
       finished(a, g, ScK.clips(k, g))
-    end end
+    else if n >= 2000 do match ScK.sigil(n - 2000, ScR.colour(n - 2000)) do g -> finished(a, g, ScK.sigil_clips(g)) end
+    else ScB.finish(a, ScB.body(n / 10 % 10), grown(n % 10), ScR.colour((n - 1000) / 100)) end end
   end
   pfn finished(a : Strata.Anim.Anim, g : Strata.Rig.Rig, clips : List(Strata.Clip.Clip)) : (Strata.Anim.Anim, Int, List(Int)) do
     match ScA.finish_rig(a, g) do
