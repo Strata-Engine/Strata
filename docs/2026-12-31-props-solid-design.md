@@ -1,6 +1,22 @@
 # Solid props, and fallen parts that are saved: design
 
-Status: proposed, not built. Date: 2026-12-31.
+Status: built on branch `wip/props` (not merged). Date: 2026-12-31.
+
+What was built differs from the sections below in these points. The reasons
+are in `shapes-ledger.md`.
+
+- Section 1. A tree needs more than 64 boxes at 0.25 m, so its cells are
+  0.5 m. A walker may stop up to 0.25 m from a trunk, not 0.12 m.
+- Section 2. A box that the swept one overlaps where it starts does not
+  stop it.
+- Section 4. A cell is blocked from an eighth of its volume, not a quarter.
+- Section 5. Props near awake bodies are not added to physics as pinned
+  bodies. Each step is given them as walls of that step only
+  (`Strata.Shapes.promote`). Nothing is taken back, so the 30 steps are not
+  needed, and no edit can hit one prop twice.
+- Section 6. `settle` takes the world as well, and leaves a body where it is
+  when neither the ground nor a shape holds it.
+
 Follows: `2026-11-19-shapes-design.md` sections 7 to 9 (its plan's Task 9).
 That design says what should happen. This one settles how.
 
