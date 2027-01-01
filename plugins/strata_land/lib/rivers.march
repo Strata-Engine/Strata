@@ -1,0 +1,184 @@
+-- Rivers — cut into an island's heights while it is being made.
+--
+-- A river rises far inland, at a place dear to reach from the sea, and runs
+-- down the cheapest way to it: round the hills and clear of the level sites.
+-- Its bed is under the sea's level, so the sea's own water fills it. Banks
+-- slope gently enough to walk. It is shallow where it rises and deep by its mouth. Every so often there is a ford, a bar of sand
+-- that can be waded; a river is otherwise a wall with doors in it.
+mod StrataLand.Rivers do
+
+  -- columns on the side of a cell the course is worked out in
+  pfn cell() : Int do 8 end
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  pfn middle(m : Int, scale : Float, i : Int) : Float do (int_to_float(i - m / 2) +. 0.5) *. int_to_float(cell()) *. scale end
+
+  doc "Heights [f] (metres above the sea, [n] columns a side of [scale] metres) with up to [count] rivers cut into them, clear of [sites] by [clear] metres where that can be had."
+  fn carve(f : NativeFloatArr, n : Int, scale : Float, seed : Int, sites : List((Float, Float)), clear : Float, count : Int) : NativeFloatArr do
+    if count <= 0 do f
+    else
+      let m = n / cell()
+      let price = prices(f, n, m, scale, sites, clear, NativeArray.make_float(m * m, 0.0), 0)
+      let d0 = shore(f, n, m, NativeArray.make_float(m * m, 1000000.0), 0)
+      let dist = List.fold_left(List.range(0, 24), d0, fn (d, k) -> sweep(d, price, m, k % 4, 0))
+      let heads = springs(f, n, m, scale, seed, price, dist, count)
+      List.fold_left(heads, f, fn (a, h) -> cut(a, n, scale, course(dist, m, scale, seed, h)))
+    end
+  end
+
+  pfn height_of(f : NativeFloatArr, n : Int, m : Int, k : Int) : Float do
+    NativeArray.get_float(f, (k / m * cell() + cell() / 2) * n + k % m * cell() + cell() / 2)
+  end
+  pfn prices(f : NativeFloatArr, n : Int, m : Int, scale : Float, sites : List((Float, Float)), clear : Float, out : NativeFloatArr, k : Int) : NativeFloatArr do
+    if k >= m * m do out
+    else
+      let x = middle(m, scale, k % m)
+      let z = middle(m, scale, k / m)
+      let close = List.any(sites, fn s -> match s do (sx, sz) -> hypot(sx -. x, sz -. z) < clear end)
+      let v = 1.0 +. 0.12 *. Math.max_float(0.0, height_of(f, n, m, k)) +. (if close do 60.0 else 0.0 end)
+      prices(f, n, m, scale, sites, clear, NativeArray.set_float(out, k, v), k + 1)
+    end
+  end
+  pfn shore(f : NativeFloatArr, n : Int, m : Int, out : NativeFloatArr, k : Int) : NativeFloatArr do
+    if k >= m * m do out
+    else shore(f, n, m, if height_of(f, n, m, k) < -1.0 do NativeArray.set_float(out, k, 0.0) else out end, k + 1) end
+  end
+  -- one pass over every cell, from one of the four corners
+  pfn sweep(d : NativeFloatArr, price : NativeFloatArr, m : Int, corner : Int, q : Int) : NativeFloatArr do
+    if q >= m * m do d
+    else
+      let i = if corner % 2 == 0 do q % m else m - 1 - q % m end
+      let j = if corner / 2 == 0 do q / m else m - 1 - q / m end
+      let k = j * m + i
+      let best = least(d, m, i, j, 0, 1000000.0) +. NativeArray.get_float(price, k)
+      sweep(if best < NativeArray.get_float(d, k) do NativeArray.set_float(d, k, best) else d end, price, m, corner, q + 1)
+    end
+  end
+  pfn least(d : NativeFloatArr, m : Int, i : Int, j : Int, q : Int, best : Float) : Float do
+    if q >= 8 do best
+    else
+      let k = beside(m, i, j, q)
+      if k < 0 do least(d, m, i, j, q + 1, best)
+      else least(d, m, i, j, q + 1, Math.min_float(best, NativeArray.get_float(d, k) +. (if q >= 4 do 0.45 else 0.0 end))) end
+    end
+  end
+  -- the cell beside (i, j) in direction q, or -1
+  pfn beside(m : Int, i : Int, j : Int, q : Int) : Int do
+    let a = i + (if q == 0 || q == 4 || q == 6 do 1 else if q == 1 || q == 5 || q == 7 do -1 else 0 end end)
+    let b = j + (if q == 2 || q == 4 || q == 5 do 1 else if q == 3 || q == 6 || q == 7 do -1 else 0 end end)
+    if a < 0 || b < 0 || a >= m || b >= m do -1 else b * m + a end
+  end
+
+  -- where rivers rise: dry cells far from the sea, by a loaded die, well apart, with a way down that keeps off the sites
+  pfn springs(f : NativeFloatArr, n : Int, m : Int, scale : Float, seed : Int, price : NativeFloatArr, dist : NativeFloatArr, count : Int) : List(Int) do
+    let side = int_to_float(n) *. scale
+    let cells = List.filter_map(List.range(0, m * m), fn k ->
+      let d = NativeArray.get_float(dist, k)
+      if d > 100000.0 || d < 12.0 || NativeArray.get_float(price, k) > 50.0 || height_of(f, n, m, k) < 2.0 do None else Some((d *. (0.6 +. 0.8 *. Strata.Seed.unit(Strata.Seed.cell(seed, 941, k % m, 0, k / m))), k)) end)
+    let best = List.sort_by(cells, fn (a, b) -> Tuple.first(a) > Tuple.first(b))
+    List.reverse(List.fold_left(best, Nil, fn (got, c) -> match c do (_, k) ->
+      if List.length(got) >= count do got
+      else if List.any(got, fn o -> hypot(middle(m, scale, k % m) -. middle(m, scale, o % m), middle(m, scale, k / m) -. middle(m, scale, o / m)) < side *. 0.22) do got
+      else if List.any(down(dist, m, k, Nil, 4 * m), fn q -> NativeArray.get_float(price, q) > 50.0) do got
+      else Cons(k, got) end end end end))
+  end
+
+  -- down from a spring to the sea, as places in metres, smoothed
+  pfn course(dist : NativeFloatArr, m : Int, scale : Float, seed : Int, head : Int) : List((Float, Float)) do
+    let ks = down(dist, m, head, Nil, 4 * m)
+    let ps = List.map(ks, fn k -> match Strata.Seed.cell(seed, 947, k % m, 0, k / m) do h ->
+      (middle(m, scale, k % m) +. (Strata.Seed.unit(h) -. 0.5) *. 5.0, middle(m, scale, k / m) +. (Strata.Seed.unit(Strata.Seed.next(h)) -. 0.5) *. 5.0) end)
+    smooth(smooth(smooth(ps)))
+  end
+  pfn down(dist : NativeFloatArr, m : Int, k : Int, acc : List(Int), left : Int) : List(Int) do
+    let here = NativeArray.get_float(dist, k)
+    if here <= 0.0 || left <= 0 do List.reverse(Cons(k, acc))
+    else match lowest(dist, m, k % m, k / m, 0, -1, here) do
+      q -> if q < 0 do List.reverse(Cons(k, acc)) else down(dist, m, q, Cons(k, acc), left - 1) end
+    end end
+  end
+  pfn lowest(dist : NativeFloatArr, m : Int, i : Int, j : Int, q : Int, best : Int, bd : Float) : Int do
+    if q >= 8 do best
+    else
+      let k = beside(m, i, j, q)
+      if k < 0 do lowest(dist, m, i, j, q + 1, best, bd)
+      else
+        let d = NativeArray.get_float(dist, k)
+        if d < bd do lowest(dist, m, i, j, q + 1, k, d) else lowest(dist, m, i, j, q + 1, best, bd) end
+      end
+    end
+  end
+  pfn smooth(ps : List((Float, Float))) : List((Float, Float)) do
+    match ps do
+      Cons(a, Cons(b, _)) -> Cons(a, smooth_go(ps))
+      _ -> ps
+    end
+  end
+  pfn smooth_go(ps : List((Float, Float))) : List((Float, Float)) do
+    match ps do
+      Cons(_, Cons(b, Nil)) -> [b]
+      Cons(a, Cons(b, Cons(c, rest))) -> Cons(mean(a, b, c), smooth_go(Cons(b, Cons(c, rest))))
+      _ -> Nil
+    end
+  end
+  pfn mean(a : (Float, Float), b : (Float, Float), c : (Float, Float)) : (Float, Float) do
+    match (a, b, c) do ((ax, az), (bx, bz), (cx, cz)) -> (ax *. 0.25 +. bx *. 0.5 +. cx *. 0.25, az *. 0.25 +. bz *. 0.5 +. cz *. 0.25) end
+  end
+
+  -- ── Cutting ──────────────────────────────────────────────────────────────
+  -- a place every two metres or so, each with how far along it is
+  pfn paced(ps : List((Float, Float)), far : Float) : List((Float, Float, Float)) do
+    match ps do
+      Cons((ax, az), Cons((bx, bz), rest)) ->
+        let d = hypot(bx -. ax, bz -. az)
+        List.append([(ax, az, far), ((ax +. bx) *. 0.5, (az +. bz) *. 0.5, far +. d *. 0.5)], paced(Cons((bx, bz), rest), far +. d))
+      Cons((ax, az), Nil) -> [(ax, az, far)]
+      Nil -> Nil
+    end
+  end
+  pfn cut(f : NativeFloatArr, n : Int, scale : Float, ps : List((Float, Float))) : NativeFloatArr do
+    let steps = paced(ps, 0.0)
+    let long = List.fold_left(steps, 0.0, fn (_, p) -> match p do (_, _, s) -> s end)
+    let wide = fn s -> 3.0 +. 1.8 *. s /. Math.max_float(1.0, long)
+    -- shallow where it rises, over four metres deep by its mouth
+    let deep = fn s -> 1.5 +. 2.9 *. s /. Math.max_float(1.0, long)
+    let bed = List.fold_left(steps, f, fn (a, p) -> match p do (x, z, s) -> dish(a, n, scale, x, z, wide(s), deep(s)) end)
+    List.fold_left(fords(steps, long, 22.0), bed, fn (a, p) -> match p do (x, z, s) -> bar(a, n, scale, x, z, wide(s) +. 2.0) end)
+  end
+  -- a ford every 45 m, none by the mouth
+  pfn fords(steps : List((Float, Float, Float)), long : Float, after_ : Float) : List((Float, Float, Float)) do
+    match steps do
+      Nil -> Nil
+      Cons((x, z, s), rest) -> if s >= after_ && s < long -. 16.0 do Cons((x, z, s), fords(rest, long, s +. 45.0)) else fords(rest, long, after_) end
+    end
+  end
+  pfn col(n : Int, scale : Float, v : Float) : Int do Math.max_int(0, Math.min_int(n - 1, float_to_int(Math.floor(v /. scale)) + n / 2)) end
+  pfn dish(f : NativeFloatArr, n : Int, scale : Float, x : Float, z : Float, half_ : Float, deep : Float) : NativeFloatArr do
+    let r = half_ +. 15.0
+    let i0 = col(n, scale, x -. r)
+    dish_go(f, n, scale, x, z, half_, deep, i0, col(n, scale, x +. r), col(n, scale, z +. r), i0, col(n, scale, z -. r))
+  end
+  pfn dish_go(f : NativeFloatArr, n : Int, scale : Float, x : Float, z : Float, half_ : Float, deep : Float, i0 : Int, i1 : Int, j1 : Int, i : Int, j : Int) : NativeFloatArr do
+    if j > j1 do f
+    else if i > i1 do dish_go(f, n, scale, x, z, half_, deep, i0, i1, j1, i0, j + 1)
+    else
+      let d = hypot((int_to_float(i - n / 2) +. 0.5) *. scale -. x, (int_to_float(j - n / 2) +. 0.5) *. scale -. z)
+      let old = NativeArray.get_float(f, j * n + i)
+      -- steep under the water, gentle above it
+      let want = if d < half_ do 0.0 -. Math.min_float(deep, (half_ -. d) *. 1.6 +. 0.4) else -0.4 +. (d -. half_) *. 0.55 end
+      dish_go(if want < old && d < half_ +. 15.0 do NativeArray.set_float(f, j * n + i, want) else f end, n, scale, x, z, half_, deep, i0, i1, j1, i + 1, j)
+    end end
+  end
+  pfn bar(f : NativeFloatArr, n : Int, scale : Float, x : Float, z : Float, r : Float) : NativeFloatArr do
+    let i0 = col(n, scale, x -. r)
+    bar_go(f, n, scale, x, z, r, i0, col(n, scale, x +. r), col(n, scale, z +. r), i0, col(n, scale, z -. r))
+  end
+  pfn bar_go(f : NativeFloatArr, n : Int, scale : Float, x : Float, z : Float, r : Float, i0 : Int, i1 : Int, j1 : Int, i : Int, j : Int) : NativeFloatArr do
+    if j > j1 do f
+    else if i > i1 do bar_go(f, n, scale, x, z, r, i0, i1, j1, i0, j + 1)
+    else
+      let d = hypot((int_to_float(i - n / 2) +. 0.5) *. scale -. x, (int_to_float(j - n / 2) +. 0.5) *. scale -. z)
+      let low = d < r && NativeArray.get_float(f, j * n + i) < 0.6
+      bar_go(if low do NativeArray.set_float(f, j * n + i, 0.6) else f end, n, scale, x, z, r, i0, i1, j1, i + 1, j)
+    end end
+  end
+end

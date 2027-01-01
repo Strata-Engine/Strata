@@ -1,0 +1,185 @@
+-- Defence — laying out walls, gates, earthworks and bridges.
+--
+-- A player drags a line or rings a village, and a rival rings its own. What
+-- is laid are plots, in strata_works' pieces: the village builds them as it
+-- can pay. A piece that cannot stand where it falls is left out, and one
+-- beside a wall that is there already joins it. The building kinds are
+-- Leviathan.Rules': 8 palisade, 9 stone wall, 10 gate, 11 ditch, 12 bank,
+-- 13 stakes, 14 bridge.
+mod Leviathan.Defence do
+
+  alias StrataLand.Ground as DfG
+  alias StrataLand.Ways as DfY
+  alias StrataWorks as DfW
+  alias Leviathan.Realm as DfM
+  alias Leviathan.Rules as DfR
+
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  doc "The kinds that can be laid."
+  fn kinds() : List(Int) do [8, 9, 10, 11, 12, 13, 14] end
+  doc "The building kind."
+  fn kind(k : Int) : StrataTowns.TwKind do List.nth_opt(DfR.buildings(), k) |> Option.unwrap_or(StrataTowns.kind("none", "None", 9, 6.0, 6.0, 0.0, 0.0, 1.0, 1.0)) end
+  doc "May side [g] lay kind [k] yet?"
+  fn may(r : Leviathan.Realm.Realm, g : Int, k : Int) : Bool do match kind(k) do d -> d.tk_wants == "" || DfM.unlocked(r, g, d.tk_wants) end end
+  doc "The village of side [g] that would build at (x, z): its nearest, within 110 metres."
+  fn builder(r : Leviathan.Realm.Realm, g : Int, x : Float, z : Float) : Option(StrataTowns.TwTown) do
+    Option.map(List.fold_left(DfM.towns_of(r, g), None, fn (b, t) ->
+      let d = hypot(t.tw_x -. x, t.tw_z -. z)
+      match b do
+        None -> if d < 110.0 do Some((t, d)) else None end
+        Some((_, e)) -> if d < e do Some((t, d)) else b end
+      end), fn p -> Tuple.first(p))
+  end
+
+  pfn overlaps(p : StrataTowns.TwPlace, x : Float, z : Float, w : Float, d : Float) : Bool do Math.abs(p.tp_x -. x) < (p.tp_w +. w) *. 0.5 -. 0.1 && Math.abs(p.tp_z -. z) < (p.tp_d +. d) *. 0.5 -. 0.1 end
+  doc "Can a piece of kind [k] stand there: on dry land, not too steep, clear of buildings, and not one that is there already?"
+  fn fits(r : Leviathan.Realm.Realm, k : Int, p : StrataWorks.WkPiece) : Bool do
+    match DfW.middle(p.wk_i, p.wk_j) do (x, z) ->
+      let g = r.rm_land
+      let lv = DfG.relief(g, x, z, 2.5)
+      if !DfG.dry(g, x, z) || Tuple.second(lv) - Tuple.first(lv) > (if DfM.is_wall(k) do 26 else 10 end) do false
+      else if k == 10 && DfW.straight(p.wk_links) == 0 do false
+      else !List.any(r.rm_towns.ts_places, fn o -> overlaps(o, x, z, 6.0, 6.0) && !(DfM.is_wall(o.tp_kind) && DfM.is_wall(k) && o.tp_kind != k && Math.abs(o.tp_x -. x) +. Math.abs(o.tp_z -. z) < 0.1)) end end
+    end
+  end
+  doc "The pieces of a line of kind [k] from a to b. A lone gate takes its run from the wall it is put in."
+  fn line(r : Leviathan.Realm.Realm, k : Int, a : (Float, Float), b : (Float, Float)) : List(StrataWorks.WkPiece) do
+    match DfW.line(a, b) do
+      [p] -> match walls_at(r, p.wk_i, p.wk_j) do
+        ls -> [{ p with wk_links: if k != 10 do 0 else if DfW.linked(ls, 4) || DfW.linked(ls, 8) do 12 else 3 end end }]
+      end
+      ps -> ps
+    end
+  end
+  -- links toward the walls, built or to be, round a piece
+  pfn walls_at(r : Leviathan.Realm.Realm, i : Int, j : Int) : Int do
+    List.fold_left(DfW.links(), 0, fn (n, l) -> match DfW.toward(l) do (a, b) -> match DfW.middle(i + a, j + b) do (x, z) ->
+      if List.any(walls(r), fn p -> Math.abs(p.tp_x -. x) +. Math.abs(p.tp_z -. z) < 0.1 && (p.tp_kind != 10 || DfW.linked(p.tp_rot, l))) do n + l else n end end end)
+  end
+  pfn walls(r : Leviathan.Realm.Realm) : List(StrataTowns.TwPlace) do
+    List.filter(List.append(r.rm_towns.ts_places, List.flat_map(r.rm_towns.ts_towns, fn t -> t.tw_plots)), fn p -> DfM.is_wall(p.tp_kind))
+  end
+
+  doc "Pieces laid out as plots of kind [k] for a village, gates where they ask for one; and how many could stand."
+  fn lay(r : Leviathan.Realm.Realm, town : Int, k : Int, pieces : List(StrataWorks.WkPiece)) : (Leviathan.Realm.Realm, Int) do
+    let good = List.filter(pieces, fn p -> fits(r, if p.wk_gate do 10 else k end, p))
+    let wall_ = DfM.is_wall(k)
+    let plots = List.map(good, fn p -> plot(r, town, if p.wk_gate do 10 else k end, if wall_ && k != 10 && !p.wk_gate do List.fold_left(DfW.links(), p.wk_links, fn (n, l) -> if DfW.linked(walls_at(r, p.wk_i, p.wk_j), l) do DfW.joined(n, l) else n end) else p.wk_links end, p))
+    let r1 = { r with rm_towns: StrataTowns.lay(r.rm_towns, town, plots) }
+    (if wall_ do List.fold_left(good, r1, fn (a, p) -> join(a, town, p)) else r1 end, List.length(good))
+  end
+  pfn plot(r : Leviathan.Realm.Realm, town : Int, k : Int, links : Int, p : StrataWorks.WkPiece) : StrataTowns.TwPlace do
+    match DfW.middle(p.wk_i, p.wk_j) do (x, z) -> StrataTowns.plot(r.rm_towns, town, k, x, z, Tuple.second(DfG.relief(r.rm_land, x, z, 1.5)), 6.0, 6.0, links) end
+  end
+  -- walls beside the new piece reach out to it; a gate keeps its run
+  pfn join(r : Leviathan.Realm.Realm, town : Int, p : StrataWorks.WkPiece) : Leviathan.Realm.Realm do
+    List.fold_left(DfW.links(), r, fn (a, l) -> match DfW.toward(l) do (i, j) -> match DfW.middle(p.wk_i + i, p.wk_j + j) do (x, z) ->
+      let back = DfW.back(l)
+      let there = fn q -> Math.abs(q.tp_x -. x) +. Math.abs(q.tp_z -. z) < 0.1 && (q.tp_kind == 8 || q.tp_kind == 9) && !DfW.linked(q.tp_rot, back)
+      let b = { a with rm_towns: StrataTowns.replot(a.rm_towns, town, fn q -> if there(q) do { q with tp_rot: DfW.joined(q.tp_rot, back) } else q end) }
+      match List.find(b.rm_towns.ts_places, there) do
+        Some(q) -> DfM.relink(b, q, DfW.joined(q.tp_rot, back))
+        None -> b
+      end end end)
+  end
+
+  doc "The pieces of a ring of kind [k] round a village that are not there yet. Ditches and stakes go outside the walls and leave the ways to the gates open."
+  fn ring(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown, k : Int) : List(StrataWorks.WkPiece) do
+    let boxes = List.filter_map(StrataTowns.places(r.rm_towns, t.tw_id), fn p -> if p.tp_kind >= 8 do None else Some((p.tp_x, p.tp_z, p.tp_w, p.tp_d)) end)
+    let mine = List.filter(walls(r), fn p -> p.tp_town == t.tw_id)
+    let inner = match mine do
+      -- once there are walls, a ring follows them and does not move out with each new house
+      Cons(p0, _) -> match List.fold_left(mine, (p0.tp_x, p0.tp_z, p0.tp_x, p0.tp_z), fn (b, p) -> match b do (a, c, d, e) -> (Math.min_float(a, p.tp_x), Math.min_float(c, p.tp_z), Math.max_float(d, p.tp_x), Math.max_float(e, p.tp_z)) end) do
+        (a, c, d, e) -> if d -. a > 40.0 && e -. c > 40.0 do match (DfW.at(a, c), DfW.at(d, e)) do ((i0, j0), (i1, j1)) -> (i0, j0, i1, j1) end else box_of(DfW.round(t.tw_x, t.tw_z, boxes, 4, 9)) end
+      end
+      Nil -> box_of(DfW.round(t.tw_x, t.tw_z, boxes, 4, 9))
+    end
+    match inner do (i0, j0, i1, j1) ->
+      if DfM.is_wall(k) do List.filter(DfW.ring(i0, j0, i1, j1), fn p -> match DfW.middle(p.wk_i, p.wk_j) do (x, z) -> !List.any(mine, fn o -> Math.abs(o.tp_x -. x) +. Math.abs(o.tp_z -. z) < 0.1 && (o.tp_kind == k || o.tp_kind == 10)) end)
+      else List.filter(DfW.ring(i0 - 2, j0 - 2, i1 + 2, j1 + 2), fn p -> !p.wk_gate && (match DfW.middle(p.wk_i, p.wk_j) do (x, z) -> DfY.mark_at(r.rm_ways, x, z) != DfY.rough() end)) end
+    end
+  end
+  pfn box_of(ps : List(StrataWorks.WkPiece)) : (Int, Int, Int, Int) do
+    List.fold_left(ps, (100000, 100000, -100000, -100000), fn (b, p) -> match b do (a, c, d, e) -> (Math.min_int(a, p.wk_i), Math.min_int(c, p.wk_j), Math.max_int(d, p.wk_i), Math.max_int(e, p.wk_j)) end)
+  end
+
+  -- with these walls up, could the people still walk out of some gate?
+  pfn lets_out(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown, ps : List(StrataWorks.WkPiece)) : Bool do
+    let w = List.fold_left(List.append(List.filter_map(walls(r), fn o -> if o.tp_town == t.tw_id do Some((o.tp_x, o.tp_z, o.tp_rot, o.tp_kind == 10)) else None end), List.filter_map(ps, fn p -> if fits(r, if p.wk_gate do 10 else 8 end, p) do match DfW.middle(p.wk_i, p.wk_j) do (x, z) -> Some((x, z, p.wk_links, p.wk_gate)) end else None end)), r.rm_ways,
+      fn (v, q) -> match q do (x, z, ls, gate) -> DfY.mark(v, DfW.cells(x, z, ls), if gate do DfY.gate_mark(t.tw_side) else DfY.wall_mark(t.tw_side, false) end) end)
+    let k = DfY.sided(DfY.walker(), t.tw_side)
+    let out = List.map(List.range(0, 8), fn i -> let a = int_to_float(i) *. 0.785
+      (t.tw_x +. 75.0 *. Math.cos(a), t.tw_z +. 75.0 *. Math.sin(a)))
+    let from = DfY.stand_near(w, k, t.tw_x +. 7.0, t.tw_z +. 7.0, 12.0) |> Option.unwrap_or((t.tw_x, t.tw_z))
+    match from do (fx, fz) ->
+      let f = DfY.field(w, k, fx, fz)
+      List.any(out, fn p -> match p do (x, z) -> DfY.distance(w, f, x, z) >= 0.0 end) end
+  end
+  doc "A ring of kind [k] laid round a village; and \"\", or why not."
+  fn encircle(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown, k : Int) : (Leviathan.Realm.Realm, String) do
+    if !may(r, t.tw_side, k) do (r, "your people must learn it first")
+    else
+      let ps = ring(r, t, k)
+      if DfM.is_wall(k) && !lets_out(r, t, ps) do (r, "a ring here would shut the people in")
+      else match lay(r, t.tw_id, k, ps) do (r1, n) -> if n == 0 do (r, "there is nothing left to ring") else (r1, promise(t.tw_name, n)) end end end
+    end
+  end
+
+  doc "The bridge that would cross the water at (x, z), as a plot for a village; None when it cannot be."
+  fn bridge(r : Leviathan.Realm.Realm, town : Int, x : Float, z : Float) : Option(StrataTowns.TwPlace) do
+    match DfG.span(r.rm_land, x, z, 26.0) do
+      None -> None
+      Some((x0, z0, x1, z1, level_, along)) ->
+        let s = r.rm_land.gd_scale
+        let w = int_to_float(x1 - x0 + 1) *. s
+        let d = int_to_float(z1 - z0 + 1) *. s
+        let p = StrataTowns.plot(r.rm_towns, town, 14, int_to_float(x0) *. s +. w *. 0.5, int_to_float(z0) *. s +. d *. 0.5, level_ - 4, w, d, if along do 1 else 0 end)
+        if List.any(r.rm_towns.ts_places, fn o -> overlaps(o, p.tp_x, p.tp_z, w, d)) do None else Some(p) end
+    end
+  end
+  doc "What side [g] asked for with kind [k] from a to b, laid by its nearest village; and \"\", or why not."
+  fn order(r : Leviathan.Realm.Realm, g : Int, k : Int, a : (Float, Float), b : (Float, Float)) : (Leviathan.Realm.Realm, String) do
+    match (a, b) do ((ax, az), (bx, bz)) ->
+      if !may(r, g, k) do (r, "your people must learn it first")
+      else match builder(r, g, (ax +. bx) *. 0.5, (az +. bz) *. 0.5) do
+        None -> (r, "it is too far from your villages")
+        Some(t) ->
+          if k == 14 do match bridge(r, t.tw_id, bx, bz) do
+            None -> (r, "a bridge goes over water, from bank to bank, 26 metres at most")
+            Some(p) -> if saves(r, g, p, p.tp_w +. p.tp_d +. 12.0) do ({ r with rm_towns: StrataTowns.lay(r.rm_towns, t.tw_id, [p]) }, t.tw_name ++ " will build it") else (r, "a bridge there would save no one a walk") end
+          end
+          else match lay(r, t.tw_id, k, line(r, k, a, b)) do (r1, n) -> if n == 0 do (r, "it cannot stand there") else (r1, promise(t.tw_name, n)) end end end
+      end end
+    end
+  end
+  pfn promise(town : String, n : Int) : String do town ++ " will build " ++ int_to_string(n) ++ (if n == 1 do " piece" else " pieces" end) ++ " as it can pay" end
+  -- is it further than [least] metres round from one end of the bridge to the other? A cove's two sides are not.
+  pfn saves(r : Leviathan.Realm.Realm, side : Int, p : StrataTowns.TwPlace, least : Float) : Bool do
+    let k = DfY.sided(DfY.walker(), side)
+    let ux = if p.tp_rot == 1 do p.tp_w *. 0.5 +. 3.0 else 0.0 end
+    let uz = if p.tp_rot == 1 do 0.0 else p.tp_d *. 0.5 +. 3.0 end
+    -- the water goes on to either side of it, and there is a bank to step off on at each end
+    let sx = if p.tp_rot == 1 do 0.0 else 6.0 end
+    let sz = if p.tp_rot == 1 do 6.0 else 0.0 end
+    let wet = !DfG.dry(r.rm_land, p.tp_x +. sx, p.tp_z +. sz) && !DfG.dry(r.rm_land, p.tp_x -. sx, p.tp_z -. sz)
+    if !wet || !DfY.open_at(r.rm_ways, k, p.tp_x -. ux, p.tp_z -. uz) || !DfY.open_at(r.rm_ways, k, p.tp_x +. ux, p.tp_z +. uz) do false
+    else
+      let far = DfY.distance(r.rm_ways, DfY.field(r.rm_ways, k, p.tp_x -. ux, p.tp_z -. uz), p.tp_x +. ux, p.tp_z +. uz)
+      far < 0.0 || far > least
+    end
+  end
+  doc "A bridge over the river nearest a village, if one is within 70 metres and has none near; for a rival."
+  fn nearest_bridge(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown) : Option(StrataTowns.TwPlace) do
+    if List.any(List.append(r.rm_towns.ts_places, t.tw_plots), fn p -> p.tp_kind == 14 && hypot(p.tp_x -. t.tw_x, p.tp_z -. t.tw_z) < 90.0) do None
+    else List.fold_left(List.range(0, 96), None, fn (b, i) ->
+      if Option.is_some(b) do b
+      else
+        let a = int_to_float(i % 16) *. 0.3927
+        let d = 30.0 +. 7.0 *. int_to_float(i / 16)
+        match bridge(r, t.tw_id, t.tw_x +. d *. Math.cos(a), t.tw_z +. d *. Math.sin(a)) do
+          Some(p) -> if saves(r, t.tw_side, p, 45.0) do Some(p) else None end
+          None -> None
+        end
+      end) end
+  end
+end

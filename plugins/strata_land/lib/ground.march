@@ -11,21 +11,26 @@
 -- voxels from the height it was made with. Each change answers the columns
 -- it moved; `cells` turns those into block edits. The plugin never edits the
 -- world: the game applies the cells.
+--
+-- Over the ground there may be a deck, a bridge's: a height to walk on with
+-- nothing under it. `top` is the higher of the two.
 mod StrataLand.Ground do
 
   alias Strata.Noise as GdNoise
 
-  type LdGround = { gd_n : Int, gd_scale : Float, gd_sea : Int, gd_seed : Int, gd_limit : Int, gd_made : NativeIntArr, gd_h : NativeIntArr, gd_skin : NativeIntArr,
+  type LdGround = { gd_n : Int, gd_scale : Float, gd_sea : Int, gd_seed : Int, gd_limit : Int, gd_made : NativeIntArr, gd_h : NativeIntArr, gd_skin : NativeIntArr, gd_deck : NativeIntArr,
                     gd_sites : List((Float, Float)) }
   -- a column moved: its world voxel x and z, the height before and after
   type LdChange = LdChange(Int, Int, Int, Int)
   -- how an island is made: metres of side, metres a voxel, the seed, how many level sites it must offer and their radius, mountains' height
-  type LdShape = { sh_side : Float, sh_scale : Float, sh_seed : Int, sh_sites : Int, sh_site_r : Float, sh_peak : Float, sh_hills : Float }
+  type LdShape = { sh_side : Float, sh_scale : Float, sh_seed : Int, sh_sites : Int, sh_site_r : Float, sh_peak : Float, sh_hills : Float, sh_rivers : Int }
 
   doc "An island's settings with plain defaults: [side] metres across at half a metre a voxel, [sites] level places to settle."
   fn shape(seed : Int, side : Float, sites : Int) : LdShape do
-    { sh_side: side, sh_scale: 0.5, sh_seed: seed, sh_sites: sites, sh_site_r: 24.0, sh_peak: 44.0, sh_hills: 9.0 }
+    { sh_side: side, sh_scale: 0.5, sh_seed: seed, sh_sites: sites, sh_site_r: 24.0, sh_peak: 44.0, sh_hills: 9.0, sh_rivers: 0 }
   end
+  doc "The settings with up to [n] rivers."
+  fn rivers(s : LdShape, n : Int) : LdShape do { s with sh_rivers: n } end
 
   doc "How high a skin number may go (for a game's table of blocks)."
   fn skins() : Int do 10 end
@@ -48,6 +53,8 @@ mod StrataLand.Ground do
   fn made_height(g : LdGround, x : Int, z : Int) : Int do NativeArray.get_int(g.gd_made, col(g.gd_n, z) * g.gd_n + col(g.gd_n, x)) end
   doc "The skin of the column at world voxel (x, z)."
   fn skin(g : LdGround, x : Int, z : Int) : Int do NativeArray.get_int(g.gd_skin, col(g.gd_n, z) * g.gd_n + col(g.gd_n, x)) end
+  doc "How high the column can be stood on: its ground, or the deck over it."
+  fn top(g : LdGround, x : Int, z : Int) : Int do Math.max_int(height(g, x, z), NativeArray.get_int(g.gd_deck, col(g.gd_n, z) * g.gd_n + col(g.gd_n, x))) end
   doc "The sea's surface in metres."
   fn sea_y(g : LdGround) : Float do int_to_float(g.gd_sea) *. g.gd_scale end
   doc "Half the square's side in metres."
@@ -61,10 +68,10 @@ mod StrataLand.Ground do
     let fv = Math.floor(v)
     let i = float_to_int(fu)
     let j = float_to_int(fv)
-    let a = int_to_float(height(g, i, j))
-    let b = int_to_float(height(g, i + 1, j))
-    let c = int_to_float(height(g, i, j + 1))
-    let d = int_to_float(height(g, i + 1, j + 1))
+    let a = int_to_float(top(g, i, j))
+    let b = int_to_float(top(g, i + 1, j))
+    let c = int_to_float(top(g, i, j + 1))
+    let d = int_to_float(top(g, i + 1, j + 1))
     let s = u -. fu
     let t = v -. fv
     let lo = a +. (b -. a) *. s
@@ -116,8 +123,9 @@ mod StrataLand.Ground do
     let fl = raise_all(s, n, coast, hills, ridge, where_, NativeArray.make_float(n * n, 0.0), 0)
     let sites = pick_sites(s, n, fl)
     let fl2 = List.fold_left(sites, fl, fn (a, p) -> level_site(a, n, s, p))
-    let hs = round_all(fl2, s.sh_scale, sea, NativeArray.make_int(n * n, 0), 0, n * n)
-    let g0 = { gd_n: n, gd_scale: s.sh_scale, gd_sea: sea, gd_seed: s.sh_seed, gd_limit: 12, gd_made: hs, gd_h: hs, gd_skin: NativeArray.make_int(n * n, 0), gd_sites: sites }
+    let fl3 = StrataLand.Rivers.carve(fl2, n, s.sh_scale, s.sh_seed, sites, s.sh_site_r +. 8.0, s.sh_rivers)
+    let hs = round_all(fl3, s.sh_scale, sea, NativeArray.make_int(n * n, 0), 0, n * n)
+    let g0 = { gd_n: n, gd_scale: s.sh_scale, gd_sea: sea, gd_seed: s.sh_seed, gd_limit: 12, gd_made: hs, gd_h: hs, gd_skin: NativeArray.make_int(n * n, 0), gd_deck: NativeArray.make_int(n * n, 0), gd_sites: sites }
     { g0 with gd_skin: skin_all(g0, wet, NativeArray.make_int(n * n, 0), 0) }
   end
 
@@ -308,6 +316,49 @@ mod StrataLand.Ground do
       let to2 = bounded(g, x, z, to)
       flat_go(g, x0, z0, x1, z1, lv, m, x + 1, z, if to2 == h do acc else Cons(LdChange(x, z, h, to2), acc) end)
     end end end
+  end
+
+  doc "The columns [cols] raised by [by_] voxels (dug, when negative), within the limit; and the columns moved. Dry land is never dug down to the sea, so a ditch stays a ditch."
+  fn shift(g : LdGround, cols : List((Int, Int)), by_ : Int) : (LdGround, List(LdChange)) do
+    let moves = List.filter_map(cols, fn c -> match c do (x, z) -> if !has(g, x, z) do None else shifted(g, x, z, height(g, x, z), by_) end end)
+    (write(g, moves), moves)
+  end
+  pfn shifted(g : LdGround, x : Int, z : Int, h : Int, by_ : Int) : Option(LdChange) do
+    let to = bounded(g, x, z, h + by_)
+    let to2 = if by_ < 0 do Math.max_int(to, Math.min_int(h, g.gd_sea + 1)) else to end
+    if to2 == h do None else Some(LdChange(x, z, h, to2)) end
+  end
+  doc "A deck [level_] voxels high over the box of columns (0 takes it away); and the columns under it, for `StrataLand.Ways.refresh`."
+  fn deck(g : LdGround, x0 : Int, z0 : Int, x1 : Int, z1 : Int, level_ : Int) : (LdGround, List(LdChange)) do
+    let cols = List.filter(List.flat_map(List.range(x0, x1 + 1), fn x -> List.map(List.range(z0, z1 + 1), fn z -> (x, z))), fn c -> match c do (x, z) -> has(g, x, z) end)
+    let n = g.gd_n
+    ({ g with gd_deck: List.fold_left(cols, g.gd_deck, fn (a, c) -> match c do (x, z) -> NativeArray.set_int(a, (z + n / 2) * n + x + n / 2, level_) end) }, List.map(cols, fn c -> match c do (x, z) -> touched(g, x, z) end))
+  end
+  doc "A bridge over the water at (x, z) metres: the box of columns it would cover, four wide, its deck's height, and whether it runs along x; None when there is no water there, or none [most] metres or less across. Its ends lie on the banks, on whole cells of StrataLand.Ways."
+  fn span(g : LdGround, x : Float, z : Float, most : Float) : Option((Int, Int, Int, Int, Int, Bool)) do
+    let vx = voxel(g, x)
+    let vz = voxel(g, z)
+    if !has(g, vx, vz) || top(g, vx, vz) > g.gd_sea do None
+    else
+      let lim = float_to_int(most /. g.gd_scale)
+      let a = reach(g, vx, vz, 1, 0, 0, lim) + reach(g, vx, vz, -1, 0, 0, lim)
+      let b = reach(g, vx, vz, 0, 1, 0, lim) + reach(g, vx, vz, 0, -1, 0, lim)
+      if Math.min_int(a, b) > lim do None
+      else if a <= b do laid(g, cell4(vx - reach(g, vx, vz, -1, 0, 0, lim)) - 4, cell4(vz), cell4(vx + reach(g, vx, vz, 1, 0, 0, lim)) + 7, cell4(vz) + 3, true)
+      else laid(g, cell4(vx), cell4(vz - reach(g, vx, vz, 0, -1, 0, lim)) - 4, cell4(vx) + 3, cell4(vz + reach(g, vx, vz, 0, 1, 0, lim)) + 7, false) end end
+    end
+  end
+  pfn cell4(v : Int) : Int do v - ((v % 4 + 4) % 4) end
+  -- how many columns of water lie that way
+  pfn reach(g : LdGround, x : Int, z : Int, dx : Int, dz : Int, n : Int, lim : Int) : Int do
+    if n > lim || !has(g, x + dx * n, z + dz * n) do lim + 1 else if height(g, x + dx * n, z + dz * n) > g.gd_sea do n else reach(g, x, z, dx, dz, n + 1, lim) end end
+  end
+  -- level with the higher bank, but no more than a step above the lower
+  pfn laid(g : LdGround, x0 : Int, z0 : Int, x1 : Int, z1 : Int, along : Bool) : Option((Int, Int, Int, Int, Int, Bool)) do
+    let a = height(g, x0 + 1, z0 + 1)
+    let b = height(g, x1 - 1, z1 - 1)
+    let lo = Math.min_int(a, b)
+    if lo <= g.gd_sea do None else Some((x0, z0, x1, z1, Math.max_int(g.gd_sea + 2, Math.min_int(Math.max_int(a, b), lo + 2)), along)) end
   end
 
   doc "The ground with the columns within [r] metres of (x, z) given [skin_], those under the sea left alone."

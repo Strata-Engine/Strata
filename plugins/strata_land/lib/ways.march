@@ -5,26 +5,68 @@
 -- from one cell to the next and wades so deep; some walkers step over what
 -- blocks others. A field holds every cell's distance to a goal, so a whole
 -- army can share one; a route is read off a field and straightened.
+--
+-- A cell may also carry a mark: a gate, which opens to its own side; a wall,
+-- of timber or of stone, which stops everyone but a giant that can step over
+-- it; or rough ground (a ditch, stakes), which slows whoever crosses it.
 mod StrataLand.Ways do
 
   alias StrataLand.Ground as WyGd
 
-  type LdWays = { wa_n : Int, wa_cell : Float, wa_sea : Int, wa_h : NativeIntArr, wa_block : NativeIntArr }
-  -- how high a step it climbs and how deep it wades (voxels), and whether blocked cells stop it
-  type LdWalker = { wl_climb : Int, wl_wade : Int, wl_stopped : Bool }
+  type LdWays = { wa_n : Int, wa_cell : Float, wa_sea : Int, wa_h : NativeIntArr, wa_block : NativeIntArr, wa_mark : NativeIntArr }
+  -- how high a step it climbs and how deep it wades (voxels), and whether blocked cells stop it; whose gates open to it (-9 no one's);
+  -- the walls it can step over (0 none, 1 timber, 2 any); and whether it reckons on breaking through other sides' walls
+  type LdWalker = { wl_climb : Int, wl_wade : Int, wl_stopped : Bool, wl_side : Int, wl_over : Int, wl_breach : Bool }
   type LdField = { fd_n : Int, fd_dist : NativeIntArr }
 
   doc "Columns on a cell's side."
   fn cell_columns() : Int do 4 end
   doc "A walker of a person's size: 1.5 m a cell at half a metre a voxel, no deeper than its knees, stopped by buildings."
-  fn walker() : LdWalker do { wl_climb: 3, wl_wade: 0, wl_stopped: true } end
-  doc "A giant: climbs 5 m a cell, wades 3 m, steps over buildings."
-  fn giant() : LdWalker do { wl_climb: 10, wl_wade: 6, wl_stopped: false } end
+  fn walker() : LdWalker do { wl_climb: 3, wl_wade: 0, wl_stopped: true, wl_side: -9, wl_over: 0, wl_breach: false } end
+  doc "A giant: climbs 5 m a cell, wades 3 m, steps over buildings and walls."
+  fn giant() : LdWalker do { wl_climb: 10, wl_wade: 6, wl_stopped: false, wl_side: -9, wl_over: 2, wl_breach: false } end
+  doc "The walker, wading this deep (voxels)."
+  fn wading(k : LdWalker, deep : Int) : LdWalker do { k with wl_wade: deep } end
+  doc "The walker, of [side]: that side's gates open to it (and to a giant, its walls are no bar)."
+  fn sided(k : LdWalker, side : Int) : LdWalker do { k with wl_side: side } end
+  doc "The walker, able to step over no walls (0), timber ones (1) or any (2)."
+  fn stepping(k : LdWalker, over : Int) : LdWalker do { k with wl_over: over } end
+  doc "The walker, its way found as if other sides' walls and gates could be broken through; each costs it a detour's worth."
+  fn breaching(k : LdWalker) : LdWalker do { k with wl_breach: true } end
+
+  doc "The marks. Rough ground."
+  fn rough() : Int do -1 end
+  doc "The mark of a side's gate (-1 and up)."
+  fn gate_mark(side : Int) : Int do side + 2 end
+  doc "The mark of a side's wall, of stone or timber."
+  fn wall_mark(side : Int, stone : Bool) : Int do (if stone do -31 else -11 end) - side end
+  doc "The cells whose middles these are (metres), marked; 0 takes the mark away."
+  fn mark(w : LdWays, spots : List((Float, Float)), m : Int) : LdWays do
+    { w with wa_mark: List.fold_left(spots, w.wa_mark, fn (a, p) -> match p do (x, z) -> NativeArray.set_int(a, index_at(w, x, z), m) end) }
+  end
+  doc "The mark at (x, z) metres."
+  fn mark_at(w : LdWays, x : Float, z : Float) : Int do NativeArray.get_int(w.wa_mark, index_at(w, x, z)) end
+  -- does a wall or a shut gate bar the walker there?
+  pfn barred(k : LdWalker, m : Int) : Bool do
+    if m >= 1 do m != k.wl_side + 2 && k.wl_over < 2
+    else if m <= -30 do k.wl_over < 2 && (k.wl_stopped || -31 - m != k.wl_side)
+    else if m <= -10 do k.wl_over < 1 && (k.wl_stopped || -11 - m != k.wl_side)
+    else false end end end
+  end
+  pfn foreign(k : LdWalker, m : Int) : Bool do if m >= 1 do m != k.wl_side + 2 else if m <= -30 do -31 - m != k.wl_side else if m <= -10 do -11 - m != k.wl_side else false end end end end
+  doc "Is the walker stopped at (x, z) metres by a wall or a shut gate?"
+  fn walled(w : LdWays, k : LdWalker, x : Float, z : Float) : Bool do barred(k, mark_at(w, x, z)) end
+  doc "How fast the ground at (x, z) metres lets one go: 1, or half over rough ground."
+  fn ease(w : LdWays, x : Float, z : Float) : Float do if mark_at(w, x, z) == -1 do 0.5 else 1.0 end end
+  doc "How deep the water is at (x, z) metres, in metres; 0 on dry land or a bridge."
+  fn depth(w : LdWays, x : Float, z : Float) : Float do int_to_float(Math.max_int(0, w.wa_sea - level_at(w, x, z))) *. w.wa_cell *. 0.25 end
+  doc "How high the ground stands at (x, z) metres, in voxels."
+  fn level_at(w : LdWays, x : Float, z : Float) : Int do NativeArray.get_int(w.wa_h, index_at(w, x, z)) end
 
   doc "The cells of a ground, none blocked."
   fn make(g : StrataLand.Ground.LdGround) : LdWays do
     let n = g.gd_n / 4
-    { wa_n: n, wa_cell: g.gd_scale *. 4.0, wa_sea: g.gd_sea, wa_h: heights(g, NativeArray.make_int(n * n, 0), n, 0, 0, n - 1, n - 1, 0), wa_block: NativeArray.make_int(n * n, 0) }
+    { wa_n: n, wa_cell: g.gd_scale *. 4.0, wa_sea: g.gd_sea, wa_h: heights(g, NativeArray.make_int(n * n, 0), n, 0, 0, n - 1, n - 1, 0), wa_block: NativeArray.make_int(n * n, 0), wa_mark: NativeArray.make_int(n * n, 0) }
   end
   pfn heights(g : StrataLand.Ground.LdGround, a : NativeIntArr, n : Int, i : Int, j : Int, i1 : Int, j1 : Int, i0 : Int) : NativeIntArr do
     if j > j1 do a
@@ -32,7 +74,7 @@ mod StrataLand.Ways do
     else
       let x = i * 4 - g.gd_n / 2
       let z = j * 4 - g.gd_n / 2
-      let s = WyGd.height(g, x + 1, z + 1) + WyGd.height(g, x + 2, z + 1) + WyGd.height(g, x + 1, z + 2) + WyGd.height(g, x + 2, z + 2)
+      let s = WyGd.top(g, x + 1, z + 1) + WyGd.top(g, x + 2, z + 1) + WyGd.top(g, x + 1, z + 2) + WyGd.top(g, x + 2, z + 2)
       heights(g, NativeArray.set_int(a, j * n + i, s / 4), n, i + 1, j, i1, j1, i0)
     end end
   end
@@ -88,8 +130,11 @@ mod StrataLand.Ways do
 
   pfn open_index(w : LdWays, k : LdWalker, c : Int) : Bool do
     if NativeArray.get_int(w.wa_h, c) <= w.wa_sea - k.wl_wade do false
-    else if k.wl_stopped do NativeArray.get_int(w.wa_block, c) == 0
-    else true end end
+    else if k.wl_stopped && NativeArray.get_int(w.wa_block, c) != 0 do false
+    else
+      let m = NativeArray.get_int(w.wa_mark, c)
+      if m == 0 do true else !barred(k, m) || k.wl_breach && foreign(k, m) end
+    end end
   end
   doc "Can the walker stand at (x, z) metres?"
   fn open_at(w : LdWays, k : LdWalker, x : Float, z : Float) : Bool do open_index(w, k, index_at(w, x, z)) end
@@ -131,11 +176,12 @@ mod StrataLand.Ways do
   end
 
   -- ── Fields ───────────────────────────────────────────────────────────────
-  -- what it costs to step between neighbouring cells a and b, or -1: 10 straight, 14 across, 3 a voxel climbed or dropped
+  -- what it costs to step between neighbouring cells a and b, or -1: 10 straight, 14 across, 3 a voxel climbed or dropped, 12 more onto rough ground and 60 through a wall
   pfn step_cost(w : LdWays, k : LdWalker, a : Int, b : Int, diagonal : Bool) : Int do
     let d = iabs(NativeArray.get_int(w.wa_h, a) - NativeArray.get_int(w.wa_h, b))
-    if d > k.wl_climb do -1 else (if diagonal do 14 else 10 end) + d * 3 end
+    if d > k.wl_climb do -1 else (if diagonal do 14 else 10 end) + d * 3 + toll(k, NativeArray.get_int(w.wa_mark, b)) end
   end
+  pfn toll(k : LdWalker, m : Int) : Int do if m == 0 do 0 else if m == -1 do 12 else if k.wl_breach && barred(k, m) do 60 else 0 end end end end
   pfn dir_i(k : Int) : Int do if k == 0 || k == 4 || k == 6 do 1 else if k == 1 || k == 5 || k == 7 do -1 else 0 end end end
   pfn dir_j(k : Int) : Int do if k == 2 || k == 4 || k == 5 do 1 else if k == 3 || k == 6 || k == 7 do -1 else 0 end end end
 
@@ -149,7 +195,7 @@ mod StrataLand.Ways do
     if start < 0 do { fd_n: n, fd_dist: none_ }
     else
       -- buckets of cost, as linked lists: a queue entry is a cell and the next entry of its bucket
-      let heads = NativeArray.set_int(NativeArray.make_int(64, -1), 0, 0)
+      let heads = NativeArray.set_int(NativeArray.make_int(128, -1), 0, 0)
       let d = go(w, k, stop, cap, n, -1, 8, NativeArray.set_int(none_, start, 0), heads, NativeArray.make_int(cap, -1), NativeArray.set_int(NativeArray.make_int(cap, 0), 0, start), 1, 1, 0)
       { fd_n: n, fd_dist: d }
     end
@@ -170,7 +216,7 @@ mod StrataLand.Ways do
           if old >= 0 && old <= d do go(w, k, stop, cap, n, c, q + 1, dist, heads, nexts, cells, cnt, live, b)
           else if !open_index(w, k, m) do go(w, k, stop, cap, n, c, q + 1, dist, heads, nexts, cells, cnt, live, b)
           else
-            let h = d % 64
+            let h = d % 128
             let first = NativeArray.get_int(heads, h)
             go(w, k, stop, cap, n, c, q + 1, NativeArray.set_int(dist, m, d), NativeArray.set_int(heads, h, cnt), NativeArray.set_int(nexts, cnt, first), NativeArray.set_int(cells, cnt, m), cnt + 1, live + 1, b)
           end end
@@ -178,12 +224,12 @@ mod StrataLand.Ways do
       end
     else if live <= 0 do dist
     else
-      let e = NativeArray.get_int(heads, b % 64)
+      let e = NativeArray.get_int(heads, b % 128)
       if e < 0 do go(w, k, stop, cap, n, c, 8, dist, heads, nexts, cells, cnt, live, b + 1)
       else
         let m = NativeArray.get_int(cells, e)
         let after = NativeArray.get_int(nexts, e)
-        let heads2 = NativeArray.set_int(heads, b % 64, after)
+        let heads2 = NativeArray.set_int(heads, b % 128, after)
         if NativeArray.get_int(dist, m) != b do go(w, k, stop, cap, n, c, 8, dist, heads2, nexts, cells, cnt, live - 1, b)
         else if m == stop do dist
         else go(w, k, stop, cap, n, m, 0, dist, heads2, nexts, cells, cnt, live - 1, b) end end
