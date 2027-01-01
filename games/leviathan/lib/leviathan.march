@@ -9,8 +9,8 @@
 -- STRATA_SHOT; STRATA_MAP_SEED, STRATA_RIVALS, STRATA_BEAST choose the map;
 -- STRATA_WARP=s plays s seconds first, for every god; STRATA_LOOK is what to
 -- look at (0 home, 1 your leviathan, 2 a fight, 3 a rival), STRATA_DIST from
--- how far; STRATA_SHOW opens a panel (1 techs, 2 help, 3 your village, 4 your
--- leviathan, 5 a line of every soldier); STRATA_CAST=6 or 7 brings a meteor or an earthquake down there;
+-- how far (5 a river, 6 a wood); STRATA_SHOW opens a panel (1 techs, 2 help, 3 your village, 4 your
+-- leviathan, 5 a line of every soldier); STRATA_CAST=m works miracle m there, STRATA_SKY=k sets the weather (0 fair, 1 cloudy, 2 rain, 3 storm, 4 drought, 5 fog, 6 gale);
 -- STRATA_LOAD=n starts from slot n and STRATA_SAVE=n saves there at the end;
 -- STRATA_SAVES is the folder they are in; STRATA_HOUR (0 to 99) is how far through the day it starts;
 -- STRATA_AUDIO is 0 for silence or wav:path; STRATA_MENU=1 shows the title. STRATA_BENCH=1 plays a war with
@@ -46,13 +46,15 @@ mod Leviathan do
   alias Leviathan.Saves as LvD
   alias Leviathan.Defence as LvF
   alias StrataWorks as LvWk
+  alias StrataWeather.Sky as LvY
+  alias Strata.Weather as LvAir
 
   -- what the title chose; lp_load is the slot to go on from, or -1 for a new war; lp_note is something to tell the player there
   type LvPick = { lp_seed : Int, lp_size : Int, lp_rivals : Int, lp_beast : Int, lp_keen : Int, lp_load : Int, lp_note : String }
   -- where to go when a war is left: on with it, the title, the title for another map, a slot
   type LvGo = LvOn | LvTitle | LvAgain | LvSlot(Int)
   type LvGame = { lg_realm : Leviathan.Realm.Realm, lg_view : StrataCommand.View.CmView, lg_hand : StrataCommand.Hand.CmHand, lg_hud : Leviathan.Hud.HdView, lg_gui : Strata.Gui.GState,
-                  lg_input : Strata.Input.Input, lg_acc : Float, lg_keen : Float, lg_map : List((Float, Float, (Float, Float, Float, Float))), lg_frame : Int, lg_go : LvGo, lg_pick : LvPick, lg_slot : Int, lg_saved : Float, lg_time : Float, lg_cost : Int, lg_focus : (Float, Float), lg_cues : List(Leviathan.Sounds.SnCue), lg_line : Option((Float, Float)) }
+                  lg_input : Strata.Input.Input, lg_acc : Float, lg_keen : Float, lg_map : List((Float, Float, (Float, Float, Float, Float))), lg_frame : Int, lg_go : LvGo, lg_pick : LvPick, lg_slot : Int, lg_saved : Float, lg_time : Float, lg_cost : Int, lg_focus : (Float, Float), lg_cues : List(Leviathan.Sounds.SnCue), lg_line : Option((Float, Float)), lg_air : Strata.Weather.Weather }
   -- what a scripted run is asked for: frames, seconds to warp, what to look at, from how far, which panel
   type LvScript = { ls_frames : Int, ls_warp : Int, ls_look : Int, ls_dist : Int, ls_show : Int, ls_cast : Int, ls_hour : Int, ls_save : Int }
 
@@ -275,7 +277,9 @@ mod Leviathan do
     let g2 = on_(on_(on_(on_(g1, "form", fn a -> formed(a, h.hv_form + 1)), "praise", fn a -> teach(a, 1.0)), "blame", fn a -> teach(a, -1.0)), "free", fn a -> { a with lg_realm: LvM.mind(a.lg_realm, 0, LvC.free) })
     let g3 = on_(on_(on_(on_(g2, "guard", guard), "pause", fn a -> speed(a, if h.hv_speed == 0 do 1 else 0 end)), "slower", fn a -> speed(a, h.hv_speed - 1)), "faster", fn a -> speed(a, h.hv_speed + 1))
     let g4 = on_(on_(on_(g3, "away", away), "save", fn a -> kept(a, a.lg_slot)), "load", fn a -> reload(a, a.lg_slot))
-    List.fold_left(List.range(0, 8), g4, fn (a, n) -> on_(a, "miracle" ++ int_to_string(n), fn b -> armed(b, n)))
+    List.fold_left(List.range(0, 8), g4, fn (a, n) ->
+      let m = if LvI.held(i, "command.more") do n + 8 else n end
+      if m >= List.length(LvR.miracles()) do a else on_(a, "miracle" ++ int_to_string(n), fn b -> armed(b, m)) end)
   end
 
   pfn told(g : LvGame, o : (Leviathan.Realm.Realm, String)) : LvGame do match o do (r, why) -> say({ g with lg_realm: r }, why) end end
@@ -428,7 +432,7 @@ mod Leviathan do
         Some((sx, sy)) ->
           -- a thought every dozen seconds, there for half of it, unless it is asleep or beaten
           let beat = g.lg_time /. 12.0 +. int_to_float(c.cr_side) *. 0.37
-          if beat -. Math.floor(beat) > 0.55 && !LvC.down(c) && c.cr_deed != 4 do u else balloon(u, sx, Math.max_float(70.0, sy -. 30.0), LvV.thought(c, float_to_int(beat))) end
+          if beat -. Math.floor(beat) > 0.55 && !LvC.down(c) && c.cr_deed != 4 do u else balloon(u, sx, Math.max_float(70.0, sy -. 30.0), mused(r, c, float_to_int(beat))) end
         None -> u
       end end)
     List.fold_left(r.rm_towns.ts_towns, u3, fn (u, t) -> match LvView.to_window(v, t.tw_x, LvL.y_at(land, t.tw_x, t.tw_z) +. 18.5, t.tw_z) do
@@ -439,6 +443,11 @@ mod Leviathan do
         end
       None -> u
     end)
+  end
+  -- every other thought is of the weather, when it has a view of it
+  pfn mused(r : Leviathan.Realm.Realm, c : StrataCreature.Mind.CrMind, n : Int) : String do
+    let sky = if n % 2 == 0 do Leviathan.Skies.thought(c, LvY.kind_at(r.rm_sky, c.cr_x, c.cr_z)) else "" end
+    if sky == "" do LvV.thought(c, n) else sky end
   end
   -- what a leviathan is thinking, over its head
   pfn balloon(u : Strata.Ui.Ui, x : Float, y : Float, words : String) : Strata.Ui.Ui do
@@ -451,7 +460,7 @@ mod Leviathan do
   end
   pfn news(u : Strata.Ui.Ui, g : LvGame) : Strata.Ui.Ui do
     List.fold_left(List.enumerate(List.filter(g.lg_hud.hv_news, fn n -> g.lg_time -. Tuple.first(n) < 9.0)), u, fn (a, e) -> match e do
-      (i, (at, words)) -> Strata.Text.text(a, 0, 16.0, 130.0 +. int_to_float(i) *. 19.0, Strata.Text.default_font(), 14.0, (1.0, 0.97, 0.85, Math.min_float(1.0, 9.0 -. g.lg_time +. at)), words)
+      (i, (at, words)) -> Strata.Text.text(a, 0, 16.0, 152.0 +. int_to_float(i) *. 19.0, Strata.Text.default_font(), 14.0, (1.0, 0.97, 0.85, Math.min_float(1.0, 9.0 -. g.lg_time +. at)), words)
     end)
   end
 
@@ -565,7 +574,7 @@ mod Leviathan do
             (g2, s1) -> match LvS.take_edits(s1) do
               (s2, cells) ->
                 let part = Math.min_float(1.0, g2.lg_acc /. LvM.tick())
-                match LvS.frame(s2, rd0, part, if fast == 0.0 do 0.0 else dt end) do
+                match LvS.frame(snowed(s2, g2, fast), rd0, part, if fast == 0.0 do 0.0 else dt end) do
                   (s3, rd1) ->
                     let v = g2.lg_view
                     let st1 = Strata.Stream.tick(if strayed(g2) do Strata.Stream.set_focus(apply(st0, cells), [(v.cv_x, v.cv_y, v.cv_z)]) else apply(st0, cells) end)
@@ -573,7 +582,8 @@ mod Leviathan do
                       (rd2, st2) ->
                         let b = camera(v, s3.sc_shake, g2.lg_time, buf)
                         Strata.Render.set_time(g2.lg_time)
-                        day(int_to_float(sc.ls_hour) *. 0.01 +. g2.lg_time /. 540.0)
+                        let air_ = aired(g2, dt)
+                        day(int_to_float(sc.ls_hour) *. 0.01 +. g2.lg_time /. 540.0, LvAir.light(air_), (LvY.at(g2.lg_realm.rm_sky, v.cv_x, v.cv_z)).ai_sun)
                         let _o = Strata.Render.overlay(Strata.Overlay.add_all(Strata.Overlay.empty(), marks_drawn(g2, s3, part, under)))
                         paint(g2, res, live)
                         let h = Math.min_float(30.0, v.cv_dist *. 0.35)
@@ -581,7 +591,7 @@ mod Leviathan do
                         let cost = g2.lg_cost + System.monotonic_ns() / 1000 - t0
                         if !live && g2.lg_frame == sc.ls_frames - 3 do LvK.request_shot() else () end
                         let n = if Strata.Render.draw(1.0) do g2.lg_frame + 1 else g2.lg_frame end
-                        play(st2, rd2, s3, { g2 with lg_frame: n, lg_cost: cost, lg_cues: Nil, lg_focus: if strayed(g2) do (v.cv_x, v.cv_z) else g2.lg_focus end }, t, now, sc, b, snd1, patches, fl)
+                        play(st2, rd2, s3, { g2 with lg_air: air_, lg_frame: n, lg_cost: cost, lg_cues: Nil, lg_focus: if strayed(g2) do (v.cv_x, v.cv_z) else g2.lg_focus end }, t, now, sc, b, snd1, patches, fl)
                     end
                 end
             end
@@ -596,7 +606,9 @@ mod Leviathan do
     [(0.0, 0.9, 0.22, 0.4, 1.0, 0.56, 0.46), (0.12, 0.6, 0.5, 0.42, 1.0, 0.86, 0.7), (0.35, 0.3, 0.8, 0.45, 1.0, 0.95, 0.86), (0.58, -0.5, 0.52, 0.42, 1.0, 0.84, 0.6), (0.72, -0.8, 0.27, 0.35, 1.0, 0.56, 0.3),
      (0.8, -0.9, 0.12, 0.3, 0.8, 0.28, 0.34), (0.86, -0.7, 0.16, -0.5, 0.34, 0.28, 0.66), (0.94, 0.4, 0.16, -0.7, 0.34, 0.32, 0.7), (1.0, 0.9, 0.22, 0.4, 1.0, 0.56, 0.46)]
   end
-  pfn day(t : Float) : Unit do
+  pfn day(t : Float, light : Float, sun : Float) : Unit do
+    -- a drought's sun is hard and yellow
+    let hot = Math.max_float(0.0, sun -. 0.6) *. 0.6
     let h = t -. Math.floor(t)
     let hs = hours()
     let _set = List.fold_left(hs, (0.0, 0.9, 0.22, 0.4, 1.0, 0.56, 0.46), fn (a, b) -> match (a, b) do
@@ -604,11 +616,30 @@ mod Leviathan do
         if h >= t0 && h < t1 do
           let k = (h -. t0) /. Math.max_float(0.001, t1 -. t0)
           let m = fn (p, q) -> p +. (q -. p) *. k
-          Strata.Render.set_sun(m(x0, x1), m(y0, y1), m(z0, z1), m(r0, r1), m(g0, g1), m(b0, b1))
+          Strata.Render.set_sun(m(x0, x1), m(y0, y1), m(z0, z1), m(r0, r1) *. light *. (1.0 +. hot *. 0.5), m(g0, g1) *. light, m(b0, b1) *. light *. (1.0 -. hot))
         else () end
         b
     end)
     ()
+  end
+  -- the sky as it is over the place looked at, eased; drawn, and the fog with it
+  pfn aired(g : LvGame, dt : Float) : Strata.Weather.Weather do
+    let v = g.lg_view
+    let a = LvY.at(g.lg_realm.rm_sky, v.cv_x, v.cv_z)
+    let w = LvAir.step(LvAir.want(g.lg_air, sky_drawn(a, high(g))), dt)
+    LvAir.apply(w)
+    let thick = a.ai_fog
+    match LvAir.fog(w, 420.0, 900.0) do (near_, far_) -> LvK.set_fog(near_ +. (v.cv_dist *. 0.15 -. near_) *. thick, far_ +. (v.cv_dist *. 1.1 +. 60.0 -. far_) *. thick) end
+    w
+  end
+  -- up where the snow lies rain falls as snow, which the scene draws
+  pfn high(g : LvGame) : Bool do match g.lg_realm.rm_land do l -> LvL.skin(l, LvL.voxel(l, g.lg_view.cv_x), LvL.voxel(l, g.lg_view.cv_z)) == 3 end end
+  pfn sky_drawn(a : StrataWeather.Sky.WeAir, up : Bool) : Strata.Weather.Sky do
+    { overcast: Math.max_float(a.ai_cloud, a.ai_fog *. 0.8), rain: if up do 0.0 else a.ai_rain end, storm: a.ai_storm, wind_x: a.ai_wx *. 0.5, wind_z: a.ai_wz *. 0.5 }
+  end
+  pfn snowed(s : Leviathan.Scene.Scene, g : LvGame, fast : Float) : Leviathan.Scene.Scene do
+    let a = LvY.at(g.lg_realm.rm_sky, g.lg_view.cv_x, g.lg_view.cv_z)
+    if fast == 0.0 || a.ai_rain < 0.1 || !high(g) do s else LvS.snow(s, g.lg_view.cv_x, g.lg_view.cv_z, a.ai_rain, a.ai_wx, a.ai_wz) end
   end
   pfn camera(v : StrataCommand.View.CmView, shake : Float, time : Float, buf : NativeF32Arr) : NativeF32Arr do
     let d = shake *. 0.6
@@ -647,8 +678,11 @@ mod Leviathan do
   end
   -- a war played from a realm, new or kept; answers what the title should show next, or None to leave the game
   pfn begun(reg : Strata.Blocks.Registry, rd : Strata.Render.Render, t : Strata.Gui.GTheme, p : LvPick, r0 : Leviathan.Realm.Realm, kept_ : Option(Leviathan.Saves.SvGame), sc : LvScript) : Option(LvPick) do
-    let rw = if sc.ls_show == 6 do walled(r0) else r0 end
-    let r1 = if sc.ls_warp > 0 do Leviathan.Bench.run(rw, sc.ls_warp * 10, true) else Tuple.first(LvM.take_shows(rw)) end
+    let rs = match env("STRATA_SKY", -1) do k -> if k < 0 do r0 else { r0 with rm_sky: LvY.set(r0.rm_sky, k, 100000.0) } end end
+    let rw = if sc.ls_show == 6 do walled(rs) else rs end
+    let r2 = if sc.ls_warp > 0 do Leviathan.Bench.run(rw, sc.ls_warp * 10, true) else Tuple.first(LvM.take_shows(rw)) end
+    -- a miracle of the weather worked for a picture has some seconds to show what it does
+    let r1 = if sc.ls_cast < 8 do r2 else match looked(r2, sc.ls_look) do (x, z, _) -> Leviathan.Bench.run(LvM.effect(r2, 0, sc.ls_cast, x, z), env("STRATA_AFTER", 8) * 10, false) end end
     let shapes = LvO.shapes(0.5)
     let gen = LvO.gen(shapes, r1.rm_land, LvN.all(r1.rm_nodes), levels())
     let w = Strata.World.new(reg, gen, p.lp_seed, 0.5)
@@ -667,8 +701,8 @@ mod Leviathan do
           Some(s) -> s.sg_time
           None -> 0.0
         end
-        let g = { lg_realm: r1, lg_view: v, lg_hand: LvHand.hand(), lg_hud: { clear_hud() with hv_saves: LvD.held() }, lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_go: LvOn, lg_pick: p, lg_slot: if p.lp_load > 0 do p.lp_load else 1 end, lg_saved: began, lg_time: began, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil, lg_line: None }
-        let g0 = if sc.ls_cast < 0 do g else { g with lg_realm: { r1 with rm_due: [{ du_what: sc.ls_cast, du_x: v.cv_x, du_z: v.cv_z, du_left: 0.25, du_god: 0 }] } } end
+        let g = { lg_realm: r1, lg_air: LvAir.settled(p.lp_seed, sky_drawn(LvY.at(r1.rm_sky, v.cv_x, v.cv_z), false)), lg_view: v, lg_hand: LvHand.hand(), lg_hud: { clear_hud() with hv_saves: LvD.held() }, lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_go: LvOn, lg_pick: p, lg_slot: if p.lp_load > 0 do p.lp_load else 1 end, lg_saved: began, lg_time: began, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil, lg_line: None }
+        let g0 = if sc.ls_cast < 0 || sc.ls_cast >= 8 do g else { g with lg_realm: { r1 with rm_due: [{ du_what: sc.ls_cast, du_x: v.cv_x, du_z: v.cv_z, du_left: 0.25, du_god: 0 }] } } end
         let g1 = match kept_ do
           Some(s) -> say(picked_up(g0, s), "You were away. They noticed.")
           None -> say(shown_panel(g0, sc.ls_show), "Welcome. H shows how to play.")
@@ -755,7 +789,18 @@ mod Leviathan do
         Nil -> home_
       end
     end
-    else home_ end end end
+    else if what == 5 do nearest_from(home_, 190, fn p -> match p do (x, z) -> LvL.height(r.rm_land, LvL.voxel(r.rm_land, x), LvL.voxel(r.rm_land, z)) < r.rm_land.gd_sea - 4 && Option.is_some(LvL.span(r.rm_land, x, z, 30.0)) end)
+    else if what == 6 do nearest_from(home_, 160, fn p -> match p do (x, z) -> List.length(LvN.near(r.rm_nodes, x, z, 12.0)) > 13 end)
+    else home_ end end end end end
+  end
+  -- the place nearest the first that [ok] accepts, looked for in widening rings
+  pfn nearest_from(at : (Float, Float, Float), far : Int, ok : (Float, Float) -> Bool) : (Float, Float, Float) do
+    match at do
+      (hx, hz, yaw) -> match List.find(List.flat_map(List.range(5, far / 4), fn q -> List.map(List.range(0, 24), fn i -> (hx +. int_to_float(q * 4) *. Math.cos(int_to_float(i) *. 0.2618), hz +. int_to_float(q * 4) *. Math.sin(int_to_float(i) *. 0.2618)))), ok) do
+        Some((x, z)) -> (x, z, yaw)
+        None -> at
+      end
+    end
   end
   pfn waiting(words : String) : Unit do
     let u = Strata.Render.ui_begin(1.0)

@@ -1,0 +1,98 @@
+-- The sky, the soil, fire, and what is kept of them.
+mod StrataWeather.Test.Weather do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataWeather.Sky as WtS
+  alias StrataWeather.Soil as WtG
+  alias StrataWeather.Fire as WtF
+  alias StrataWeather.Saved as WtV
+
+  pfn run(s : StrataWeather.Sky.WeSky, n : Int, seen : List(Int)) : (StrataWeather.Sky.WeSky, List(Int)) do
+    if n <= 0 do (s, seen) else match WtS.step(s, 1.0) do (s1, new_) -> run(s1, n - 1, if new_ do Cons(s1.sk_kind, seen) else seen end) end end
+  end
+  pfn soaked(g : StrataWeather.Soil.WeSoil, k : StrataWeather.Sky.WeSky, n : Int) : StrataWeather.Soil.WeSoil do if n <= 0 do g else soaked(WtG.step(g, k, 1.0), k, n - 1) end end
+  pfn burnt(f : StrataWeather.Fire.WeFires, wet : Float, rain : Float, wind : Float, n : Int, lit : List((Float, Float))) : (StrataWeather.Fire.WeFires, List((Float, Float))) do
+    if n <= 0 do (f, lit)
+    else match WtF.step(f, fn (x, z) -> if Math.abs(x) < 60.0 && Math.abs(z) < 60.0 do 1.0 else 0.0 end, fn (_, _) -> WtG.dryness(wet), fn (_, _) -> (rain, wind, 0.0), 1.0) do
+      (f1, evs) -> burnt(f1, wet, rain, wind, n - 1, List.fold_left(evs, lit, fn (a, e) -> match WtF.event_parts(e) do (k, x, z, _, _) -> if k == 0 do Cons((x, z), a) else a end end))
+    end end
+  end
+  pfn fire() : StrataWeather.Fire.WeFires do Tuple.first(WtF.light(WtF.none(4), 0.0, 0.0, 1.0, 2)) end
+
+  describe "weather" do
+    test "the same seed brings the same weather, and over an hour every kind comes" do
+      match (run(WtS.sky(7, 60.0), 3600, Nil), run(WtS.sky(7, 60.0), 3600, Nil)) do
+        ((_, a), (_, b)) ->
+          Test.assert_true(a == b, "the same")
+          Test.assert_true(List.all(List.range(0, 7), fn k -> List.member(a, k)), "every kind: " ++ String.join(List.map(a, int_to_string), " "))
+      end
+    end
+    test "a spell is the weather inside it, not outside, and passes" do
+      let s = WtS.lay(WtS.sky(1, 1000.0), 2, 40.0, 0.0, 20.0, 30.0, 0)
+      let s5 = Tuple.first(run(s, 6, Nil))
+      Test.assert_true((WtS.at(s5, 40.0, 0.0)).ai_rain > 0.6, "rain in the middle")
+      Test.assert_true((WtS.at(s5, 40.0, 25.0)).ai_rain == 0.0, "none outside")
+      Test.assert_eq(2, WtS.kind_at(s5, 41.0, 1.0), "its kind")
+      Test.assert_true((WtS.at(Tuple.first(run(s, 31, Nil)), 40.0, 0.0)).ai_rain == 0.0, "over")
+      Test.assert_true((WtS.at(WtS.lift(s5, 30.0, 0.0, 15.0), 40.0, 0.0)).ai_rain == 0.0, "lifted")
+    end
+    test "a storm throws lightning, a spell of it only inside itself" do
+      let s = WtS.lay(WtS.sky(3, 1000.0), 3, 50.0, 50.0, 20.0, 60.0, 1)
+      let bolts = List.flat_map(List.range(0, 40), fn i -> WtS.lightning(Tuple.first(run(s, 5, Nil)), 100.0, i))
+      Test.assert_true(List.length(bolts) > 8, "it strikes")
+      Test.assert_true(List.all(bolts, fn b -> match b do (x, z, by) -> by == 1 && Math.abs(x -. 50.0) < 20.0 && Math.abs(z -. 50.0) < 20.0 end), "inside")
+      Test.assert_true(List.is_empty(WtS.lightning(WtS.sky(3, 9.0), 100.0, 1)), "a fair sky throws none")
+    end
+    test "rain fills the soil, drought empties it, and the soil by water keeps some" do
+      let g = WtG.soil(64.0, 0.5, fn (x, _) -> x > 56.0)
+      let wet_ = soaked(g, WtS.set(WtS.sky(1, 0.0), 2, 1000.0), 60)
+      let dry_ = soaked(g, WtS.set(WtS.sky(1, 0.0), 4, 1000.0), 200)
+      Test.assert_true(WtG.wet(wet_, 0.0, 0.0) > 0.95, "full")
+      Test.assert_true(WtG.wet(dry_, 0.0, 0.0) < 0.01, "dust")
+      Test.assert_true(Math.abs(WtG.wet(dry_, 50.0, 0.0) -. 0.5) < 0.01, "the bank holds half")
+      let local = soaked(g, Tuple.first(run(WtS.lay(WtS.sky(1, 1000.0), 2, 0.0, 0.0, 20.0, 100.0, 0), 5, Nil)), 20)
+      Test.assert_true(WtG.wet(local, 0.0, 0.0) > 0.7 && WtG.wet(local, -50.0, 0.0) < 0.5, "only where it rains")
+    end
+    test "fields give most on good soil, less in dust or flood, never nothing" do
+      let good = WtG.yield(0.55, 0.55)
+      Test.assert_true(good > 1.0, "good")
+      Test.assert_true(WtG.yield(0.0, 1.0) < 0.7 && WtG.yield(1.0, 0.0) < 0.7, "dust and flood")
+      Test.assert_true(List.all(List.range(0, 11), fn i -> WtG.yield(int_to_float(i) *. 0.1, 0.0) >= 0.5), "never nothing")
+    end
+    test "fire runs through a dry wood and stops at its edge, hardly goes in a wet one, and rain puts it out" do
+      match (burnt(fire(), 0.0, 0.0, 0.0, 300, Nil), burnt(fire(), 0.9, 0.0, 0.0, 300, Nil), burnt(fire(), 0.0, 1.0, 0.0, 8, Nil)) do
+        ((_, dry_), (f2, wet_), (f3, _)) ->
+          Test.assert_true(List.length(dry_) > 200, "a dry wood burns: " ++ int_to_string(List.length(dry_)))
+          Test.assert_true(List.all(dry_, fn p -> match p do (x, z) -> Math.abs(x) < 60.0 && Math.abs(z) < 60.0 end), "not beyond the wood")
+          Test.assert_true(List.length(wet_) < 12 && List.is_empty(f2.wf_flames), "a wet one does not: " ++ int_to_string(List.length(wet_)))
+          Test.assert_true(List.is_empty(f3.wf_flames), "rain puts it out")
+      end
+    end
+    test "the wind carries fire, and what has burnt does not catch again" do
+      match burnt(fire(), 0.0, 0.0, 12.0, 25, Nil) do
+        (_, lit) ->
+          let down = List.length(List.filter(lit, fn p -> Tuple.first(p) > 2.0))
+          let up = List.length(List.filter(lit, fn p -> Tuple.first(p) < 0.0))
+          Test.assert_true(down > 3 * up, "downwind " ++ int_to_string(down) ++ ", upwind " ++ int_to_string(up))
+      end
+      match burnt(fire(), 0.95, 0.0, 0.0, 60, Nil) do (f, _) -> Test.assert_true(!Tuple.second(WtF.light(f, 0.0, 0.0, 1.0, 0)), "burnt ground") end
+    end
+    test "what is kept comes back the same" do
+      let s = WtS.lay(Tuple.first(run(WtS.sky(7, 10.0), 400, Nil)), 5, 1.0, 2.0, 9.0, 30.0, 1)
+      let g = soaked(WtG.soil(32.0, 0.5, fn (x, _) -> x > 20.0), s, 9)
+      let f = Tuple.first(burnt(fire(), 0.0, 0.0, 3.0, 40, Nil))
+      let sv = WtV.of_sky(s)
+      let gv = WtV.of_soil(g)
+      let fv = WtV.of_fires(f)
+      Test.assert_true(Option.map(WtV.to_sky(sv), fn a -> Strata.Pack.encode(WtV.of_sky(a))) == Some(Strata.Pack.encode(sv)), "the sky")
+      Test.assert_true(Option.map(WtV.to_soil(gv), fn a -> Strata.Pack.encode(WtV.of_soil(a))) == Some(Strata.Pack.encode(gv)), "the soil")
+      Test.assert_true(Option.map(WtV.to_fires(fv), fn a -> Strata.Pack.encode(WtV.of_fires(a))) == Some(Strata.Pack.encode(fv)), "the fires")
+      Test.assert_true(Option.is_none(WtV.to_sky(gv)), "the soil is not a sky")
+    end
+  end
+end

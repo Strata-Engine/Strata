@@ -12,8 +12,10 @@
 -- it moved; `cells` turns those into block edits. The plugin never edits the
 -- world: the game applies the cells.
 --
--- Over the ground there may be a deck, a bridge's: a height to walk on with
--- nothing under it. `top` is the higher of the two.
+-- Water may be held back from some columns for a time (`part`), which leaves
+-- their bed bare to walk on. Over the ground there may be a deck, a
+-- bridge's: a height to walk on with nothing under it. `top` is the higher
+-- of the two.
 mod StrataLand.Ground do
 
   alias Strata.Noise as GdNoise
@@ -55,6 +57,10 @@ mod StrataLand.Ground do
   fn skin(g : LdGround, x : Int, z : Int) : Int do NativeArray.get_int(g.gd_skin, col(g.gd_n, z) * g.gd_n + col(g.gd_n, x)) end
   doc "How high the column can be stood on: its ground, or the deck over it."
   fn top(g : LdGround, x : Int, z : Int) : Int do Math.max_int(height(g, x, z), NativeArray.get_int(g.gd_deck, col(g.gd_n, z) * g.gd_n + col(g.gd_n, x))) end
+  doc "Is the water held back from the column at world voxel (x, z), as `part` leaves it?"
+  fn held_dry(g : LdGround, x : Int, z : Int) : Bool do NativeArray.get_int(g.gd_deck, col(g.gd_n, z) * g.gd_n + col(g.gd_n, x)) < 0 end
+  doc "How high water fills the column: to the sea, or not at all where it is held back."
+  fn sea_at(g : LdGround, x : Int, z : Int) : Int do if held_dry(g, x, z) do 0 else g.gd_sea end end
   doc "The sea's surface in metres."
   fn sea_y(g : LdGround) : Float do int_to_float(g.gd_sea) *. g.gd_scale end
   doc "Half the square's side in metres."
@@ -348,6 +354,29 @@ mod StrataLand.Ground do
       else laid(g, cell4(vx), cell4(vz - reach(g, vx, vz, 0, -1, 0, lim)) - 4, cell4(vx) + 3, cell4(vz + reach(g, vx, vz, 0, 1, 0, lim)) + 7, false) end end
     end
   end
+  doc "The water at (x, z) metres parted: a way six metres wide across it by the shortest line, its bed bare, until `unpart`. Answers the ground and the columns to draw again and to read for the ways; nothing changes where there is no water, or none [most] metres or less across."
+  fn part(g : LdGround, x : Float, z : Float, most : Float) : (LdGround, List(LdChange)) do
+    match span(g, x, z, most) do
+      None -> (g, Nil)
+      Some((x0, z0, x1, z1, _, along)) ->
+        let w = if along do (0, 4) else (4, 0) end
+        match w do (a, b) -> hold(g, List.flat_map(List.range(x0 - a, x1 + a + 1), fn i -> List.map(List.range(z0 - b, z1 + b + 1), fn j -> (i, j))), -1) end
+    end
+  end
+  doc "The water let back wherever it is held within [r] metres of (x, z)."
+  fn unpart(g : LdGround, x : Float, z : Float, r : Float) : (LdGround, List(LdChange)) do
+    let rv = float_to_int(r /. g.gd_scale)
+    let cx = voxel(g, x)
+    let cz = voxel(g, z)
+    hold(g, List.filter(List.flat_map(List.range(0 - rv, rv + 1), fn i -> List.map(List.range(0 - rv, rv + 1), fn j -> (cx + i, cz + j))), fn c -> match c do (i, j) -> has(g, i, j) && held_dry(g, i, j) end), 0)
+  end
+  -- the columns under water and under no bridge, marked; a change says the water went from the sea's height to the bed's
+  pfn hold(g : LdGround, cols : List((Int, Int)), mark_ : Int) : (LdGround, List(LdChange)) do
+    let n = g.gd_n
+    let at = fn (x, z) -> (z + n / 2) * n + x + n / 2
+    let low = List.filter(cols, fn c -> match c do (x, z) -> if !has(g, x, z) do false else if height(g, x, z) >= g.gd_sea do false else NativeArray.get_int(g.gd_deck, at(x, z)) <= 0 end end end)
+    ({ g with gd_deck: List.fold_left(low, g.gd_deck, fn (a, c) -> match c do (x, z) -> NativeArray.set_int(a, at(x, z), mark_) end) }, List.map(low, fn c -> match c do (x, z) -> LdChange(x, z, g.gd_sea, height(g, x, z)) end))
+  end
   pfn cell4(v : Int) : Int do v - ((v % 4 + 4) % 4) end
   -- how many columns of water lie that way
   pfn reach(g : LdGround, x : Int, z : Int, dx : Int, dz : Int, n : Int, lim : Int) : Int do
@@ -407,6 +436,6 @@ mod StrataLand.Ground do
   end
   pfn column_cells(g : LdGround, x : Int, z : Int, y : Int, top : Int, surface : Int -> Int, earth : Int, stone : Int, water : Int, acc : List((Int, Int, Int, Int))) : List((Int, Int, Int, Int)) do
     if y >= top do acc
-    else column_cells(g, x, z, y + 1, top, surface, earth, stone, water, Cons((x, y, z, block(height(g, x, z), y, g.gd_sea, skin(g, x, z), surface, earth, stone, water)), acc)) end
+    else column_cells(g, x, z, y + 1, top, surface, earth, stone, water, Cons((x, y, z, block(height(g, x, z), y, sea_at(g, x, z), skin(g, x, z), surface, earth, stone, water)), acc)) end
   end
 end

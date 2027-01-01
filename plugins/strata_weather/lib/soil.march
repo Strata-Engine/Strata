@@ -1,0 +1,75 @@
+-- Soil — how wet the ground is.
+--
+-- The land is cut into squares of eight metres, each with a wetness from 0
+-- (dust) to 1 (flooded). Rain wets it, sun dries it, and a square near open
+-- water never dries out. What grows there gives most on soil that is neither.
+mod StrataWeather.Soil do
+
+  alias StrataWeather.Sky as SoS
+
+  -- squares on a side; each square's wetness, and the least it dries to, both in tenths of a thousandth
+  type WeSoil = { so_n : Int, so_wet : NativeIntArr, so_least : NativeIntArr }
+
+  pfn full() : Float do 10000.0 end
+  doc "Metres on a square's side."
+  fn side() : Float do 8.0 end
+  doc "Soil for a land [half] metres from its middle to its edge, [start] wet (0 to 1). [water] says whether there is open water at a place: squares within about twelve metres of some hold 0.5, and the ones after them 0.3."
+  fn soil(half : Float, start : Float, water : Float -> Float -> Bool needs c) : WeSoil needs c do
+    let n = Math.max_int(1, float_to_int(2.0 *. half /. side()))
+    let at_ = fn i -> ((int_to_float(i % n - n / 2) +. 0.5) *. side(), (int_to_float(i / n - n / 2) +. 0.5) *. side())
+    let wet = List.fold_left(List.range(0, n * n), NativeArray.make_int(n * n, 0), fn (a, i) -> match at_(i) do (x, z) -> if water(x, z) do NativeArray.set_int(a, i, 1) else a end end)
+    let least = List.fold_left(List.range(0, n * n), NativeArray.make_int(n * n, 0), fn (a, i) -> if near(wet, n, i, 1) do NativeArray.set_int(a, i, 5000) else if near(wet, n, i, 2) do NativeArray.set_int(a, i, 3000) else a end end)
+    { so_n: n, so_wet: NativeArray.make_int(n * n, float_to_int(start *. full())), so_least: least }
+  end
+  -- is there water within [d] squares of square i?
+  pfn near(wet : NativeIntArr, n : Int, i : Int, d : Int) : Bool do
+    let w = 2 * d + 1
+    List.any(List.range(0, w * w), fn k ->
+      let x = i % n + k % w - d
+      let z = i / n + k / w - d
+      if x < 0 || z < 0 || x >= n || z >= n do false else NativeArray.get_int(wet, z * n + x) == 1 end)
+  end
+  pfn index(s : WeSoil, x : Float, z : Float) : Int do
+    let c = fn v -> Math.max_int(0, Math.min_int(s.so_n - 1, float_to_int(Math.floor(v /. side())) + s.so_n / 2))
+    c(z) * s.so_n + c(x)
+  end
+  doc "How wet the soil is at (x, z), 0 to 1."
+  fn wet(s : WeSoil, x : Float, z : Float) : Float do int_to_float(NativeArray.get_int(s.so_wet, index(s, x, z))) /. full() end
+  doc "The soil given [by] more at (x, z) (less, when negative)."
+  fn pour(s : WeSoil, x : Float, z : Float, by : Float) : WeSoil do
+    let i = index(s, x, z)
+    { s with so_wet: NativeArray.set_int(s.so_wet, i, held(NativeArray.get_int(s.so_wet, i) + float_to_int(by *. full()), 0)) }
+  end
+  pfn held(v : Int, least : Int) : Int do Math.max_int(least, Math.min_int(10000, v)) end
+
+  doc "How much the wetness changes in a second under this air: full rain fills dry soil in three quarters of a minute; a fair day dries it in five minutes, a drought in two and a half."
+  fn change(a : StrataWeather.Sky.WeAir) : Float do a.ai_rain *. 0.022 -. (1.0 -. a.ai_rain) *. (0.0006 +. 0.006 *. a.ai_sun) end
+  doc "The soil [dt] seconds on under the sky."
+  fn step(s : WeSoil, k : StrataWeather.Sky.WeSky, dt : Float) : WeSoil do
+    let most = s.so_n * s.so_n
+    let all = float_to_int(change(k.sk_air) *. dt *. full())
+    if List.is_empty(k.sk_spells) do { s with so_wet: plain_go(s.so_wet, s.so_least, all, 0, most) } else { s with so_wet: each_go(s, k, s.so_wet, dt, 0, most) } end
+  end
+  pfn plain_go(a : NativeIntArr, least : NativeIntArr, by : Int, i : Int, n : Int) : NativeIntArr do
+    if i >= n do a else plain_go(NativeArray.set_int(a, i, held(NativeArray.get_int(a, i) + by, NativeArray.get_int(least, i))), least, by, i + 1, n) end
+  end
+  pfn each_go(s : WeSoil, k : StrataWeather.Sky.WeSky, a : NativeIntArr, dt : Float, i : Int, n : Int) : NativeIntArr do
+    if i >= n do a
+    else
+      let c = SoS.at(k, (int_to_float(i % s.so_n - s.so_n / 2) +. 0.5) *. side(), (int_to_float(i / s.so_n - s.so_n / 2) +. 0.5) *. side())
+      each_go(s, k, NativeArray.set_int(a, i, held(NativeArray.get_int(a, i) + float_to_int(change(c) *. dt *. full()), NativeArray.get_int(s.so_least, i))), dt, i + 1, n)
+    end
+  end
+
+  doc "What a field gives on soil this [wet] under this much [sun]: about 1 on a fair day, up to 1.25 on good soil in bright sun, half in dust, and 0.65 when flooded. Never nothing: a village no one helps goes hungry, not extinct."
+  fn yield(wet_ : Float, sun : Float) : Float do
+    let soil_ = if wet_ < 0.35 do 0.5 +. wet_ /. 0.35 *. 0.55 else if wet_ < 0.8 do 1.05 else 1.05 -. (wet_ -. 0.8) *. 2.0 end end
+    Math.max_float(0.5, soil_ *. (0.9 +. 0.28 *. Math.min_float(1.0, sun)))
+  end
+  doc "How muddy this wetness is: 0 up to 0.75, then up to 1 when flooded."
+  fn mud(wet_ : Float) : Float do Math.max_float(0.0, (wet_ -. 0.75) *. 4.0) end
+  doc "How ready to burn what grows on soil this wet is: 1 on dust, nearly 0 when flooded."
+  fn dryness(wet_ : Float) : Float do Math.max_float(0.05, 1.0 -. wet_ *. 1.05) end
+  doc "The soil in a word."
+  fn word(wet_ : Float) : String do if wet_ < 0.12 do "parched" else if wet_ < 0.35 do "dry" else if wet_ < 0.8 do "good" else if wet_ < 0.93 do "sodden" else "flooded" end end end end end
+end
