@@ -11,8 +11,8 @@ OUT="${TMPDIR:-/tmp}/strata-audio.$$"; mkdir -p "$OUT" test/golden-audio native/
 trap 'rm -rf "$OUT"' EXIT
 LISTEN="${TMPDIR:-/tmp}/strata-audio-listen"
 
-cc -O2 -Wall -Wextra -Inative -o native/tests/bin/fp_diff native/tests/fp_diff.c || exit 1
-cc -O2 -Wall -Wextra -Inative -o native/tests/bin/wav_fp native/tests/wav_fp.c || exit 1
+cc -O2 -Wall -Wextra -Inative -o native/tests/bin/fp_diff native/tests/fp_diff.c -lm || exit 1
+cc -O2 -Wall -Wextra -Inative -o native/tests/bin/wav_fp native/tests/wav_fp.c -lm || exit 1
 (cd soundcheck && forge build --release > "$OUT/build.log" 2>&1) || { echo "FAIL: soundcheck build"; tail -20 "$OUT/build.log"; exit 1; }
 SC=soundcheck/.march/build/release/soundcheck
 

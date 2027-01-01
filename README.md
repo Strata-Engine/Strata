@@ -40,7 +40,7 @@ browser through Strata's WebAssembly build:
 
 ## Getting started
 
-**March.** Strata builds with March `main` at `be04b77ff` (0.9.0 development).
+**March.** Strata builds with March `main` at `3b727461b` (0.10.0 development).
 Build March from a git worktree at `~/code/march-main` with `dune build`, or
 point `STRATA_MARCH_HOME` at another built checkout. Then, in each shell:
 

@@ -37,28 +37,30 @@ static Array *allocate(int64_t length, int64_t kind, size_t width) {
 }
 
 /* Bytes copied because a set found its array shared. Hosts read it to catch
- * a per-element copy in a hot loop. */
+ * a per-element copy in a hot loop. Only the sets in this file count, so it
+ * stays 0 for an array type whose operations come from March's runtime. */
 uint64_t native_arr_copied_bytes;
 
 /* March's freestanding runtime supplies the Int and Float arrays, user panic,
- * the 128-bit multiply and Float boxes itself since March #1372. These
+ * the 128-bit multiply and Float boxes itself since March #1372, and every
+ * other array here since it began to include march_arrays.h. All of these
  * definitions are weak, so a runtime that has them wins and one that predates
- * them links these instead. The I32, U8 and F32 arrays are Strata's alone. */
+ * them links these instead. */
 #define SHARED __attribute__((weak))
 
-#define ARRAY_OPS(name, type, value_type, kind, linkage)                                   \
-    linkage Array *native_##name##_arr_make(int64_t len, value_type value) {       \
+#define ARRAY_OPS(name, type, value_type, kind)                                   \
+    SHARED Array *native_##name##_arr_make(int64_t len, value_type value) {       \
         Array *a = allocate(len, kind, sizeof(type));                          \
         type *data = (type *)(a + 1);                                          \
         for (int64_t i = 0; i < len; i++) data[i] = (type)value;                 \
         return a;                                                             \
     }                                                                         \
-    linkage int64_t native_##name##_arr_length(const Array *a) { return a->length; } \
-    linkage value_type native_##name##_arr_get(const Array *a, int64_t i) {        \
+    SHARED int64_t native_##name##_arr_length(const Array *a) { return a->length; } \
+    SHARED value_type native_##name##_arr_get(const Array *a, int64_t i) {        \
         if (i < 0 || i >= a->length) __builtin_trap();                           \
         return ((const type *)(a + 1))[i];                                     \
     }                                                                         \
-    linkage Array *native_##name##_arr_set(Array *a, int64_t i, value_type value) {  \
+    SHARED Array *native_##name##_arr_set(Array *a, int64_t i, value_type value) {  \
         if (i < 0 || i >= a->length) __builtin_trap();                           \
         if (a->refs != 1) {                                                    \
             Array *copy = allocate(a->length, kind, sizeof(type));              \
@@ -71,13 +73,13 @@ uint64_t native_arr_copied_bytes;
         return a;                                                             \
     }
 
-ARRAY_OPS(int, int64_t, int64_t, 0, SHARED)
-ARRAY_OPS(float, double, double, 1, SHARED)
-ARRAY_OPS(i32, int32_t, int64_t, 3, )
-ARRAY_OPS(u8, uint8_t, int64_t, 4, )
-ARRAY_OPS(f32, float, double, 2, )
+ARRAY_OPS(int, int64_t, int64_t, 0)
+ARRAY_OPS(float, double, double, 1)
+ARRAY_OPS(i32, int32_t, int64_t, 3)
+ARRAY_OPS(u8, uint8_t, int64_t, 4)
+ARRAY_OPS(f32, float, double, 2)
 
-int64_t native_int_arr_sum(const Array *a) {
+SHARED int64_t native_int_arr_sum(const Array *a) {
     const int64_t *data = (const int64_t *)(a + 1);
     int64_t total = 0;
     for (int64_t i = 0; i < a->length; i++) total += data[i];
@@ -129,7 +131,7 @@ static const void *list_field(const void *cell, size_t offset) {
 }
 static int is_cons(const void *cell) { return *(const int32_t *)((const char *)cell + 8) == 1; }
 
-Array *native_f32_arr_from_list(const void *list) {
+SHARED Array *native_f32_arr_from_list(const void *list) {
     int64_t length = 0;
     for (const void *cell = list; is_cons(cell); cell = list_field(cell, 24)) length++;
     Array *a = allocate(length, 2, sizeof(float));

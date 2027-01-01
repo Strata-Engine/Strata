@@ -55,9 +55,8 @@ let shown = Strata.Render.draw(1.0)                           -- each figure 1.0
 Answers (marks, sockets, hits) never depend on the camera: a query poses
 a stale figure first. Give `view` every frame you draw, even one with no
 `update` (a 60 Hz update under a 120 Hz display): the renderer lists figures
-against the last view given. A hit ray every frame, as above, poses every
-figure the update skipped, which gives back culling's CPU saving until the
-kernel poses only the figures along the ray. `Strata.Anim.open` again
+against the last view given. A hit ray poses only the skipped figures it
+could reach, so one every frame, as above, is cheap. `Strata.Anim.open` again
 voids every rig and clip id (they start at 0 again; hand the new rigs to
 `Strata.Render.figures`, which re-uploads them), and figure ids start at 0
 again too, so drop every id held from the old world. `Strata.Anim.traced(a, fig, true)` puts up to 64

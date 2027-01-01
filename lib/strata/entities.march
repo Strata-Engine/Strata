@@ -314,17 +314,17 @@ mod Strata.Entities do
   -- field, `Strata.Stream.config_levels`) would overwrite the level-0 chunk at the same numbers, or drop it
   pfn fine_keys(ks : List(Strata.Coord.Key)) : List(Strata.Coord.Key) do List.filter(ks, fn k -> Strata.Coord.level(k) == 0) end
 
-  doc "Bring the kernel's copy of the blocks up to date with [s]: each level-0 chunk loaded or edited since the last call is sent, each level-0 chunk unloaded is dropped (`Strata.Stream.take_changed`); coarser chunks of a levelled stream never reach the kernel. The first call after `open` also sends the block table, from the stream's registry, and every chunk the stream holds loaded, the changed sets taken and set aside, so a world opened again on a stream already taken from holds exactly the loaded chunks. Call once a frame after `Strata.Stream.tick`."
+  doc "Bring the kernel's copy of the blocks up to date with [s]: each level-0 chunk loaded or edited since the last call is sent, each level-0 chunk unloaded is dropped (`Strata.Stream.take_changed_for`, as the reader \"entities\"); coarser chunks of a levelled stream never reach the kernel. The first call after `open` also sends the block table, from the stream's registry, and every chunk the stream holds loaded, the changed sets taken and set aside, so a world opened again on a stream already taken from holds exactly the loaded chunks. Call once a frame after `Strata.Stream.tick`."
   fn blocks(e : Entities, s : Strata.Stream.Stream needs capture) : ((Entities, Strata.Stream.Stream) needs capture) do
     if !e.en_live do (e, s)
     else if !e.en_table do
       let w = Strata.Stream.world(s)
       let e1 = with_table(e, Strata.World.registry(w))
       let held = Strata.Store.fold(Strata.World.chunks(w), 0, fn (n, k, c) -> if Strata.Coord.level(k) == 0 do n + send_chunk(k, c) else n end)
-      let (s1, changed, gone) = Strata.Stream.take_changed(s)
+      let (s1, changed, gone) = Strata.Stream.take_changed_for(s, "entities")
       after(held + List.length(changed) + List.length(gone), (e1, s1))
     else
-      let (s1, changed, gone) = Strata.Stream.take_changed(s)
+      let (s1, changed, gone) = Strata.Stream.take_changed_for(s, "entities")
       let held = send_go(Strata.Stream.world(s1), fine_keys(changed), 0) + drop_go(fine_keys(gone), 0)
       after(held, (e, s1))
     end end
@@ -529,8 +529,8 @@ mod Strata.Entities do
   end
 
   doc "A frame's entities, after `blocks`: `step` with [focus] and [dt], then their parts. Every part the step took away (an entity removed by the game since the last tick or in the step, or gone out of view) is freed: its figure removed, its body taken out of [p] (`Strata.Physics.remove`), its voices stopped with a 0.1 s fade. Then each body still held: one [p] no longer has (`Strata.Physics.exists` false: removed, or written into the world as blocks) is cleared and reported as event 7, and the entity, kept, gets no other until it has left view; a driven body is moved by `Strata.Physics.drive` against [w] at the entity's velocity for [dt] and the entity set at the swept box's centre; a dynamic body's centre of mass after the latest finished step (`Strata.Physics.position`) becomes the entity's position. Then every seen bodied entity without a body gets one, nearest a focus first, while the bodies held by entities number fewer than the budget given to `open`: a driven box (`Strata.Physics.add_driven`) centred on it, or its kind's grid (`Strata.Physics.add`) with the centre of mass on it, turned by its facing about +y; how many are left without one this tick is stat 7. A bodied entity without a body does not move (as a placed one). The game still steps physics itself (`Strata.Physics.begin` and `finish`). Every seen entity whose kind has a figure (`with_figure`) and has none yet gets one, nearest a focus first, made at its position turned by its facing about +y; when Strata.Anim is full the entity goes without (stat 10 + its kind counts each refusal) and is tried again next tick. Likewise each voice (`with_sound`), at pitch 1 and priority 1; a refused play is tried again next tick. Then every seen figure is placed at its entity's position and facing (one `Strata.Anim.place_many`) and every voice moved there. The game plays clips on a new figure itself (`figure` after event 3). Bodied entities move after `step` (in the bodies pass above), so the grid (`near`, `raycast`), touches and the seen switch see them where the previous tick left them."
-  fn tick(e : Entities, w : Strata.World.World, p : Strata.Physics.Physics, a : Strata.Anim.Anim, s : Strata.Sound.Sound,
-          focus : List((Float, Float, Float)), dt : Float) : (Entities, Strata.Physics.Physics, Strata.Anim.Anim, Strata.Sound.Sound) do
+  fn tick(e : Entities, w : Strata.World.World needs capture, p : Strata.Physics.Physics, a : Strata.Anim.Anim, s : Strata.Sound.Sound needs capture,
+          focus : List((Float, Float, Float)), dt : Float) : ((Entities, Strata.Physics.Physics, Strata.Anim.Anim, Strata.Sound.Sound) needs capture) do
     if !e.en_live do (e, p, a, s)
     else
       let e1 = step(e, focus, dt)
@@ -554,7 +554,7 @@ mod Strata.Entities do
   end
 
   doc "`close`, after freeing every part the entities hold and every part waiting on the release list, as `tick` frees them (`Strata.Anim.remove`, `Strata.Physics.remove`, `Strata.Sound.stop` with a 0.1 s fade)."
-  fn close_with(e : Entities, p : Strata.Physics.Physics, a : Strata.Anim.Anim, s : Strata.Sound.Sound) : (Entities, Strata.Physics.Physics, Strata.Anim.Anim, Strata.Sound.Sound) do
+  fn close_with(e : Entities, p : Strata.Physics.Physics, a : Strata.Anim.Anim, s : Strata.Sound.Sound needs capture) : ((Entities, Strata.Physics.Physics, Strata.Anim.Anim, Strata.Sound.Sound) needs capture) do
     if !e.en_live do (e, p, a, s)
     else
       let (p1, a1, s1) = release_every(p, a, s)
@@ -593,8 +593,8 @@ mod Strata.Entities do
   end
 
   doc "`restore`, freeing first every part the entities hold and every part waiting on the release list (as `tick` frees them when entities leave view). False, and nothing changed (no part freed), if the snapshot does not fit."
-  fn restore_with(e : Entities, s : Snapshot, p : Strata.Physics.Physics, a : Strata.Anim.Anim, snd : Strata.Sound.Sound)
-      : (Entities, Bool, Strata.Physics.Physics, Strata.Anim.Anim, Strata.Sound.Sound) do
+  fn restore_with(e : Entities, s : Snapshot, p : Strata.Physics.Physics, a : Strata.Anim.Anim, snd : Strata.Sound.Sound needs capture)
+      : ((Entities, Bool, Strata.Physics.Physics, Strata.Anim.Anim, Strata.Sound.Sound) needs capture) do
     if !e.en_live do (e, false, p, a, snd)
     else
       match s do

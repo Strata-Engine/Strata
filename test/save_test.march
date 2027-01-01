@@ -44,6 +44,27 @@ mod Strata.Test.Save do
     end
   end
   pfn there(path : String) : Bool do Authority.must(File.exists(path)) end
+  -- a lock is a link that leads nowhere, which File.exists does not see; an older Strata's is a file
+  pfn locked(dir : String) : Bool do
+    match Authority.must(File.read_link(dir ++ "/store.lock")) do
+      Ok(_) -> true
+      Err(_) -> there(dir ++ "/store.lock")
+    end
+  end
+  -- n opens of dir started together: how many got it, and how many were refused as open elsewhere
+  pfn rush(dir : String, n : Int) : (Int, Int) do
+    let ts = List.map(List.range(0, n), fn _i -> Authority.must(Task.async(fn () ->
+      match Sv.open(dir, world(), 1) do
+        Ok(_) -> "opened"
+        Err(e) -> e
+      end)))
+    List.fold_left(ts, (0, 0), fn (acc, t) -> match acc do (a, b) ->
+        match task_await(t) do
+          Ok(r) -> if r == "opened" do (a + 1, b) else if r == "open in another game" do (a, b + 1) else (a, b) end end
+          Err(_) -> (a, b)
+        end
+      end)
+  end
 
   pfn reg_with(r : Strata.Blocks.Registry, d : Strata.Blocks.Def) : Strata.Blocks.Registry do
     match Bsv.register(r, d) do
@@ -179,7 +200,7 @@ mod Strata.Test.Save do
       match opened(Sv.open(dir, world(), 3)) do
         Some(s) ->
           Test.assert_true(there(dir ++ "/store.bin"), "store.bin")
-          Test.assert_true(there(dir ++ "/store.lock"), "store.lock")
+          Test.assert_true(locked(dir), "store.lock")
           Test.assert_true(Authority.must(Dir.exists(dir ++ "/regions")), "regions/")
           Test.assert_true(Authority.must(Dir.exists(dir ++ "/players")), "players/")
           Test.assert_eq_str(Sv.dir(s), dir, "dir")
@@ -188,7 +209,7 @@ mod Strata.Test.Save do
           Test.assert_eq_int(d + f + x + a, 0, "stats all zero")
           Test.assert_true(ident_is(dir, 7, 1.0, 3 * 65536 + Strata.Terrain.generation_version()), "identity: the world's seed, scale and the combined version")
           Sv.close_unflushed(s)
-          Test.assert_false(there(dir ++ "/store.lock"), "close removes the lock")
+          Test.assert_false(locked(dir), "close removes the lock")
           Test.assert_true(there(dir ++ "/store.bin"), "and keeps the header")
         None -> Test.fail("opened")
       end
@@ -223,7 +244,7 @@ mod Strata.Test.Save do
       Test.assert_eq_str(refusal(Sv.open(dir, world_of(more, 7, 1.0), 1)), "different block registry", "one more block")
       Test.assert_eq_str(refusal(Sv.open(dir, world_of(reg(), 8, 1.0), 1)), "different seed", "seed + 1")
       Test.assert_eq_str(refusal(Sv.open(dir, world_of(reg(), 7, 0.1), 1)), "different voxel scale", "scale 0.1")
-      Test.assert_false(there(dir ++ "/store.lock"), "a refusal leaves no lock")
+      Test.assert_false(locked(dir), "a refusal leaves no lock")
       Test.assert_true(Option.is_some(opened(Sv.open(dir, world(), 1))), "the right world still opens")
       tidy(dir)
     end
@@ -236,7 +257,7 @@ mod Strata.Test.Save do
           Test.assert_true(Sv.write_atomic(path, flipped(b, 20)), "one byte flipped")
           Test.assert_eq_str(refusal(Sv.open(dir, world(), 1)), "damaged header", "refused")
           Test.assert_true(there(path ++ ".bad"), "store.bin.bad")
-          Test.assert_false(there(dir ++ "/store.lock"), "no lock")
+          Test.assert_false(locked(dir), "no lock")
           Test.assert_true(Option.is_none(Sv.identity(dir)), "no identity")
           Test.assert_false(Option.is_some(opened(Sv.open(dir, world(), 1))), "a folder with a set-aside header is not taken for a new store")
         None -> Test.fail("store.bin read")
@@ -251,7 +272,7 @@ mod Strata.Test.Save do
       Test.assert_eq_str(refusal(Sv.open(dir, world(), 1)), "no header", "refused")
       Test.assert_false(Authority.must(Dir.exists(dir ++ "/regions")), "no regions/ made")
       Test.assert_true(there(dir ++ "/draft.tmp"), "its .tmp file kept")
-      Test.assert_false(there(dir ++ "/store.lock"), "no lock")
+      Test.assert_false(locked(dir), "no lock")
       tidy(dir)
     end
     test "seams: a different generator version opens, and is recorded at the next header write" do
@@ -276,18 +297,42 @@ mod Strata.Test.Save do
       match opened(Sv.open(dir, world(), 1)) do
         Some(first) ->
           Test.assert_eq_str(refusal(Sv.open(dir, world(), 1)), "open in another game", "the second open refuses")
-          Test.assert_true(there(dir ++ "/store.lock"), "the first's lock is untouched")
+          Test.assert_true(locked(dir), "the first's lock is untouched")
           match opened(Sv.open_forcing(dir, world(), 1)) do
             Some(second) ->
               Sv.close_unflushed(first)
-              Test.assert_true(there(dir ++ "/store.lock"), "the first's close leaves the second's lock")
+              Test.assert_true(locked(dir), "the first's close leaves the second's lock")
               Test.assert_eq_str(refusal(Sv.open(dir, world(), 1)), "open in another game", "still held, by the second")
               Sv.close_unflushed(second)
-              Test.assert_false(there(dir ++ "/store.lock"), "the second's close removes it")
+              Test.assert_false(locked(dir), "the second's close removes it")
               Test.assert_true(Option.is_some(opened(Sv.open(dir, world(), 1))), "and the folder opens again")
             None -> Test.fail("open_forcing")
           end
         None -> Test.fail("first open")
+      end
+      tidy(dir)
+    end
+    test "opens of one folder at the same moment: one gets it, the rest are refused" do
+      let bad = List.fold_left(List.range(0, 40), 0, fn (acc, i) ->
+        let dir = scratch("rush" ++ int_to_string(i))
+        let _ready = if i % 2 == 0 do made(dir, 1) else false end
+        let (got, refused) = rush(dir, 8)
+        tidy(dir)
+        if got == 1 && refused == 7 do acc else acc + 1 end)
+      Test.assert_eq_int(bad, 0, "rounds of 8 opens, on a store and on no folder, that did not give one open and 7 refusals")
+    end
+    test "a refused header gives the lock back, and leaves another game's when forcing" do
+      let dir = scratch("refused")
+      Test.assert_true(made(dir, 1), "a store")
+      Test.assert_eq_str(refusal(Sv.open(dir, world_of(reg(), 8, 1.0), 1)), "different seed", "refused")
+      Test.assert_false(locked(dir), "the lock is given back")
+      match opened(Sv.open(dir, world(), 1)) do
+        Some(s) ->
+          Test.assert_eq_str(refusal(Sv.open_forcing(dir, world_of(reg(), 8, 1.0), 1)), "different seed", "forcing is refused too")
+          Test.assert_true(locked(dir), "the game that has it open keeps its lock")
+          Sv.close_unflushed(s)
+          Test.assert_false(locked(dir), "and closes as its own")
+        None -> Test.fail("opened")
       end
       tidy(dir)
     end
@@ -299,7 +344,7 @@ mod Strata.Test.Save do
       match opened(Sv.open_forcing(dir, world(), 1)) do
         Some(s) ->
           Sv.close_unflushed(s)
-          Test.assert_false(there(dir ++ "/store.lock"), "the taken-over lock is this store's, and close removes it")
+          Test.assert_false(locked(dir), "the taken-over lock is this store's, and close removes it")
         None -> Test.fail("open_forcing")
       end
       tidy(dir)
@@ -753,7 +798,7 @@ mod Strata.Test.Save do
           Test.assert_eq_int(Wsv.cache_size(Smv.world(st2)), 0, "nothing edited left in memory")
           Test.assert_true(region_files(dir) >= 6, "at least six region files")
           closed(s2, st2)
-          Test.assert_false(there(dir ++ "/store.lock"), "close leaves no lock")
+          Test.assert_false(locked(dir), "close leaves no lock")
           match loading(dir, world(), 1, 2, 1) do
             None -> Test.fail("opened again")
             Some((s3, st3)) ->
@@ -890,7 +935,7 @@ mod Strata.Test.Save do
           let b = chunk_hash(st1, 1, 0, 0)
           let c = chunk_hash(st1, 2, 0, 0)
           closed(s, st1)
-          Test.assert_false(there(dir ++ "/store.lock"), "close leaves no lock")
+          Test.assert_false(locked(dir), "close leaves no lock")
           Test.assert_eq_int(List.length(List.filter(names(dir), fn n -> string_ends_with(n, ".tmp"))) + List.length(List.filter(names(dir ++ "/regions"), fn n -> string_ends_with(n, ".tmp"))), 0, "and no .tmp")
           match loading(dir, Wsv.new(reg(), air(), 7, 1.0), 1, 2, 1) do
             None -> Test.fail("opened again")

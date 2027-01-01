@@ -27,6 +27,26 @@
 #include <stdint.h>
 #include <string.h>
 
+/* March compiles FFI sources with -Dfree=march_free_any and
+ * -Drealloc=march_realloc_any, so frees reach the allocator that owns the
+ * memory. libstdc++'s <stdlib.h> undefines both names and then says
+ * `using ::free`, which fails because only the renamed functions were
+ * declared. So: read <stdlib.h> with the names left alone, put March's
+ * macros back for ogt_vox, and declare what they expand to. */
+#pragma push_macro("free")
+#pragma push_macro("realloc")
+#undef free
+#undef realloc
+#include <stdlib.h>
+#pragma pop_macro("free")
+#pragma pop_macro("realloc")
+#ifdef free
+extern "C" void free(void *);
+#endif
+#ifdef realloc
+extern "C" void *realloc(void *, size_t);
+#endif
+
 /* A corrupt file must not take the host down: ogt_vox checks its input with
  * ogt_assert (plain assert by default, about 78 sites), and the header lets
  * that be replaced. A failed check marks the file bad and jumps back out of
