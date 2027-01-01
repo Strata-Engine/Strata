@@ -12,9 +12,12 @@
 --   164   from low over the lee's far end, looking back at the island
 --
 --   [ and ]   turn the swell 15 degrees      minus and equals   out and in
+--   X         one train or two behind the island      L   show which way the swell came
 --   W A S D   move over the sea              escape   quit
 --
 -- STRATA_SWELL_DEG=d   the way the swell runs, degrees from +x toward +z (default 0)
+-- STRATA_SEA_CROSS=0   one train, the first to arrive (Strata.Waves.solve_sea; default 1, solve_crossing)
+-- STRATA_SEA_LABELS=1  lay the labels over the sea: orange came by the island's left, purple by its right (Strata.Waves.crossing_labels)
 -- STRATA_SEA_WIDE=m    scene 163: how many metres the view spans (default 400)
 -- STRATA_SEA_AT=x,z    scene 163: what it looks down on, metres (default 200,0)
 -- With STRATA_FRAMES the sea is drawn at the fixed time of its last frame.
@@ -132,28 +135,52 @@ mod StrataViewer.Sea do
   -- the sea's height, crest to trough: the 60 m swell's
   pfn sea_m() : Float do 2.0067 end
 
-  doc "The scene's swell running [deg] degrees from +x toward +z."
-  fn swell(deg : Int) : Strata.Waves.Swell do
+  doc "The scene's swell running [deg] degrees from +x toward +z: both trains behind the island with [cross], or the first to arrive."
+  fn swell(deg : Int, cross : Bool) : Strata.Waves.Swell do
     let a = int_to_float(deg) *. 0.0174532925
-    Strata.Waves.solve_sea(depths(), grid_n(), grid_n(), grid_low(), grid_low(), grid_cell(), Math.cos(a), Math.sin(a), 60.0, sea_m())
+    if cross do Strata.Waves.solve_crossing(depths(), grid_n(), grid_n(), grid_low(), grid_low(), grid_cell(), Math.cos(a), Math.sin(a), 60.0, sea_m())
+    else Strata.Waves.solve_sea(depths(), grid_n(), grid_n(), grid_low(), grid_low(), grid_cell(), Math.cos(a), Math.sin(a), 60.0, sea_m()) end
   end
   -- the same swell in the tank: every length a tenth, and the waves faster by its root
   pfn in_tank(f : Strata.Waves.Swell) : Strata.Waves.Swell do
     { f with x0: f.x0 /. tank(), z0: f.z0 /. tank(), cell: f.cell /. tank(), omega: f.omega *. Math.sqrt(tank()) }
   end
-  pfn hand_over(deg : Int) : Unit do
+  -- The labels as strips laid over the water, one for each run of a label along every second row of the grid.
+  pfn strips(labels : NativeIntArr, row : Int, from : Int, x : Int, out : List(Strata.Overlay.Item)) : List(Strata.Overlay.Item) do
+    if row >= grid_n() do out else
+      let v = NativeArray.get_int(labels, from + row * grid_n())
+      let ends = if x >= grid_n() do true else NativeArray.get_int(labels, x + row * grid_n()) != v end
+      if !ends do strips(labels, row, from, x + 1, out)
+      else
+        let out = if v == 0 do out else Cons(strip(from, x, row, v), out) end
+        if x >= grid_n() do strips(labels, row + 2, 0, 1, out) else strips(labels, row, x, x + 1, out) end
+      end
+    end
+  end
+  pfn strip(x0 : Int, x1 : Int, row : Int, v : Int) : Strata.Overlay.Item do
+    let at = fn (i : Int) -> (grid_low() +. int_to_float(i) *. grid_cell()) /. tank()
+    let y = 0.1
+    Strata.Overlay.quad([(at(x0), y, at(row)), (at(x0), y, at(row + 2)), (at(x1), y, at(row)), (at(x1), y, at(row + 2))],
+      if v % 2 == 0 do (1.0, 0.45, 0.05, 0.45) else (0.55, 0.10, 0.85, 0.45) end, false)
+  end
+  pfn show_labels(deg : Int, shown : Bool) : Unit do
+    let a = int_to_float(deg) *. 0.0174532925
+    let items = if shown do strips(Strata.Waves.crossing_labels(depths(), grid_n(), grid_n(), grid_low(), grid_low(), grid_cell(), Math.cos(a), Math.sin(a), 60.0, sea_m()), 0, 0, 1, Nil) else Nil end
+    if Strata.Render.overlay(Strata.Overlay.add_all(Strata.Overlay.empty(), items)) do () else Authority.must(println("sea: too many labels to show")) end
+  end
+  pfn hand_over(deg : Int, cross : Bool) : Unit do
     let a = int_to_float(deg) *. 0.0174532925
     Strata.Ffi.Vk.set_sea(Math.cos(a), Math.sin(a), sea_m() /. tank(), 0.2)
     let t0 = Strata.Ffi.Vk.time()
-    let f = swell(deg)
+    let f = swell(deg, cross)
     let ms = Math.round((Strata.Ffi.Vk.time() -. t0) *. 1000.0)
-    if Strata.Render.set_sea_field(in_tank(f)) do Authority.must(println("sea: swell " ++ int_to_string(deg) ++ " degrees solved in " ++ float_to_string(ms) ++ " ms"))
+    if Strata.Render.set_sea_field(in_tank(f)) do Authority.must(println("sea: swell " ++ int_to_string(deg) ++ (if cross do " degrees, crossing, solved in " else " degrees solved in " end) ++ float_to_string(ms) ++ " ms"))
     else Authority.must(println("sea: the renderer refused the swell")) end
   end
 
   -- ── The run ──────────────────────────────────────────────────────────────
-  -- where the view looks from: the point looked down on, how many metres it spans, the swell's degrees, and the keys held last frame
-  type SeaView = { sv_x : Float, sv_z : Float, sv_wide : Float, sv_deg : Int, sv_held : Bool }
+  -- where the view looks from: the point looked down on, how many metres it spans, the swell's degrees, whether it crosses, whether its labels show, and whether a key was held last frame
+  type SeaView = { sv_x : Float, sv_z : Float, sv_wide : Float, sv_deg : Int, sv_cross : Bool, sv_labels : Bool, sv_held : Bool }
 
   pfn axis(plus : Int, minus : Int) : Float do
     (if Strata.Ffi.Vk.key(plus) do 1.0 else 0.0 end) -. (if Strata.Ffi.Vk.key(minus) do 1.0 else 0.0 end)
@@ -161,12 +188,16 @@ mod StrataViewer.Sea do
   pfn steer(v : SeaView, dt : Float) : SeaView do
     let turn = float_to_int(axis(93, 91)) * 15
     let zoom = 1.0 +. axis(45, 61) *. dt
-    let fresh = turn != 0 && !v.sv_held
+    let held = turn != 0 || Strata.Ffi.Vk.key(88) || Strata.Ffi.Vk.key(76)
+    let fresh = held && !v.sv_held
     let deg = if fresh do (v.sv_deg + turn + 360) % 360 else v.sv_deg end
-    if fresh do hand_over(deg) else () end
+    let cross = if fresh && Strata.Ffi.Vk.key(88) do !v.sv_cross else v.sv_cross end
+    let labels = if fresh && Strata.Ffi.Vk.key(76) do !v.sv_labels else v.sv_labels end
+    if deg != v.sv_deg || cross != v.sv_cross do hand_over(deg, cross) else () end
+    if labels != v.sv_labels || (labels && deg != v.sv_deg) do show_labels(deg, labels) else () end
     let wide = v.sv_wide *. zoom
     { v with sv_x: v.sv_x +. axis(68, 65) *. dt *. v.sv_wide *. 0.5, sv_z: v.sv_z +. axis(83, 87) *. dt *. v.sv_wide *. 0.5,
-      sv_wide: if wide < 60.0 do 60.0 else wide end, sv_deg: deg, sv_held: turn != 0 }
+      sv_wide: if wide < 60.0 do 60.0 else wide end, sv_deg: deg, sv_cross: cross, sv_labels: labels, sv_held: held }
   end
 
   pfn in_view(x : Float, y : Float, z : Float) : Strata.Math.Vec3.Vec3 do Sv3.new(x /. tank(), y /. tank(), z /. tank()) end
@@ -226,10 +257,14 @@ mod StrataViewer.Sea do
         Authority.must(println("sea: " ++ int_to_string(Strata.Stream.loaded_count(s2)) ++ " chunks, " ++ int_to_string(Strata.Ffi.Vk.live_quads()) ++ " quads"))
         Strata.Ffi.Vk.set_fog(300.0, 400.0)
         let deg = Authority.must(Env.get_int("STRATA_SWELL_DEG", 0))
-        hand_over(deg)
+        let cross = Authority.must(Env.get_int("STRATA_SEA_CROSS", 1)) != 0
+        let labels = Authority.must(Env.get_int("STRATA_SEA_LABELS", 0)) == 1
+        hand_over(deg, cross)
+        if labels do show_labels(deg, true) else () end
         let (x, z) = pair(Authority.must(Env.get("STRATA_SEA_AT", "")), 200.0, 0.0)
-        let v : SeaView = { sv_x: x, sv_z: z, sv_wide: int_to_float(Authority.must(Env.get_int("STRATA_SEA_WIDE", 400))), sv_deg: deg, sv_held: false }
+        let v : SeaView = { sv_x: x, sv_z: z, sv_wide: int_to_float(Authority.must(Env.get_int("STRATA_SEA_WIDE", 400))), sv_deg: deg, sv_cross: cross, sv_labels: labels, sv_held: false }
         sea_loop(scene, v, NativeArray.make_f32(16, 0.0), 0, frames, Strata.Ffi.Vk.time())
+        Authority.must(println("sea: done after " ++ int_to_string(frames) ++ " frames; gpu " ++ float_to_string(Math.round(Strata.Ffi.Vk.stat(3) *. 100.0) /. 100.0) ++ " ms; draw calls " ++ int_to_string(float_to_int(Strata.Ffi.Vk.stat(2)))))
     end
   end
 end

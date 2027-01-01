@@ -37,7 +37,7 @@ water; Ur is its first client.
 ## Rendering (Strata engine)
 
 - `Vk.set_sea_field(phase, amp, w, h, x0, z0, cell, omega, dx, dz)` (or `Strata.Render.set_sea_field(swell)`) uploads the field,
-  like the sea map.
+  like the sea map. `Vk.set_sea_fields` adds a second train.
 - `water.frag` replaces the swell layer's plane waves inside the field with
   the refracted swell, `A(x) · shaped(cos(Φ(x) − ωt))`, sampled bilinearly
   at the column centres. Outside the field it falls back to the plane wave.
@@ -64,5 +64,5 @@ water; Ur is its first client.
 
 - **Crossing seas in the lee:** a second arrival around each island's other
   flank (fast marching keeps only the first), for the lattice behind
-  islands.
-- A viewer scene for experimenting with the model.
+  islands. Built: `2026-12-31-crossing-waves-design.md`.
+- A viewer scene for experimenting with the model. Built: scenes 163 and 164.
