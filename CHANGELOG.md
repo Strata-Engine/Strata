@@ -5,6 +5,11 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Seven strategy plugins, and a game on them.** `strata_tech`, `strata_land`,
+`strata_command`, `strata_army`, `strata_creature`, `strata_faith` and
+`strata_towns`, each usable alone. `games/leviathan` is a god game built from
+all seven; `docs/2027-01-01-leviathan-design.md` says how they meet.
+
 Built and tested with March `main` at `3b727461b` (0.10.0 development).
 
 **Capture sets.** March now rejects passing a record that holds functions with

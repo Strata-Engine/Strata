@@ -611,3 +611,16 @@ A parameter named `sig` ends the parse of the whole module: the error is
 "This `mod` has no matching `end`", with "I only noticed at `sig`" under it
 from `march --check` and nothing about it from `forge test`. Workaround:
 another name.
+
+## S59: a record built in an untyped lambda holds garbage in its float fields
+
+On March `3b727461b`, compiled code. With `type Cu = { cu_p : Int, cu_x : Float }`
+and `let mk = fn (p, a) -> { cu_p: p, cu_x: a }`, `mk(1, 3.5).cu_x` reads
+2.6e-311: the bits of the boxed float's address, not the float. Int fields are
+right. It type checks and nothing warns. Found because every sound in
+`games/leviathan` played at gain 0. Workaround: a private function with its
+parameter types written.
+
+## S60: `send` cannot be a function name
+
+It is a keyword. Workaround: another name.
