@@ -93,6 +93,11 @@ is saved with the rest. The `shapes` section is now version 2: version 1 still
 loads, and older builds refuse version 2. A game that does not call these pays
 nothing.
 
+**Traced figures have their whole shape.** The shapes the rays see of a
+figure's parts were read 32 bytes off, so small parts such as arms had holes
+in mirrors, shadows and glow, and mirrored voxels could take a neighbour's
+colour. They are now read right; scenes with traced figures look different.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,

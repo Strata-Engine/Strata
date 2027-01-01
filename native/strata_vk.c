@@ -1964,7 +1964,7 @@ int64_t sv_rig_shape(int64_t rig, int64_t part, void *bytes, int64_t n, int64_t 
     if (sx < 1 || sy < 1 || sz < 1 || sx > 128 || sy > 128 || sz > 128 || n < sx * sy * sz) return 0;
     struct FigShape *sh = &fg.shape[rig * SV_FIG_PARTS + part];
     uint32_t words = 0, first = 0;
-    if (!put_shape((const uint8_t *)bytes, sx, sy, sz, &first, &words)) { g.refused++; return 0; }
+    if (narr_len(bytes) < n || !put_shape(narr_data(bytes), sx, sy, sz, &first, &words)) { g.refused++; return 0; }
     if (sh->shaped) sa_release(&g_bbytes, (SaRange){ sh->first, sh->nwords }, g.frame_no);
     sh->first = first; sh->nwords = words; sh->dims[0] = (int32_t)sx; sh->dims[1] = (int32_t)sy; sh->dims[2] = (int32_t)sz;
     sh->shaped = 1;
