@@ -184,6 +184,20 @@ way to the land (`trails.march`). It is blue until it looks like a shape, then
 gold. It falls on the land if the miracle works, and goes red and comes apart
 if not.
 
+## The HUD
+
+- `hud.march` says what is on each card, as rows of faces (`FcFace`): a chip that
+  only tells, a button, a slot, a bar, a name on cloth, a tech. `tip` says what
+  each control is; a test fails if one has nothing to say.
+- `faces.march` turns the cards into layers for `Strata.Gui`, and then draws each
+  face where the toolkit laid it out.
+- `icons.march` holds the icons, 12 by 12, as rows of letters. They go to the
+  renderer as one image when the game starts.
+- `style.march` draws the carved panels.
+
+Red words on a slot mean the thing cannot be paid for; faint ones, that it is not
+known yet.
+
 ## Faith
 
 Faith is a village's good, like food and wood. There is no pool that belongs to

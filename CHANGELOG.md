@@ -5,6 +5,10 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Leviathan has a new HUD.** Carved cards with painted icons, bars for what
+fills up, a tray of miracles that shows each one's sign, a tree of techs by age,
+and an explanation of every control under the pointer.
+
 **Faith is kept in villages.** `StrataFaith` has no mana any more: each town
 makes, stores and spends its own faith (`faith`, `spend`, `makes`, and `give` to
 a town). `TwPerks` has `px_pray`, how much worship is wanted. Leviathan's saves
