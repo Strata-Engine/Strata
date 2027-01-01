@@ -23,7 +23,10 @@ mod Leviathan.Realm do
   alias StrataWeather.Soil as RmD
   alias StrataWeather.Fire as RmF
   alias Leviathan.Skies as RmX
-  alias Leviathan.Fireball as RmB2
+  alias Leviathan.Loose as RmL
+  alias Leviathan.Look as RmO
+  alias StrataHand.Flight as RmH
+  alias StrataTowns.Held as RmP
 
   type RmGod = { go_id : Int, go_people : Int, go_nature : Int, go_out : Bool, go_study : StrataTech.Study.TcState, go_perks : StrataTowns.TwPerks }
   type RmHold = { ho_town : Int, ho_side : Int, ho_time : Float }
@@ -35,8 +38,10 @@ mod Leviathan.Realm do
                  rm_sky : StrataWeather.Sky.WeSky, rm_soil : StrataWeather.Soil.WeSoil, rm_fires : StrataWeather.Fire.WeFires, rm_crops : List((Int, Float)), rm_shows : List(RmShow),
                  -- the people of each village, by its id: theirs whoever rules it
                  rm_peoples : List((Int, Int)),
-                 -- the fireballs in the air
-                 rm_balls : List(Leviathan.Fireball.FbBall) }
+                 -- what is in the air: fireballs, and what a hand has thrown
+                 rm_balls : List(Leviathan.Loose.LoThing),
+                 -- what is in the player's hand
+                 rm_held : Option(Leviathan.Loose.LoThing) }
   -- what there is to show
   type RmShow = RsLand(List(StrataLand.Ground.LdChange)) | RsNode(StrataLand.Nodes.LdNode, Bool) | RsPlace(StrataTowns.TwPlace, Float) | RsBurst(Int, Float, Float, Float) | RsShot(Int, Float, Float, Float, Float) | RsSay(Int, String) | RsRoar(Int)
 
@@ -53,7 +58,7 @@ mod Leviathan.Realm do
     let r0 = { rm_seed: seed, rm_half: RmG.half(g0), rm_land: g0, rm_ways: RmW.make(g0), rm_nodes: ns, rm_towns: StrataTowns.start(RmR.buildings(), 1000000, seed), rm_army: RmA.field(RmR.soldiers(), seed),
       rm_faith: StrataFaith.start(gods), rm_minds: Nil, rm_gods: List.map(List.range(0, gods), fn i -> { go_id: i, go_people: 0, go_nature: RmR.nature(i, seed), go_out: false, go_study: RmS.start(), go_perks: StrataTowns.plain() }),
       rm_tree: RmR.tree(), rm_next: 200000, rm_time: 0.0, rm_tick: 0, rm_won: -2, rm_holds: Nil, rm_due: Nil,
-      rm_sky: RmY.sky(seed, 110.0), rm_soil: RmD.soil(RmG.half(g0), 0.5, fn (x, z) -> watery(g0, x, z)), rm_fires: RmF.none(seed), rm_crops: Nil, rm_shows: Nil, rm_peoples: Nil, rm_balls: Nil }
+      rm_sky: RmY.sky(seed, 110.0), rm_soil: RmD.soil(RmG.half(g0), 0.5, fn (x, z) -> watery(g0, x, z)), rm_fires: RmF.none(seed), rm_crops: Nil, rm_shows: Nil, rm_peoples: Nil, rm_balls: Nil, rm_held: None }
     let homes = far_apart(g0.gd_sites, gods)
     let others = List.filter(g0.gd_sites, fn s -> !List.any(homes, fn h -> same_spot(h, s)))
     let lived = List.zip(others, RmU.by_land(List.map(others, fn p -> match p do (x, z) -> land_about(g0, ns, x, z) end)))
@@ -276,7 +281,7 @@ mod Leviathan.Realm do
     let why = bars(r, g, 14, x, z)
     if why != "" do (r, why)
     else match StrataFaith.work(r.rm_faith, g, RmR.miracle(14), x, z) do
-      (f, evs) -> (faith_events(show({ r with rm_faith: f, rm_balls: Cons(RmB2.thrown(g, x, y, z, vx, vz), r.rm_balls) }, RsShot(21, x, z, x, z)), evs), "")
+      (f, evs) -> (faith_events(show({ r with rm_faith: f, rm_balls: Cons(RmL.fireball(g, RmH.thrown(x, y, z, vx, vz)), r.rm_balls) }, RsShot(21, x, z, x, z)), evs), "")
     end end
   end
   -- a god without a hand on the land lobs one from over its nearest village
@@ -286,40 +291,58 @@ mod Leviathan.Realm do
       Cons(t, _) -> (t.tw_x, t.tw_z)
       Nil -> (x +. 20.0, z +. 20.0)
     end
-    match from do (fx, fz) -> { r with rm_balls: Cons(RmB2.lobbed(g, fx, RmG.y_at(r.rm_land, fx, fz) +. 14.0, fz, x, RmG.y_at(r.rm_land, x, z), z), r.rm_balls) } end
+    match from do (fx, fz) -> { r with rm_balls: Cons(RmL.fireball(g, RmH.lobbed(RmL.feel(0), fx, RmG.y_at(r.rm_land, fx, fz) +. 14.0, fz, x, RmG.y_at(r.rm_land, x, z), z)), r.rm_balls) } end
   end
-  pfn step_balls(r : Realm, dt : Float) : Realm do
+  pfn step_balls(r0 : Realm, dt : Float) : Realm do
+    let r = step_held(r0)
     if List.is_empty(r.rm_balls) do r
-    else List.fold_left(r.rm_balls, { r with rm_balls: Nil }, fn (a, b) -> fly(a, b, dt /. 5.0, 5)) end
+    else List.fold_left(r.rm_balls, { r with rm_balls: Nil }, fn (a, t) -> if t.lo_body.hb_rolls do roll(a, t, dt /. 5.0, 5) else fly(a, caught(a, t), dt /. 5.0, 5) end) end
   end
-  -- a ball through a step, a little at a time, so that it cannot pass through a wall
-  pfn fly(r : Realm, b0 : Leviathan.Fireball.FbBall, dt : Float, left : Int) : Realm do
-    if left <= 0 do { r with rm_balls: Cons(b0, r.rm_balls) }
+  -- a thing through a step, a little at a time, so that it cannot pass through a wall
+  pfn fly(r : Realm, t0 : Leviathan.Loose.LoThing, dt : Float, left : Int) : Realm do
+    if left <= 0 do aloft(r, t0)
     else
-      let b = RmB2.flown(b0, dt)
-      let y = Math.max_float(RmG.y_at(r.rm_land, b.fb_x, b.fb_z), RmG.sea_y(r.rm_land))
-      if b.fb_y > y +. 12.0 && b.fb_age < 15.0 do fly(r, b, dt, left - 1)
-      else if stopped(r, b, y) || b.fb_age >= 15.0 do bursts(r, b)
-      else if b.fb_y > y +. 0.7 do fly(r, b, dt, left - 1)
-      -- water puts it out
-      else if !RmG.dry(r.rm_land, b.fb_x, b.fb_z) do show(r, RsBurst(28, b.fb_x, b.fb_z, 3.0))
-      else match RmB2.skipped(b, y +. 0.75) do
-        Some(b1) -> fly(show(kindled(r, b.fb_x, b.fb_z, b.fb_god, 1), RsBurst(29, b.fb_x, b.fb_z, 1.5)), b1, dt, left - 1)
-        None -> bursts(r, b)
+      let t = RmL.flown(t0, dt)
+      let b = t.lo_body
+      let y = top_at(r, b.hb_x, b.hb_z)
+      let up = RmL.sits(t.lo_what)
+      if b.hb_y > y +. 12.0 && b.hb_age < 15.0 do fly(r, t, dt, left - 1)
+      else if stopped(r, t, y) || b.hb_age >= 15.0 do match struck(r, t) do
+        (r1, Some(t1)) -> fly(r1, t1, dt, left - 1)
+        (r1, None) -> r1
+      end
+      else if b.hb_y > y +. up do fly(r, t, dt, left - 1)
+      else if !RmG.dry(r.rm_land, b.hb_x, b.hb_z) do drowned(r, t)
+      else match (RmH.hopped(RmL.feel(t.lo_what), b, y +. up +. 0.05), RmH.rolling(RmL.feel(t.lo_what), b, y +. up)) do
+        (Some(b1), _) -> match touched(r, t) do
+          (r1, Some(t1)) -> fly(r1, { t1 with lo_body: b1 }, dt, left - 1)
+          (r1, None) -> r1
+        end
+        (_, Some(b1)) -> match touched(r, t) do
+          (r1, Some(t1)) -> roll(r1, { t1 with lo_body: b1 }, dt, left - 1)
+          (r1, None) -> r1
+        end
+        _ -> landed(r, t)
       end end end end end
     end
   end
-  -- is it in a building, or a leviathan that is not its god's?
-  pfn stopped(r : Realm, b : Leviathan.Fireball.FbBall, y : Float) : Bool do
-    List.any(r.rm_towns.ts_places, fn p -> p.tp_born && p.tp_kind != 2 && p.tp_kind < 11 && b.fb_y < y +. 5.0 && Math.abs(p.tp_x -. b.fb_x) < p.tp_w *. 0.5 && Math.abs(p.tp_z -. b.fb_z) < p.tp_d *. 0.5)
-      || List.any(r.rm_minds, fn c -> c.cr_side != b.fb_god && b.fb_y < y +. 3.0 +. 9.0 *. c.cr_size && hypot(c.cr_x -. b.fb_x, c.cr_z -. b.fb_z) < RmC.reach(c) *. 0.7)
+  pfn aloft(r : Realm, t : Leviathan.Loose.LoThing) : Realm do
+    { r with rm_balls: Cons(t, r.rm_balls), rm_towns: if t.lo_what == 3 do RmP.carry(r.rm_towns, t.lo_id, t.lo_body.hb_x, t.lo_body.hb_z) else r.rm_towns end }
   end
-  pfn bursts(r : Realm, b : Leviathan.Fireball.FbBall) : Realm do
-    let x = b.fb_x
-    let z = b.fb_z
+  pfn top_at(r : Realm, x : Float, z : Float) : Float do Math.max_float(RmG.y_at(r.rm_land, x, z), RmG.sea_y(r.rm_land)) end
+  -- is it in a building, or a leviathan that is not its god's? A boulder or a tree knows no friends
+  pfn stopped(r : Realm, t : Leviathan.Loose.LoThing, y : Float) : Bool do
+    let b = t.lo_body
+    List.any(r.rm_towns.ts_places, fn p -> p.tp_born && p.tp_kind != 2 && p.tp_kind < 11 && b.hb_y < y +. 5.0 && Math.abs(p.tp_x -. b.hb_x) < p.tp_w *. 0.5 && Math.abs(p.tp_z -. b.hb_z) < p.tp_d *. 0.5)
+      || List.any(r.rm_minds, fn c -> (c.cr_side != t.lo_god || t.lo_what > 0) && b.hb_y < y +. 3.0 +. 9.0 *. c.cr_size && hypot(c.cr_x -. b.hb_x, c.cr_z -. b.hb_z) < RmC.reach(c) *. 0.7)
+  end
+  pfn bursts(r : Realm, t : Leviathan.Loose.LoThing) : Realm do
+    let x = t.lo_body.hb_x
+    let z = t.lo_body.hb_z
     let r1 = if crowded(r, x, z, 4.0) || !RmG.dry(r.rm_land, x, z) do r else mould(r, RmG.crater(r.rm_land, x, z, 3.0, 1.0), x, z, 2.0) end
-    show(kindled(strike(r1, b.fb_god, x, z, 6.0, 110.0, 5.0, 1.3), x, z, b.fb_god, 3), RsBurst(27, x, z, 6.0))
+    show(kindled(strike(r1, t.lo_god, x, z, 6.0, 110.0, 5.0, 1.3), x, z, t.lo_god, 3), RsBurst(27, x, z, 6.0))
   end
+
   pfn sprout(r : Realm, x : Float, z : Float, i : Int) : Realm do
     let h = Strata.Seed.cell(r.rm_seed, 509, r.rm_tick, i, 0)
     let a = int_to_float(i) *. 2.4
@@ -356,7 +379,7 @@ mod Leviathan.Realm do
   fn strike(r : Realm, g : Int, x : Float, z : Float, rad : Float, harm : Float, push : Float, walls : Float) : Realm do
     let r1 = match RmA.blast(r.rm_army, x, z, rad, harm, push, fn u -> u.au_side != g) do (f, evs) -> army_events({ r with rm_army: f }, evs) end
     let near_ = List.filter(r1.rm_towns.ts_towns, fn t -> t.tw_side != g && hypot(t.tw_x -. x, t.tw_z -. z) < rad +. 90.0)
-    let folk = List.flat_map(near_, fn t -> List.filter_map(t.tw_people, fn p -> if hypot(p.pe_x -. x, p.pe_z -. z) < rad do Some(p.pe_id) else None end))
+    let folk = List.flat_map(near_, fn t -> List.filter_map(t.tw_people, fn p -> if !RmP.held(p) && hypot(p.pe_x -. x, p.pe_z -. z) < rad do Some(p.pe_id) else None end))
     let r2 = List.fold_left(folk, r1, fn (a, id) -> match StrataTowns.hurt(a.rm_towns, id, harm) do (ts, evs) -> town_events({ a with rm_towns: ts }, evs) end)
     let homes = List.filter(r2.rm_towns.ts_places, fn p -> side_of_town(r2, p.tp_town) != g && Math.abs(p.tp_x -. x) < rad +. p.tp_w *. 0.4 && Math.abs(p.tp_z -. z) < rad +. p.tp_d *. 0.4)
     let r3 = List.fold_left(homes, r2, fn (a, p) -> wreck(a, p.tp_id, harm *. walls))
@@ -455,7 +478,7 @@ mod Leviathan.Realm do
   doc "What soldiers may fight besides each other: buildings, people and leviathans, as the army plugin's marks."
   fn marks(r : Realm) : List(StrataArmy.Field.ArMark) do
     let places = List.map(r.rm_towns.ts_places, fn p -> { am_id: p.tp_id, am_side: side_of_town(r, p.tp_town), am_x: p.tp_x, am_z: p.tp_z, am_r: (if is_wall(p.tp_kind) do 2.0 else Math.max_float(p.tp_w, p.tp_d) *. 0.5 end), am_armour: 2.0, am_tags: ["building"], am_worth: (if p.tp_kind >= 8 do 0.0 else 0.15 end) })
-    let folk = List.flat_map(r.rm_towns.ts_towns, fn t -> List.map(t.tw_people, fn p -> { am_id: p.pe_id, am_side: t.tw_side, am_x: p.pe_x, am_z: p.pe_z, am_r: 0.4, am_armour: 0.0, am_tags: ["folk"], am_worth: 0.4 }))
+    let folk = List.flat_map(r.rm_towns.ts_towns, fn t -> List.map(List.filter(t.tw_people, fn p -> !RmP.held(p)), fn p -> { am_id: p.pe_id, am_side: t.tw_side, am_x: p.pe_x, am_z: p.pe_z, am_r: 0.4, am_armour: 0.0, am_tags: ["folk"], am_worth: 0.4 }))
     let beasts = List.filter_map(r.rm_minds, fn c -> if RmC.down(c) do None else Some({ am_id: c.cr_id, am_side: c.cr_side, am_x: c.cr_x, am_z: c.cr_z, am_r: RmC.reach(c), am_armour: (if c.cr_body == 2 do 4.0 else 2.0 end), am_tags: ["giant"], am_worth: 0.8 }) end)
     List.append(beasts, List.append(folk, places))
   end
@@ -870,7 +893,7 @@ mod Leviathan.Realm do
     let places = List.filter_map(r.rm_towns.ts_places, fn p -> if p.tp_id == c.cr_at || p.tp_kind < 8 && near_(p.tp_x, p.tp_z, 170.0) do Some({ cs_id: p.tp_id, cs_kind: (if p.tp_kind == 0 do 1 else 3 end), cs_side: side_of_town(r, p.tp_town), cs_x: p.tp_x, cs_z: p.tp_z, cs_r: p.tp_w *. 0.5 }) else None end)
     -- an enemy's store is a building to it
     let stores = List.filter_map(places, fn s -> if s.cs_kind == 1 && s.cs_side != c.cr_side do Some({ s with cs_kind: 3 }) else Some(s) end)
-    let folk = List.flat_map(r.rm_towns.ts_towns, fn t -> if !near_(t.tw_x, t.tw_z, 190.0) do Nil else List.map(t.tw_people, fn p -> { cs_id: p.pe_id, cs_kind: 2, cs_side: t.tw_side, cs_x: p.pe_x, cs_z: p.pe_z, cs_r: 0.4 }) end)
+    let folk = List.flat_map(r.rm_towns.ts_towns, fn t -> if !near_(t.tw_x, t.tw_z, 190.0) do Nil else List.map(List.filter(t.tw_people, fn p -> !RmP.held(p)), fn p -> { cs_id: p.pe_id, cs_kind: 2, cs_side: t.tw_side, cs_x: p.pe_x, cs_z: p.pe_z, cs_r: 0.4 }) end)
     let units = List.filter_map(r.rm_army.af_units, fn u -> if foes(c.cr_side, u.au_side) && near_(u.au_x, u.au_z, 90.0) do Some({ cs_id: u.au_id, cs_kind: 4, cs_side: u.au_side, cs_x: u.au_x, cs_z: u.au_z, cs_r: 0.5 }) else None end)
     let beasts = List.filter_map(r.rm_minds, fn o -> if o.cr_id != c.cr_id && !RmC.down(o) do Some({ cs_id: o.cr_id, cs_kind: 5, cs_side: o.cr_side, cs_x: o.cr_x, cs_z: o.cr_z, cs_r: RmC.reach(o) }) else None end)
     List.append(trees, List.append(stores, List.append(folk, List.append(units, beasts))))
@@ -943,6 +966,265 @@ mod Leviathan.Realm do
       -- eaten alive: all who see it are afraid, and the god is feared a little more
       (ts, evs) -> wonder(town_events({ r with rm_towns: ts }, evs), c.cr_side, "terror", c.cr_x, c.cr_z, 40.0, 7.0)
     end end end
+  end
+
+  -- ── The hand ─────────────────────────────────────────────────────────────
+  -- The player's hand takes trees (2), boulders (1) and people (3), one at a
+  -- time, and puts them down or throws them. What is held or thrown has left
+  -- the land: a tree and a boulder are no node then, and a person is in
+  -- their own town still, at a task of their own (StrataTowns.Held).
+
+  -- the thing held, and a hand that is empty
+  pfn with_held(r : Realm, t : Option(Leviathan.Loose.LoThing)) : Realm do { r with rm_held: t } end
+  doc "Why god [g] cannot pick something up at (x, z): \"\" when it can."
+  fn beyond(r : Realm, g : Int, x : Float, z : Float) : String do
+    if Option.is_some(r.rm_held) do "your hand is full" else if !StrataFaith.reaches(r.rm_faith, g, x, z) do "that is beyond your influence" else "" end end
+  end
+  doc "God [g] picks up a tree or a boulder; and \"\", or why not."
+  fn lift_node(r : Realm, g : Int, n0 : StrataLand.Nodes.LdNode) : (Realm, String) do
+    match RmN.now(r.rm_nodes, n0) do
+      None -> (r, "it is gone")
+      Some(n) ->
+        let why = if n.nd_kind > 1 do "it has no hold" else beyond(r, g, n.nd_x, n.nd_z) end
+        let what = if n.nd_kind == 1 do 1 else 2 end
+        if why != "" do (r, why)
+        else
+          let t = RmL.taken(what, n.nd_id, g, if what == 1 do n.nd_look else RmO.shape_of(r.rm_land, n) end, n.nd_left, n.nd_x, top_at(r, n.nd_x, n.nd_z) +. RmL.lifted(what), n.nd_z)
+          (with_held(show(clear_nodes(r, [n]), RsBurst(33, n.nd_x, n.nd_z, 2.0)), Some(t)), "")
+        end
+    end
+  end
+  doc "God [g] picks up one of the people; and \"\", or why not."
+  fn lift_person(r : Realm, g : Int, id : Int) : (Realm, String) do
+    match RmP.find(r.rm_towns, id) do
+      None -> (r, "they are gone")
+      Some((_, p)) ->
+        let why = if RmP.held(p) do "they are in the air" else beyond(r, g, p.pe_x, p.pe_z) end
+        if why != "" do (r, why)
+        else (with_held({ r with rm_towns: RmP.lift(r.rm_towns, id) }, Some(RmL.taken(3, id, g, p.pe_look, 0.0, p.pe_x, top_at(r, p.pe_x, p.pe_z) +. RmL.lifted(3), p.pe_z))), "") end
+    end
+  end
+  doc "The hand moved to be over (x, z). Past the edge of its god's influence what it holds stays behind."
+  fn carry(r : Realm, x : Float, z : Float) : Realm do
+    match r.rm_held do
+      None -> r
+      Some(t) -> if !StrataFaith.reaches(r.rm_faith, t.lo_god, x, z) do r
+        else
+          let t1 = { t with lo_body: RmH.still(x, top_at(r, x, z) +. RmL.lifted(t.lo_what), z) }
+          with_held(if t.lo_what == 3 do { r with rm_towns: RmP.carry(r.rm_towns, t.lo_id, x, z) } else r end, Some(t1))
+        end
+    end
+  end
+  doc "What the hand holds, thrown at a speed over the land."
+  fn toss(r : Realm, vx : Float, vz : Float) : Realm do
+    match r.rm_held do
+      None -> r
+      Some(t) ->
+        let b = t.lo_body
+        let t1 = { t with lo_body: RmH.thrown(b.hb_x, b.hb_y, b.hb_z, vx, vz) }
+        show({ with_held(r, None) with rm_balls: Cons(t1, r.rm_balls) }, RsShot(21, b.hb_x, b.hb_z, b.hb_x, b.hb_z))
+    end
+  end
+  doc "What the hand holds, put down gently where it is: a tree takes root, a boulder settles, and either gives its wood or ore at a store of the god's own. Someone put down by a field, a building that wants work, a tree or a rock sets to work there."
+  fn put_down(r : Realm) : Realm do
+    match r.rm_held do
+      None -> r
+      Some(t) ->
+        let r1 = with_held(r, None)
+        if t.lo_what == 3 do standing(r1, t.lo_id, t.lo_body.hb_x, t.lo_body.hb_z)
+        else match given(r1, t) do
+          Some(r2) -> r2
+          None -> if !RmG.dry(r.rm_land, t.lo_body.hb_x, t.lo_body.hb_z) do drowned(r1, t) else rooted(r1, t) end
+        end end
+    end
+  end
+  doc "What the hand holds, back where it was picked up, as if it never had been."
+  fn put_back(r : Realm) : Realm do
+    match r.rm_held do
+      None -> r
+      Some(t) -> match t.lo_home do (x, z) ->
+        let t1 = { t with lo_body: { t.lo_body with hb_x: x, hb_z: z } }
+        if t.lo_what == 3 do standing(with_held(r, None), t.lo_id, x, z) else rooted(with_held(r, None), t1) end end
+    end
+  end
+
+  doc "Would what the hand holds go into a store of its god's if it were put down now?"
+  fn welcome(r : Realm) : Bool do
+    match r.rm_held do
+      None -> false
+      Some(t) -> Option.is_some(given(r, t))
+    end
+  end
+
+  -- once a tick: someone who died in the hand is let go of, and a tree held in a fire takes light
+  pfn step_held(r : Realm) : Realm do
+    match r.rm_held do
+      None -> r
+      Some(t) -> if t.lo_what == 3 && Option.is_none(RmP.find(r.rm_towns, t.lo_id)) do with_held(r, None) else if t.lo_what == 2 do with_held(r, Some(caught(r, t))) else r end end
+    end
+  end
+  -- a tree carried or thrown low over a flame burns
+  pfn caught(r : Realm, t : Leviathan.Loose.LoThing) : Leviathan.Loose.LoThing do
+    let b = t.lo_body
+    if t.lo_what != 2 || t.lo_lit || b.hb_y > top_at(r, b.hb_x, b.hb_z) +. 9.0 do t
+    else { t with lo_lit: List.any(r.rm_fires.wf_flames, fn w -> match RmF.place(w) do (x, z) -> hypot(x -. b.hb_x, z -. b.hb_z) < 4.0 end) } end
+  end
+  -- a tree or a boulder at a store of its god's: (the realm with its worth in the store), or None elsewhere
+  pfn given(r : Realm, t : Leviathan.Loose.LoThing) : Option(Realm) do
+    let b = t.lo_body
+    let store = List.find(r.rm_towns.ts_places, fn p -> p.tp_kind == 0 && p.tp_born && side_of_town(r, p.tp_town) == t.lo_god && Math.abs(p.tp_x -. b.hb_x) < p.tp_w *. 0.5 +. 2.0 && Math.abs(p.tp_z -. b.hb_z) < p.tp_d *. 0.5 +. 2.0)
+    match (store, t.lo_what == 1 || t.lo_what == 2, RmL.worth(t)) do
+      (Some(p), true, (wood, ore)) ->
+        let r1 = { r with rm_towns: StrataTowns.give(r.rm_towns, p.tp_town, 0.0, wood, ore) }
+        let words = town_name(r, p.tp_town) ++ (if t.lo_what == 1 do " takes in " ++ int_to_string(float_to_int(ore)) ++ " ore." else " takes in " ++ int_to_string(float_to_int(wood)) ++ " wood." end)
+        Some(say(show(r1, RsBurst(if t.lo_what == 1 do 30 else 31 end, b.hb_x, b.hb_z, 2.0)), t.lo_god, words))
+      _ -> None
+    end
+  end
+  -- a tree or a boulder standing again, at the nearest place with room for it; with none, it goes to pieces
+  pfn rooted(r : Realm, t : Leviathan.Loose.LoThing) : Realm do
+    let x = t.lo_body.hb_x
+    let z = t.lo_body.hb_z
+    let room = if t.lo_what == 1 do 2.4 else 1.5 end
+    let spots = Cons((x, z), List.flat_map([2.5, 5.0, 7.5, 10.0, 13.0], fn d -> List.map(List.range(0, 10), fn i -> (x +. d *. Math.cos(int_to_float(i) *. 0.6283), z +. d *. Math.sin(int_to_float(i) *. 0.6283)))))
+    match List.find(spots, fn p -> match p do (a, b) -> RmG.dry(r.rm_land, a, b) && !crowded(r, a, b, room) end) do
+      None -> show(r, RsBurst(if t.lo_what == 1 do 30 else 31 end, x, z, 2.0))
+      Some((a, b)) -> match RmN.add(r.rm_nodes, if t.lo_what == 1 do 1 else 0 end, a, b, if t.lo_what == 1 do t.lo_look else 100 + t.lo_look end, t.lo_left) do (ns, n) ->
+        let r1 = show(show({ r with rm_nodes: ns }, RsNode(n, true)), RsBurst(9, a, b, 1.5))
+        if t.lo_lit do kindled(r1, a, b, t.lo_god, 1) else r1 end end
+    end
+  end
+  -- someone on their feet at the nearest place they can stand
+  pfn standing(r : Realm, id : Int, x : Float, z : Float) : Realm do
+    match RmP.footing(r.rm_ways, x, z, 40.0) do
+      Some((a, b)) -> { r with rm_towns: RmP.put(r.rm_towns, r.rm_nodes, 0, 1, id, a, b) }
+      -- nowhere near: home
+      None -> match RmP.find(r.rm_towns, id) do
+        Some((t, _)) -> { r with rm_towns: RmP.put(r.rm_towns, r.rm_nodes, 0, 1, id, t.tw_x +. 7.0, t.tw_z) }
+        None -> r
+      end
+    end
+  end
+
+  -- a thing comes down in water: it sinks, but a person swims for it
+  pfn drowned(r : Realm, t : Leviathan.Loose.LoThing) : Realm do
+    let x = t.lo_body.hb_x
+    let z = t.lo_body.hb_z
+    let r1 = show(r, RsBurst(28, x, z, 3.0))
+    if t.lo_what == 3 do standing(r1, t.lo_id, x, z) else r1 end
+  end
+  -- a thing flies into a building or a leviathan: what is left of it, and the realm after
+  pfn struck(r : Realm, t : Leviathan.Loose.LoThing) : (Realm, Option(Leviathan.Loose.LoThing)) do
+    if t.lo_what == 0 do (bursts(r, t), None)
+    else if t.lo_what == 3 do (landed(r, t), None)
+    else match given(r, t) do
+      Some(r1) -> (r1, None)
+      None ->
+        let b = t.lo_body
+        let y = top_at(r, b.hb_x, b.hb_z)
+        if t.lo_what == 2 do (landed(r, t), None)
+        else match blow(r, t, 2.6, RmL.crush(RmH.speed(b)), 1.6) do
+          (r1, None) -> (r1, None)
+          -- it goes on through what it broke, and comes to rest against what it did not
+          (r1, Some(t1)) -> if b.hb_age >= 15.0 || stopped(r1, t1, y) do (rooted(r1, backed(t1)), None) else (r1, Some({ t1 with lo_body: { b with hb_vx: b.hb_vx *. 0.55, hb_vz: b.hb_vz *. 0.55 } })) end
+        end end
+    end end end
+  end
+  -- a little back the way it came
+  pfn backed(t : Leviathan.Loose.LoThing) : Leviathan.Loose.LoThing do
+    let b = t.lo_body
+    let v = Math.max_float(0.5, RmH.along(b))
+    { t with lo_body: { b with hb_x: b.hb_x -. b.hb_vx /. v *. 3.0, hb_z: b.hb_z -. b.hb_vz /. v *. 3.0 } }
+  end
+  -- a boulder's blow: what it does to all about it, friend or foe, and the boulder after it, less a piece; None when it is in bits
+  pfn blow(r : Realm, t : Leviathan.Loose.LoThing, rad : Float, harm : Float, walls : Float) : (Realm, Option(Leviathan.Loose.LoThing)) do
+    let x = t.lo_body.hb_x
+    let z = t.lo_body.hb_z
+    let r1 = crushed(r, t.lo_god, x, z, rad, harm, walls)
+    let left = t.lo_left -. RmL.chipped()
+    (show(r1, RsBurst(if left < RmL.chipped() do 30 else 7 end, x, z, rad)), if left < RmL.chipped() do None else Some({ t with lo_left: left }) end)
+  end
+  -- harm from a thing god [g] threw, that spares no one; a god who kills its own is thought the worse of
+  pfn crushed(r : Realm, g : Int, x : Float, z : Float, rad : Float, harm : Float, walls : Float) : Realm do
+    let own = fn a -> List.fold_left(towns_of(a, g), 0, fn (n, t) -> n + StrataTowns.people(t))
+    let r1 = strike(r, -9, x, z, rad, harm, 3.0, walls)
+    if own(r1) < own(r) do wonder(r1, g, "cruelty", x, z, 60.0, -12.0) else r1 end
+  end
+  -- it touches the ground and goes on
+  pfn touched(r : Realm, t : Leviathan.Loose.LoThing) : (Realm, Option(Leviathan.Loose.LoThing)) do
+    let x = t.lo_body.hb_x
+    let z = t.lo_body.hb_z
+    if t.lo_what == 0 do (show(kindled(r, x, z, t.lo_god, 1), RsBurst(29, x, z, 1.5)), Some(t))
+    else if t.lo_what == 1 do blow(wonder(r, t.lo_god, "boulder", x, z, 45.0, 3.0), t, 2.4, RmL.crush(RmH.speed(t.lo_body)) *. 0.7, 1.0)
+    else match bruised(show(r, RsBurst(9, x, z, 1.0)), t) do r1 -> (r1, if Option.is_some(RmP.find(r1.rm_towns, t.lo_id)) do Some(t) else None end) end end end
+  end
+  -- it comes down and stays
+  pfn landed(r : Realm, t : Leviathan.Loose.LoThing) : Realm do
+    let b = t.lo_body
+    let x = b.hb_x
+    let z = b.hb_z
+    if t.lo_what == 0 do bursts(r, t)
+    else if t.lo_what == 3 do
+      let r1 = bruised(r, t)
+      if Option.is_none(RmP.find(r1.rm_towns, t.lo_id)) do r1
+      else
+        let r2 = standing(show(r1, RsBurst(9, x, z, 1.0)), t.lo_id, x, z)
+        -- and off, as fast as they can
+        if RmH.speed(b) > 6.0 do { r2 with rm_towns: StrataTowns.scare(r2.rm_towns, x, z, 6.0) } else r2 end
+      end
+    else match given(r, t) do
+      Some(r1) -> r1
+      None ->
+        if t.lo_what == 1 do match blow(wonder(r, t.lo_god, "boulder", x, z, 45.0, 3.0), t, 2.8, RmL.crush(RmH.speed(b)), 1.6) do
+          -- a boulder out of the sky makes itself a bed
+          (r1, Some(t1)) -> rooted(if b.hb_vy < -13.0 do dent(r1, x, z, 2.5, 0.8) else r1 end, t1)
+          (r1, None) -> r1
+        end
+        else
+          let r1 = show(crushed(r, t.lo_god, x, z, 3.0, RmL.lash(RmH.speed(b)), 0.6), RsBurst(31, x, z, 2.5))
+          if !t.lo_lit do r1
+          else match RmF.light(r1.rm_fires, x, z, 1.0, t.lo_god) do (f, _) -> kindled({ r1 with rm_fires: f }, x, z, t.lo_god, 3) end end
+        end
+    end end end
+  end
+  -- what coming down does to someone thrown, and what is thought of it: their own god's people are appalled, others afraid
+  pfn bruised(r : Realm, t : Leviathan.Loose.LoThing) : Realm do
+    let b = t.lo_body
+    let x = b.hb_x
+    let z = b.hb_z
+    let soft = List.any(r.rm_towns.ts_places, fn p -> p.tp_kind == 2 && Math.abs(p.tp_x -. x) < p.tp_w *. 0.5 && Math.abs(p.tp_z -. z) < p.tp_d *. 0.5) || List.any(RmN.near(r.rm_nodes, x, z, 3.0), fn n -> n.nd_kind == 0)
+    let harm = RmL.hard(RmH.speed(b), soft)
+    if harm <= 0.0 do r
+    else match RmP.find(r.rm_towns, t.lo_id) do
+      None -> r
+      Some((home, p)) ->
+        let dies = p.pe_hp <= harm
+        let r1 = match StrataTowns.hurt(RmP.carry(r.rm_towns, t.lo_id, x, z), t.lo_id, harm) do (ts, evs) -> town_events({ r with rm_towns: ts }, evs) end
+        let r2 = { r1 with rm_towns: StrataTowns.scare(r1.rm_towns, x, z, 16.0) }
+        if home.tw_side == t.lo_god || home.tw_side < 0 do wonder(r2, t.lo_god, "cruelty", x, z, 60.0, if dies do -14.0 else -6.0 end)
+        else wonder(r2, t.lo_god, "terror", x, z, 40.0, if dies do 6.0 else 3.0 end) end
+    end end
+  end
+  -- a boulder rolling through a step, grinding what it goes over
+  pfn roll(r : Realm, t : Leviathan.Loose.LoThing, dt : Float, left : Int) : Realm do
+    if left <= 0 do
+      let v = RmH.along(t.lo_body)
+      let x = t.lo_body.hb_x
+      let z = t.lo_body.hb_z
+      aloft(show(crushed(r, t.lo_god, x, z, 2.0, RmL.grind(v), 0.5), RsBurst(9, x, z, 1.0)), t)
+    else match RmH.rolled(RmL.feel(t.lo_what), t.lo_body, RmL.sits(t.lo_what), dt, fn (x, z) -> RmG.y_at(r.rm_land, x, z)) do
+      None -> rooted(r, t)
+      Some(b) ->
+        let t1 = { t with lo_body: b, lo_turn: t.lo_turn +. RmH.along(b) *. dt /. 1.5 }
+        if b.hb_age >= 15.0 do rooted(r, t1)
+        else if !RmG.dry(r.rm_land, b.hb_x, b.hb_z) do drowned(r, t1)
+        else if stopped(r, t1, top_at(r, b.hb_x, b.hb_z)) do match struck(r, t1) do
+          (r1, Some(t2)) -> roll(r1, t2, dt, left - 1)
+          (r1, None) -> r1
+        end
+        else if !b.hb_rolls do aloft(r, t1)
+        else roll(r, t1, dt, left - 1) end end end end
+    end end
   end
 
   doc "A thing to show as plain values, for the view: (what, a number, x, z, x2 or a size, z2, words). What: 2 a burst (its kind), 3 a shot (the soldier's kind), 4 words (whose), 5 a roar (whose); 0 otherwise: see `shown_land`, `shown_node` and `shown_place`."

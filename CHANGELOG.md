@@ -14,6 +14,13 @@ makes, stores and spends its own faith (`faith`, `spend`, `makes`, and `give` to
 a town). `TwPerks` has `px_pray`, how much worship is wanted. Leviathan's saves
 from before are refused.
 
+**A hand.** `strata_hand` is a new plugin: a voxel hand with four poses, one
+button to lift, put down and throw with, and the flight of thrown things. In
+Leviathan it takes trees, boulders and people. `StrataTowns.Held` is new, for
+people who are off their feet. Taking a tree or a boulder away on a slope no
+longer leaves its foot in the ground. Leviathan's saves from before are
+refused.
+
 **Lightning and fireballs.** Leviathan has a fireball to throw, and lightning
 from the start. `StrataCommand.Throw` is new: a thing held over the land,
 swung and let go. Leviathan's saves from before are refused.

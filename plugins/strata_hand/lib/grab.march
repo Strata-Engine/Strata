@@ -1,0 +1,69 @@
+-- Grab — one button, a mouse's or a finger's, picking things up.
+--
+-- Press on a thing and hold still for a moment: it comes up into the hand. A
+-- quicker click, or a drag begun at once, is none of this module's business,
+-- so clicks and boxes go on working on the very same things. Let go without a
+-- swing and the thing is put down; let go in a swing and it is thrown.
+--
+-- The game says what is under the pointer, by a number, and is told what the
+-- hand did. It keeps the thing itself.
+mod StrataHand.Grab do
+
+  alias StrataCommand.View as HgV
+  alias StrataCommand.Throw as HgT
+
+  -- hg_state: 0 empty, 1 pressed and waiting, 2 holding hg_id. hg_lean is the hand's own speed over the land, eased; hg_flick the seconds a throw still shows
+  type HgGrab = { hg_state : Int, hg_id : Int, hg_from : (Float, Float), hg_time : Float, hg_strayed : Bool, hg_swing : Option(StrataCommand.Throw.CmSwing),
+                  hg_at : Option((Float, Float, Float)), hg_lean_x : Float, hg_lean_z : Float, hg_flick : Float }
+
+  doc "An empty hand."
+  fn hand() : HgGrab do { hg_state: 0, hg_id: -1, hg_from: (0.0, 0.0), hg_time: 0.0, hg_strayed: false, hg_swing: None, hg_at: None, hg_lean_x: 0.0, hg_lean_z: 0.0, hg_flick: 0.0 } end
+  doc "How long a press must be held still, in seconds."
+  fn patience() : Float do 0.18 end
+  doc "Is something in the hand?"
+  fn holding(h : HgGrab) : Bool do h.hg_state == 2 end
+  doc "The hand without what it held: the game would not give it, or has taken it back."
+  fn emptied(h : HgGrab) : HgGrab do { h with hg_state: 0, hg_id: -1, hg_swing: None, hg_time: 0.0, hg_strayed: false } end
+
+  doc "A frame. [press] is true in the frame the button goes down on the land, [down] while it is down; [under] is the thing under the pointer, or -1; [most] the fastest a throw can be. Answers the hand and what it did: 0 nothing; 1 it took the thing; 2 it let go gently; 3 it threw, at a speed over the land; 4 it let go without ever having moved, which was perhaps meant as a click. After 1 the game calls `emptied` if the thing stays where it is."
+  fn step(h0 : HgGrab, v : StrataCommand.View.CmView, press : Bool, down : Bool, p : (Float, Float), under : Int, most : Float, dt : Float, ground : Float -> Float -> Float needs c) : (HgGrab, Int, Int, Float, Float) needs c do
+    match p do (px, py) ->
+      let h = leant({ h0 with hg_flick: Math.max_float(0.0, h0.hg_flick -. dt) }, HgV.ground_under(v, px, py, ground), dt)
+      let off = match h.hg_from do (ax, ay) -> Math.abs(px -. ax) +. Math.abs(py -. ay) > 7.0 end
+      if h.hg_state == 0 do
+        (if press && under >= 0 do ({ h with hg_state: 1, hg_id: under, hg_from: p, hg_time: 0.0, hg_strayed: false }, 0, -1, 0.0, 0.0) else (h, 0, -1, 0.0, 0.0) end)
+      else if h.hg_state == 1 do
+        (if !down || off do (emptied(h), 0, -1, 0.0, 0.0)
+         else if h.hg_time +. dt < patience() do ({ h with hg_time: h.hg_time +. dt }, 0, -1, 0.0, 0.0)
+         else match h.hg_at do
+           -- a swing is measured on the level sheet through the place where it began
+           Some((x, y, z)) -> ({ h with hg_state: 2, hg_time: 0.0, hg_swing: Some(HgT.swing(x, y, z)) }, 1, h.hg_id, 0.0, 0.0)
+           None -> (emptied(h), 0, -1, 0.0, 0.0)
+         end end end)
+      else match h.hg_swing do
+        None -> (emptied(h), 2, h.hg_id, 0.0, 0.0)
+        Some(s0) ->
+          let s = HgT.on(s0, v, px, py, dt)
+          let moved = h.hg_strayed || off
+          if down do ({ h with hg_swing: Some(s), hg_time: h.hg_time +. dt, hg_strayed: moved }, 0, h.hg_id, 0.0, 0.0)
+          else match HgT.speed(s, most) do (vx, vz) ->
+            let e = emptied(h)
+            if !moved do (e, if h.hg_time < 0.5 do 4 else 2 end, h.hg_id, 0.0, 0.0)
+            else if vx *. vx +. vz *. vz < 36.0 do (e, 2, h.hg_id, 0.0, 0.0)
+            else ({ e with hg_flick: 0.35 }, 3, h.hg_id, vx, vz) end end
+          end end
+      end end end
+    end
+  end
+  -- where the hand is now, and how it leans with its motion
+  pfn leant(h : HgGrab, at : Option((Float, Float, Float)), dt : Float) : HgGrab do
+    let k = Math.min_float(1.0, dt *. 9.0)
+    let to = match (h.hg_at, at) do
+      (Some((x0, _, z0)), Some((x, _, z))) -> ((x -. x0) /. Math.max_float(0.001, dt), (z -. z0) /. Math.max_float(0.001, dt))
+      _ -> (0.0, 0.0)
+    end
+    match to do (wx, wz) ->
+      { h with hg_at: (if Option.is_some(at) do at else h.hg_at end), hg_lean_x: h.hg_lean_x +. (wx -. h.hg_lean_x) *. k, hg_lean_z: h.hg_lean_z +. (wz -. h.hg_lean_z) *. k }
+    end
+  end
+end

@@ -28,6 +28,7 @@ others' rules, and none edits the world. The game joins them.
 | `strata_army` | kinds of soldier, and soldiers in the field | `strata_land` |
 | `strata_creature` | a creature's mind, and its body and clips | `strata_land` |
 | `strata_faith` | towns' faith, influence, belief | Strata |
+| `strata_hand` | a hand that lifts and throws, and thrown-body flight | `strata_command` |
 | `strata_gesture` | strokes, and which shape one is | nothing |
 | `strata_works` | the pieces of walls and ditches, and how they join | nothing |
 | `strata_weather` | the sky, how wet the soil is, and fire | Strata |
@@ -235,11 +236,41 @@ Rites it leaps on to the three nearest foes within 18 m.
 A fireball drawn is not paid for yet: it waits in the hand. Press, swing and
 let go, and it flies on with the hand's speed (`StrataCommand.Throw`). A click
 drops it, and a right click puts it out at no cost. It must be let go inside
-the god's influence but may land well outside it. `fireball.march` flies it: it
+the god's influence but may land well outside it. `StrataHand.Flight` flies it: it
 skips off the land up to twice when low and fast, water puts it out, and it
 bursts on buildings, walls and leviathans. Its own god's buildings stop it and
 can catch fire, though the blast does not hurt them. Rivals lob theirs from
 over their nearest village.
+
+## The hand
+
+A stone hand hangs over the land at the pointer. It points, opens over a thing
+it can take, closes on it, and spreads as it throws. Its first finger is at the
+pointer and the rest lies nearer the viewer, so it does not cover the place.
+It keeps about the same size in the window from any distance.
+
+Press on a tree, a boulder or one of the people and hold still for a fifth of
+a second, and it comes up. A quicker click still selects, and a drag begun at
+once is still a box. Stop and let go to put the thing down; let go in a swing
+to throw it. A right click also puts it down. Things are lifted and carried
+only inside the god's influence, but may land outside it. Soldiers and
+leviathans cannot be lifted.
+
+| Thing | Put down gently | Thrown |
+|---|---|---|
+| Tree | takes root, the same tree | breaks, hurting what is close; alight, it starts a fire |
+| Boulder | settles | skips, rolls and crushes, friend or foe; loses a piece at each blow until it is rubble |
+| Person | goes on with life, or sets to the field, building, tree or rock they are by | is hurt by a hard landing, less so in crops or trees; swims ashore from water |
+
+A tree or a boulder let go over your own store becomes wood or ore. Your
+people believe less in a god who throws or crushes them; other gods' people
+run.
+
+`Leviathan.Loose` says what each thing is like, fireballs too, and
+`StrataHand.Flight` flies them all. What is held and what is in the air are
+part of the realm and its saves. A save, the menu and the end of a war put a
+held thing back where it was picked up. Rival gods do not use a hand.
+`grasp.march` draws it.
 
 ## Weather
 
