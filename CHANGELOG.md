@@ -5,6 +5,14 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**The hand is a god's hand.** `StrataHand.Pose` is made anew: three joints a
+finger, nine moving clips (rest, point, reach, clutch, pinch, fist, cradle, wind
+up, fling), a sign on its back, and `HpManner`, which eases it from one way of
+holding itself to the next. `rig` takes the sign, and `manner` and `stood`
+replace `pointing` and `gripping`. `Grab.carried` and `Grab.flung` are for what
+a game puts in the hand itself: Leviathan's fireball lies in it. A viewer shows
+the hand doing each thing.
+
 **A god has a sign.** A new war in Leviathan asks which of twelve emblems you go
 by. It hangs over your villages and stands by their names; rivals take others.
 Saves from before are refused.

@@ -236,7 +236,8 @@ the god.
 Both can be worked from the start. Lightning strikes one spot, and after Storm
 Rites it leaps on to the three nearest foes within 18 m.
 
-A fireball drawn is not paid for yet: it waits in the hand. Press, swing and
+A fireball chosen or drawn is not paid for yet: it catches light in the hand,
+on the upturned palm. Press, swing and
 let go, and it flies on with the hand's speed (`StrataCommand.Throw`). A click
 drops it, and a right click puts it out at no cost. It must be let go inside
 the god's influence but may land well outside it. `StrataHand.Flight` flies it: it
@@ -247,10 +248,19 @@ over their nearest village.
 
 ## The hand
 
-A stone hand hangs over the land at the pointer. It points, opens over a thing
-it can take, closes on it, and spreads as it throws. Its first finger is at the
-pointer and the rest lies nearer the viewer, so it does not cover the place.
-It keeps about the same size in the window from any distance.
+The god's own hand hangs over the land at the pointer: living skin, hennaed
+fingers, a cuff of gold and lapis, the god's sign on its back, and a forearm
+that fades into light. Its first finger is at the pointer and the rest lies
+nearer the viewer, so it does not cover the place. It keeps about the same size
+in the window from any distance.
+
+Each finger has three joints, and the hand has a motion for each thing it does
+(`StrataHand.Pose`): it rests with its fingers stirring, points, reaches over a
+thing it can take, and closes on it one finger after another. A boulder is
+clutched, a tree held by the trunk in a fist, a person pinched by the scruff,
+and a fire carried on the palm. A throw flings the fingers open. Its turn and
+place ease from one manner to the next, and its grips are turned so that the
+viewer sees what is held.
 
 Press on a tree, a boulder or one of the people and hold still for a fifth of
 a second, and it comes up. A quicker click still selects, and a drag begun at
@@ -316,4 +326,4 @@ with `STRATA_LOOK`; the top of `lib/leviathan.march` lists them.
 
 ## Not done
 
-Soldiers standing on walls, and picking things up with the hand.
+Soldiers standing on walls.
