@@ -945,33 +945,20 @@ mod FluidTest do
   pfn caves(seed : Int) : Strata.World.World do
     wet_caves(dig_caves(box(fresh(), -1, 0, -1, 12, 11, 12, 1), roll(seed * 7919 + 13), 26), roll(seed * 104729 + 5), 0, Nil)
   end
-  -- the eighths in a cell, from the id alone
-  pfn eighths(w : Strata.World.World, x : Int, y : Int, z : Int) : Int do
-    let id = Wf.get_block(w, x, y, z)
-    if id >= 2 && id <= 9 do id - 1 else 0 end
-  end
-  pfn cave_total(w : Strata.World.World, i : Int, acc : Int) : Int do
-    if i >= 1440 do acc else match cave_cell(i) do (x, y, z) -> cave_total(w, i + 1, acc + eighths(w, x, y, z)) end end
-  end
-  -- the sum over every eighth of its height, in eighths
-  pfn heights(w : Strata.World.World, i : Int, acc : Int) : Int do
-    if i >= 1440 do acc
+  -- the caves' water at a glance: a signature of every cell, the eighths, and the sum over every eighth of its height
+  type Glance = Glance(Int, Int, Int)
+  pfn glance(w : Strata.World.World) : Glance do glance_go(Strata.Store.get(Wf.chunks(w), Cf.key(0, 0, 0)), 0, 7, 0, 0) end
+  pfn glance_go(c : Strata.Chunk.Chunk, i : Int, mark : Int, amount : Int, heights : Int) : Glance do
+    if i >= 1440 do Glance(mark, amount, heights)
     else
-      match cave_cell(i) do
-        (x, y, z) ->
-          let l = eighths(w, x, y, z)
-          heights(w, i + 1, acc + 8 * y * l + l * (l - 1) / 2)
-      end
+      let y = 1 + (i / 12) % 10
+      let id = Chf.get_or(c, i % 12, y, i / 120, 0)
+      let l = if id >= 2 && id <= 9 do id - 1 else 0 end
+      glance_go(c, i + 1, int_and(int_wrapping_mul(mark, 1000003) + id, 1152921504606846975), amount + l, heights + 8 * y * l + l * (l - 1) / 2)
     end
   end
-  pfn cave_stamp(w : Strata.World.World, i : Int, acc : Int) : Int do
-    if i >= 1440 do acc
-    else
-      match cave_cell(i) do
-        (x, y, z) -> cave_stamp(w, i + 1, int_and(int_wrapping_mul(acc, 1000003) + Wf.get_block(w, x, y, z), 1152921504606846975))
-      end
-    end
-  end
+  pfn sig_of(w : Strata.World.World) : Int do match glance(w) do Glance(s, _, _) -> s end end
+  pfn amount_of(w : Strata.World.World) : Int do match glance(w) do Glance(_, n, _) -> n end end
   -- Step [f] and [f2], the same water woken in another order, to rest. At each step: the same world from both, the
   -- same amount, and, against the same step without pressure, a lower sum of heights unless pressure moved nothing.
   -- What went wrong (0 nothing, 1 the amount, 2 the order, 3 the heights, 4 never at rest) and how many steps pressure moved water in.
@@ -985,12 +972,16 @@ mod FluidTest do
             (fb, ob) ->
               match F.step_world(F.with_pressure(f, 0, 0), w, Nil) do
                 (_, oc) ->
-                  let sa = cave_stamp(Ef.world(oa), 0, 7)
-                  let moved = sa != cave_stamp(Ef.world(oc), 0, 7)
-                  if cave_total(Ef.world(oa), 0, 0) != want do (1, pushes, w)
-                  else if sa != cave_stamp(Ef.world(ob), 0, 7) do (2, pushes, w)
-                  else if moved && heights(Ef.world(oa), 0, 0) >= heights(Ef.world(oc), 0, 0) do (3, pushes, w)
-                  else cave_run(fa, fb, Ef.world(oa), want, n - 1, if moved do pushes + 1 else pushes end) end end end
+                  match glance(Ef.world(oa)) do
+                    Glance(sa, na, ha) ->
+                      match glance(Ef.world(oc)) do
+                        Glance(sc, _, hc) ->
+                          if na != want do (1, pushes, w)
+                          else if sa != sig_of(Ef.world(ob)) do (2, pushes, w)
+                          else if sa != sc && ha >= hc do (3, pushes, w)
+                          else cave_run(fa, fb, Ef.world(oa), want, n - 1, if sa != sc do pushes + 1 else pushes end) end end end
+                      end
+                  end
               end
           end
       end
@@ -1001,11 +992,11 @@ mod FluidTest do
     if i >= n do (-1, 0, pushed)
     else
       let w = caves(i)
-      match cave_run(wake_caves(pressed(), 0, false), wake_caves(pressed(), 0, true), w, cave_total(w, 0, 0), 600, 0) do
+      match cave_run(wake_caves(pressed(), 0, false), wake_caves(pressed(), 0, true), w, amount_of(w), 600, 0) do
         (wrong, pushes, wr) ->
           if wrong != 0 do (i, wrong, pushed)
           -- woken all over again, pressure moves nothing: no head was left behind
-          else if cave_stamp(world_of(run(wake_caves(pressed(), 0, false), wr, 1)), 0, 7) != cave_stamp(world_of(run(wake_caves(fluid(), 0, false), wr, 1)), 0, 7) do (i, 5, pushed)
+          else if sig_of(world_of(run(wake_caves(pressed(), 0, false), wr, 1))) != sig_of(world_of(run(wake_caves(fluid(), 0, false), wr, 1))) do (i, 5, pushed)
           else many_caves(i + 1, n, if pushes > 0 do pushed + 1 else pushed end) end end
       end
     end
@@ -1064,6 +1055,92 @@ mod FluidTest do
           Test.assert_true(taken >= 0, "it comes to rest")
           Test.assert_eq_int(total(world_of(rr)), 14 * 72, "with all of it")
           Test.assert_true(height(world_of(rr), 0, 0, 0, 0) + 1 >= height(world_of(rr), 8, 0, 0, 0), "the far side is no higher")
+      end
+    end
+    test "water poured into one side wakes the other, long at rest" do
+      let w = box(u_tunnel(1, 12, 5), 0, 1, 0, 0, 9, 0, 9)
+      match until_rest(wake_all(pressed()), w, 300, 0) do
+        (Run(f, w1), _) ->
+          let before = height(w1, 6, 0, 0, 0)
+          let o = Ef.set_block(w1, 0, 12, 0, 9)
+          match until_rest(F.wake(f, Ef.world(o), o), Ef.world(o), 300, 0) do
+            (rr, taken) ->
+              Test.assert_true(taken >= 0, "it comes to rest")
+              Test.assert_eq_int(total(world_of(rr)), 80, "with what was poured")
+              Test.assert_true(height(world_of(rr), 6, 0, 0, 0) >= before + 3, "the far side has risen by about half of it")
+              Test.assert_true(spread(world_of(rr), [(0, 0), (6, 0)], 1000, 0) <= 1, "both shafts at one level")
+          end
+      end
+    end
+    test "rock taken from over water under pressure lets it rise" do
+      -- the far shaft plugged at y = 3, then opened
+      let w0 = box(box(u_tunnel(1, 12, 5), 0, 1, 0, 0, 12, 0, 9), 6, 3, 0, 6, 3, 0, 1)
+      match until_rest(wake_all(pressed()), w0, 300, 0) do
+        (Run(f, w1), _) ->
+          Test.assert_eq_int(height(w1, 6, 0, 0, 0), 16, "it stands under the plug")
+          let o = Ef.set_block(w1, 6, 3, 0, 0)
+          match until_rest(F.wake(f, Ef.world(o), o), Ef.world(o), 300, 0) do
+            (rr, taken) ->
+              Test.assert_true(taken >= 0, "it comes to rest")
+              Test.assert_true(spread(world_of(rr), [(0, 0), (6, 0)], 1000, 0) <= 1, "both shafts at one level")
+          end
+      end
+    end
+  end
+
+  -- the sea of sea_world with a tunnel from its foot to a shaft up through a tower that stands above the sea; the last cell of rock between them is at (0, -3, 10)
+  pfn sea_shaft() : Strata.World.World do
+    box(box(box(sea_world(), -1, 0, 15, 1, 5, 17, 1), 0, -3, 11, 0, -3, 16, 0), 0, -3, 16, 0, 5, 16, 0)
+  end
+
+  describe "Fluid pressure from a sea" do
+    test "a tunnel from the sea fills the shaft at its end to the sea's level and no higher" do
+      match dug(F.with_pressure(seafluid(), 8, 2048), sea_shaft(), 0, -3, 10, 0, -3, 10) do
+        Run(f, w) ->
+          match until_rest(f, w, 300, 0) do
+            (rr, taken) ->
+              let wr = world_of(rr)
+              Test.assert_true(taken >= 0, "it comes to rest")
+              Test.assert_eq_int(seas(wr, 0, -3, 16, 0, -1, 16), 3, "the shaft is sea to the sea's level")
+              Test.assert_eq_int(seas(wr, -8, 0, 0, 12, 6, 20) + total(wr), 0, "and nothing above it")
+              Test.assert_eq_int(seas(wr, -3, -3, 5, 3, -1, 9), 105, "the sea is as it was")
+          end
+      end
+      match dug(seafluid(), sea_shaft(), 0, -3, 10, 0, -3, 10) do
+        Run(f, w) -> match until_rest(f, w, 300, 0) do
+          (rr, _) -> Test.assert_eq_int(seas(world_of(rr), 0, -2, 16, 0, -1, 16), 0, "without pressure the shaft stays empty")
+        end
+      end
+    end
+    test "water already in the shaft is pushed up to the sea's level" do
+      match dug(F.with_pressure(seafluid(), 8, 2048), box(sea_shaft(), 0, -3, 11, 0, -3, 16, 9), 0, -3, 10, 0, -3, 10) do
+        Run(f, w) ->
+          match until_rest(f, w, 300, 0) do
+            (rr, taken) ->
+              let wr = world_of(rr)
+              Test.assert_true(taken >= 0, "it comes to rest")
+              Test.assert_true(near(F.depth_in(seafluid(), wr, 0.0, -3.0, 16.0, 1.0, 0.0, 17.0), 1.0), "the shaft is full to the sea's level")
+              Test.assert_true(Wf.get_block(wr, 0, 0, 16) == 0, "and no higher")
+          end
+      end
+    end
+    test "a sea left alone does nothing, and does not climb a bank" do
+      let w = sea_world()
+      match until_rest(wake_all(F.with_pressure(seafluid(), 8, 2048)), w, 20, 0) do
+        (rr, taken) ->
+          Test.assert_true(taken >= 0 && taken <= 4, "at rest in a few steps")
+          Test.assert_eq_int(seas(world_of(rr), -8, -3, 0, 12, 4, 14), 105, "the sea is as it was")
+      end
+    end
+    test "a sea does not rise beside a sink" do
+      let w0 = put(sea_shaft(), 1, -2, 16, 11)
+      match dug(F.with_pressure(stretches_fluid(), 8, 2048), w0, 0, -3, 10, 0, -3, 10) do
+        Run(f, w) ->
+          match until_rest(f, w, 300, 0) do
+            (rr, taken) ->
+              Test.assert_true(taken >= 0, "it comes to rest")
+              Test.assert_eq_int(seas(world_of(rr), 0, -2, 16, 0, 5, 16), 0, "the shaft stays empty")
+          end
       end
     end
   end

@@ -56,6 +56,7 @@ mod Strata.Fluid do
   alias Strata.Coord as Kq
   alias Strata.Store as Sq
   alias Strata.Edit as Eq
+  alias Strata.Ffi.Water as Wet
 
   -- where falling water arrived: x, y, z, eighths, cells fallen without landing, landed
   type Event = Event(Int, Int, Int, Int, Int, Bool)
@@ -572,20 +573,20 @@ mod Strata.Fluid do
     end
   end
 
-  -- Is everything a cell at (x, y, z) could move into loaded?
-  pfn all_loaded(w : Strata.World.World, x : Int, y : Int, z : Int) : Bool do
-    Wq.is_loaded(w, Kq.key_of_voxel(x, y, z)) && Wq.is_loaded(w, Kq.key_of_voxel(x, y - 1, z)) && Wq.is_loaded(w, Kq.key_of_voxel(x - 1, y, z)) && Wq.is_loaded(w, Kq.key_of_voxel(x + 1, y, z)) && Wq.is_loaded(w, Kq.key_of_voxel(x, y, z - 1)) && Wq.is_loaded(w, Kq.key_of_voxel(x, y, z + 1))
+  -- Is everything a cell at (x, y, z) could move into loaded? With pressure that takes in the cell above.
+  pfn all_loaded(w : Strata.World.World, up : Bool, x : Int, y : Int, z : Int) : Bool do
+    (!up || Wq.is_loaded(w, Kq.key_of_voxel(x, y + 1, z))) && Wq.is_loaded(w, Kq.key_of_voxel(x, y, z)) && Wq.is_loaded(w, Kq.key_of_voxel(x, y - 1, z)) && Wq.is_loaded(w, Kq.key_of_voxel(x - 1, y, z)) && Wq.is_loaded(w, Kq.key_of_voxel(x + 1, y, z)) && Wq.is_loaded(w, Kq.key_of_voxel(x, y, z - 1)) && Wq.is_loaded(w, Kq.key_of_voxel(x, y, z + 1))
   end
 
   -- Dormant cells whose surroundings have loaded come back to the active set.
   type Revived = Revived(Strata.Store.Store(Int), Strata.Store.Store(Int))
 
-  pfn revive(w : Strata.World.World, active : Strata.Store.Store(Int), dormant : Strata.Store.Store(Int)) : Revived do
+  pfn revive(w : Strata.World.World, up : Bool, active : Strata.Store.Store(Int), dormant : Strata.Store.Store(Int)) : Revived do
     if Sq.size(dormant) == 0 do Revived(active, dormant)
     else
       Sq.fold(dormant, Revived(active, dormant), fn (rv, k, fell) ->
         match rv do
-          Revived(a, d) -> if all_loaded(w, Kq.kx(k), Kq.ky(k), Kq.kz(k)) do Revived(if Sq.has(a, k) do a else Sq.put(a, k, fell) end, Sq.remove(d, k)) else rv end
+          Revived(a, d) -> if all_loaded(w, up, Kq.kx(k), Kq.ky(k), Kq.kz(k)) do Revived(if Sq.has(a, k) do a else Sq.put(a, k, fell) end, Sq.remove(d, k)) else rv end
         end)
     end
   end
@@ -1181,174 +1182,81 @@ mod Strata.Fluid do
   type Press = { fp_searches : Int, fp_cells : Int, fp_queue : List((Int, Int, Int, Int)) }
   pfn no_press() : Press do { fp_searches: 0, fp_cells: 0, fp_queue: Nil } end
 
-  doc "The same simulation with pressure: water in connected spaces finds one level, and rises through an opening under a higher surface. At most [searches] bodies are looked at a step, [cells] full cells of each; the rest wait their turn. 0 searches, as a fluid starts, is no pressure, and the simulation is then exactly what it was without it. 8 and 2048 suit most games."
+  doc "The same simulation with pressure: water in connected spaces finds one level, and rises through an opening under a higher surface. At most [searches] bodies are looked at a step (no more than 250), [cells] full cells of each; the rest wait their turn. 0 searches, as a fluid starts, is no pressure, and the simulation is then exactly what it was without it. 8 and 2048 suit most games."
   fn with_pressure(f : Fluid needs capture, searches : Int, cells : Int) : (Fluid needs capture) do
     match f do
       Fluid(r, fl, sk, cap, reach, fall, a, d, ev, wt, nw, st, ac, mk, pr) ->
-        Fluid(r, fl, sk, cap, reach, fall, a, d, ev, wt, nw, st, ac, mk, { pr with fp_searches: max2(0, searches), fp_cells: max2(1, cells), fp_queue: if searches <= 0 do Nil else pr.fp_queue end })
+        Fluid(r, fl, sk, cap, reach, fall, a, d, ev, wt, nw, st, ac, mk, { pr with fp_searches: min2(max2(0, searches), 250), fp_cells: max2(1, cells), fp_queue: if searches <= 0 do Nil else pr.fp_queue end })
     end
   end
 
   -- `look`, read through a step's reader
-  pfn look_rd(r : Strata.Blocks.Registry, sk : List(Int), mk : Strata.Store.Store(NativeU8Arr), rd : Reader, base : Int, x : Int, y : Int, z : Int) : Int do
-    let id = rd_block(rd, x, y, z)
-    if id == 0 do
-      if !rd_loaded(rd, x, y, z) do -2 else if is_marked(mk, x, y, z) do -1 else 0 end end
-    else if is_marked(mk, x, y, z) do -1
-    else if Bq.is_fluid(r, id) do (if Bq.fluid_base(r, id) == base do Bq.fill(r, id) else -1 end)
-    else if has_int(sk, Bq.base_of(r, id)) do 9
-    else if has_int(sk, sea_code(Bq.base_of(r, id))) do (if y <= sea_top(sk) do 10 else 9 end)
-    else if Bq.collides(r, id) do -1
-    else 0 end end end end end end
+  pfn look_rd(g : WetGround, base : Int, x : Int, y : Int, z : Int) : Int do
+    match g do
+      WetGround(r, _, sk, mk, rd) ->
+        let id = rd_block(rd, x, y, z)
+        if !rd_loaded(rd, x, y, z) do -2
+        else if is_marked(mk, x, y, z) do -1
+        else
+          let c = class_of(r, Cons(base, Nil), sk, id)
+          if c >= 16 do c - 16 else if c == 11 do -1 else if c == 10 && y > sea_top(sk) do 9 else c end end end
+        end end
+    end
   end
   pfn is_marked(mk : Strata.Store.Store(NativeU8Arr), x : Int, y : Int, z : Int) : Bool do
     if Sq.size(mk) == 0 do false else marked(mk, x, y, z) end
   end
+  -- what every search of a step reads: registry, flowing families, sinks and seas, marks, blocks
+  type WetGround = WetGround(Strata.Blocks.Registry, List(Int), List(Int), Strata.Store.Store(NativeU8Arr), Reader)
 
-  -- An outlet or a source: its surface (8y + l), y, z, x, what it holds, and,
-  -- for an outlet over a sea cell that is to become sea, that sea's block (else 0).
-  type Brim = Brim(Int, Int, Int, Int, Int, Int)
-  pfn brim_before(a : Brim, b : Brim) : Bool do
-    match a do
-      Brim(sa, ya, za, xa, _, _) ->
-        match b do
-          Brim(sb, yb, zb, xb, _, _) ->
-            if sa != sb do sa < sb else if ya != yb do ya < yb else if za != zb do za < zb else xa <= xb end end end
-        end
+  -- The search itself is C (native/strata_water.h). It knows a block by its
+  -- class: 0 empty (air or something fluid washes away), 9 a sink, 10 a sea,
+  -- 11 a wall, 16 n + l the n-th flowing family (from 1) holding l eighths.
+  pfn class_of(r : Strata.Blocks.Registry, fl : List(Int), sk : List(Int), id : Int) : Int do
+    if id == 0 do 0
+    else if Bq.is_fluid(r, id) do
+      let n = nth_of(fl, Bq.fluid_base(r, id), 1)
+      if n == 0 do 11 else 16 * n + Bq.fill(r, id) end
+    else if has_int(sk, Bq.base_of(r, id)) do 9
+    else if has_int(sk, sea_code(Bq.base_of(r, id))) do 10
+    else if Bq.collides(r, id) do 11 else 0 end end end end end
+  end
+  -- which of [l] is [v], from [n]; 0: none, or past the fifteenth, which a class has no room for
+  pfn nth_of(l : List(Int), v : Int, n : Int) : Int do
+    match l do
+      Nil -> 0
+      Cons(h, t) -> if n > 15 do 0 else if h == v do n else nth_of(t, v, n + 1) end end
     end
   end
-  -- the highest first; among equals the lowest by y, z, x
-  pfn brim_above(a : Brim, b : Brim) : Bool do
-    match a do
-      Brim(sa, ya, za, xa, _, _) ->
-        match b do
-          Brim(sb, yb, zb, xb, _, _) ->
-            if sa != sb do sa > sb else if ya != yb do ya < yb else if za != zb do za < zb else xa <= xb end end end
-        end
-    end
-  end
 
-  -- A search under way. The cells met, in a table shared by a step's
-  -- searches (field 4 the search that queued the cell last, 5 the cell
-  -- queued after it at its height plus one, 6 not 0 once visited, 7 and 8 the
-  -- search that noted it as an outlet, as a source); the queue, the first and last cell plus one at
-  -- each height from [y0] up; the height being visited; cells visited; the
-  -- sources; the outlets; the cells that touch a chunk that is not loaded, one a chunk;
-  -- the level of the highest sea surface met (none: -100000000); and the
-  -- lowest surface that would take sea (none: 100000000).
-  type Hunt = Hunt(Tab, NativeIntArr, Int, Int, List(Brim), List(Brim), List((Int, Int, Int)), Int, Int)
-
-  pfn no_sea() : Int do 0 - 100000000 end
-  -- what every search of a step reads: registry, sinks and seas, marks, blocks
-  type WetGround = WetGround(Strata.Blocks.Registry, List(Int), Strata.Store.Store(NativeU8Arr), Reader)
-  pfn look_in(g : WetGround, base : Int, x : Int, y : Int, z : Int) : Int do
-    match g do WetGround(r, sk, mk, rd) -> look_rd(r, sk, mk, rd, base, x, y, z) end
-  end
-
-  pfn queue_cell(h : Hunt, no : Int, y0 : Int, x : Int, y : Int, z : Int) : Hunt do
-    match h do
-      Hunt(t0, q, top, n, ss, os, es, level, low) ->
-        match make(t0, x, y, z) do
-          (t, i) ->
-            if cell(t, i, 4) == no do Hunt(t, q, top, n, ss, os, es, level, low)
-            else
-              let b = 2 * (y - y0)
-              let last = NativeArray.get_int(q, b + 1)
-              let t1 = put(put(t, i, 4, no), i, 5, 0)
-              let t2 = if last == 0 do t1 else put(t1, last - 1, 5, i + 1) end
-              let q1 = if last == 0 do NativeArray.set_int(q, b, i + 1) else q end
-              Hunt(t2, NativeArray.set_int(q1, b + 1, i + 1), max2(top, y - y0), n, ss, os, es, level, low)
-            end
-        end
-    end
-  end
-  -- note a cell as an outlet, once a search; [sea_id] not 0: an empty cell over that sea
-  pfn note_outlet(h : Hunt, no : Int, x : Int, y : Int, z : Int, l : Int, sea_id : Int) : Hunt do
-    match h do
-      Hunt(t0, q, top, n, ss, os, es, level, low) ->
-        match make(t0, x, y, z) do
-          (t, i) ->
-            if cell(t, i, 7) == no do Hunt(t, q, top, n, ss, os, es, level, low)
-            else Hunt(put(t, i, 7, no), q, top, n, ss, Cons(Brim(8 * y + l, y, z, x, l, sea_id), os), es, level, min2(low, if sea_id != 0 do 8 * y + 7 else 8 * y + l end)) end
-        end
-    end
-  end
-  pfn note_source(h : Hunt, no : Int, x : Int, y : Int, z : Int, l : Int) : Hunt do
-    match h do
-      Hunt(t0, q, top, n, ss, os, es, level, low) ->
-        match make(t0, x, y, z) do
-          (t, i) ->
-            if cell(t, i, 8) == no do Hunt(t, q, top, n, ss, os, es, level, low)
-            else Hunt(put(t, i, 8, no), q, top, n, Cons(Brim(8 * y + l, y, z, x, l, 0), ss), os, es, level, low) end
-        end
-    end
-  end
-  -- the full cell (x, y, z) touches the chunk holding (tx, ty, tz), which is not loaded: remembered once a chunk, for at most 8 chunks
-  pfn note_edge(h : Hunt, x : Int, y : Int, z : Int, tx : Int, ty : Int, tz : Int) : Hunt do
-    match h do
-      Hunt(t, q, top, n, ss, os, es, level, low) ->
-        if List.length(es) >= 8 || List.any(es, fn e -> match e do (ex, ey, ez) -> beside_chunk(ex, ey, ez, Kq.key_of_voxel(tx, ty, tz)) end) do h
-        else Hunt(t, q, top, n, ss, os, Cons((x, y, z), es), level, low) end
-    end
-  end
-  pfn beside_chunk(x : Int, y : Int, z : Int, k : Strata.Coord.Key) : Bool do
-    Kq.key_eq(Kq.key_of_voxel(x - 1, y, z), k) || Kq.key_eq(Kq.key_of_voxel(x + 1, y, z), k) || Kq.key_eq(Kq.key_of_voxel(x, y - 1, z), k) || Kq.key_eq(Kq.key_of_voxel(x, y, z - 1), k) || Kq.key_eq(Kq.key_of_voxel(x, y, z + 1), k)
-  end
-
-  -- one side neighbour of the visited cell (x, y, z), which is sea or full
-  pfn visit_side(g : WetGround, h : Hunt, no : Int, y0 : Int, base : Int, sea : Bool, onward : Bool, x : Int, y : Int, z : Int, tx : Int, tz : Int) : Hunt do
-    let c = look_in(g, base, tx, y, tz)
-    if c == 8 do queue_cell(h, no, y0, tx, y, tz)
-    else if c == 10 do (if onward do queue_cell(h, no, y0, tx, y, tz) else h end)
-    else if c == -2 do note_edge(h, x, y, z, tx, y, tz)
-    else if c >= 0 && c <= 7 do (if sea do h else note_outlet(h, no, tx, y, tz, c, 0) end)      -- beside a sea the sea's own rule serves it (`feed`)
-    else h end end end end
-  end
-
-  -- Look at the six faces of a visited cell.
-  pfn visit(g : WetGround, h0 : Hunt, no : Int, y0 : Int, base : Int, x : Int, y : Int, z : Int) : Hunt do
-    let sea = look_in(g, base, x, y, z) == 10
-    let up = look_in(g, base, x, y + 1, z)
-    let h1 = if up == 8 || up == 10 do queue_cell(h0, no, y0, x, y + 1, z)
-      else if up >= 0 && up <= 7 do
-        let hu = note_outlet(h0, no, x, y + 1, z, up, if sea && up == 0 do (match g do WetGround(_, _, _, rd) -> rd_block(rd, x, y, z) end) else 0 end)
-        if sea do hu else if up == 0 do note_source(hu, no, x, y, z, 8) else note_source(hu, no, x, y + 1, z, up) end end
-      else if sea do h0 else note_source(h0, no, x, y, z, 8) end end end
-    -- the top of a sea: the sea's level is at least this. Once an outlet below that level is known there is no more to learn from the sea, and it may be wide.
-    let h2 = if sea && up != 8 && up != 10 do
-        match h1 do Hunt(t, q, top, n, ss, os, es, level, low) -> Hunt(t, q, top, n, ss, os, es, max2(level, 8 * y + 8), low) end
-      else h1 end
-    let onward = if !sea do true else match h2 do Hunt(_, _, _, _, _, _, _, level, low) -> level <= low end end
-    let h3 = visit_side(g, h2, no, y0, base, sea, onward, x, y, z, x - 1, z)
-    let h4 = visit_side(g, h3, no, y0, base, sea, onward, x, y, z, x + 1, z)
-    let h5 = visit_side(g, h4, no, y0, base, sea, onward, x, y, z, x, z - 1)
-    let h6 = visit_side(g, h5, no, y0, base, sea, onward, x, y, z, x, z + 1)
-    let under = look_in(g, base, x, y - 1, z)
-    if under == 8 || (under == 10 && onward) do queue_cell(h6, no, y0, x, y - 1, z)
-    else if under == -2 do note_edge(h6, x, y, z, x, y - 1, z)
-    else h6 end end
-  end
-
-  -- Visit cells, the highest first, until none is queued or [cells] have been visited.
-  pfn hunt(g : WetGround, h : Hunt, no : Int, y0 : Int, base : Int, cells : Int) : Hunt do
-    match h do
-      Hunt(t, q, top, n, ss, os, es, level, low) ->
-        if top < 0 || n >= cells do h
+  -- the chunk [k] handed to the search
+  pfn give_chunk(g : WetGround, h : Int, cx : Int, cy : Int, cz : Int) : Bool do
+    match g do
+      WetGround(r, fl, sk, mk, rd) ->
+        let w = match rd do Reader(_, _, _, _, _, _, _, _, wd) -> wd end
+        let k = Kq.key(cx, cy, cz)
+        if !Wq.is_loaded(w, k) do Wet.give(h, cx, cy, cz, -1, no_marks(), no_marks(), no_marks())
         else
-          let first = NativeArray.get_int(q, 2 * top)
-          if first == 0 do hunt(g, Hunt(t, q, top - 1, n, ss, os, es, level, low), no, y0, base, cells)
+          let c = Sq.get(Wq.chunks(w), k)
+          let marks = if Sq.has(mk, k) do Sq.get(mk, k) else no_marks() end
+          if Strata.Chunk.form(c) == 0 do Wet.give(h, cx, cy, cz, class_of(r, fl, sk, Strata.Chunk.uniform_id(c)), no_marks(), no_marks(), marks)
           else
-            let i = first - 1
-            let next = cell(t, i, 5)
-            let q1 = NativeArray.set_int(q, 2 * top, next)
-            let q2 = if next == 0 do NativeArray.set_int(q1, 2 * top + 1, 0) else q1 end
-            let x = tab_x(t, i)
-            let y = tab_y(t, i)
-            let z = tab_z(t, i)
-            hunt(g, visit(g, Hunt(put(t, i, 6, no), q2, top, n + 1, ss, os, es, level, low), no, y0, base, x, y, z), no, y0, base, cells)
+            match Strata.Chunk.paletted(c) do
+              Some((ix, pal, n)) -> Wet.give(h, cx, cy, cz, 256, ix, class_table(r, fl, sk, pal, 0, n, NativeArray.make_u8(256, 11)), marks)
+              None -> Wet.give(h, cx, cy, cz, 256, class_cells(r, fl, sk, c, 0, NativeArray.make_u8(32768, 11)), same_table(0, NativeArray.make_u8(256, 0)), marks)      -- over 256 ids: rare
+            end
           end
         end
     end
+  end
+  pfn class_table(r : Strata.Blocks.Registry, fl : List(Int), sk : List(Int), pal : NativeIntArr, i : Int, n : Int, out : NativeU8Arr) : NativeU8Arr do
+    if i >= n || i >= 256 do out else class_table(r, fl, sk, pal, i + 1, n, NativeArray.set_u8(out, i, class_of(r, fl, sk, NativeArray.get_int(pal, i)))) end
+  end
+  pfn class_cells(r : Strata.Blocks.Registry, fl : List(Int), sk : List(Int), c : Strata.Chunk.Chunk, i : Int, out : NativeU8Arr) : NativeU8Arr do
+    if i >= 32768 do out else class_cells(r, fl, sk, c, i + 1, NativeArray.set_u8(out, i, class_of(r, fl, sk, Strata.Chunk.get_idx(c, Strata.Chunk.index(i))))) end
+  end
+  pfn same_table(i : Int, out : NativeU8Arr) : NativeU8Arr do
+    if i >= 256 do out else same_table(i + 1, NativeArray.set_u8(out, i, i)) end
   end
 
   -- has the step changed the cell, or is a sea about to take it?
@@ -1356,91 +1264,68 @@ mod Strata.Fluid do
     let i = find(t, x, y, z)
     if i < 0 do false else has_flag(t, i, 24) end
   end
-  pfn brim_taken(t : Tab, a : Brim) : Bool do match a do Brim(_, y, z, x, _, _) -> taken(t, x, y, z) end end
-  pfn brim_top(a : Brim) : Int do match a do Brim(s, _, _, _, _, _) -> s end end
+  -- the search told of every cell the step has changed
+  pfn tell_taken(t : Tab, h : Int, i : Int) : Bool do
+    if i >= tab_n(t) do true
+    else
+      let told = if has_flag(t, i, 24) do Wet.take(h, tab_x(t, i), tab_y(t, i), tab_z(t, i)) else true end
+      if told do tell_taken(t, h, i + 1) else false end
+    end
+  end
 
-  -- the cell's share of a pressure move, in the step's table
+  -- a cell's share of a pressure move, in the step's table
   pfn shift_cell(t0 : Tab, x : Int, y : Int, z : Int, n : Int, fam : Int) : Tab do
     match make(t0, x, y, z) do
       (t, i) -> add_flag(set_fam(set_delta(t, i, n), i, fam), i, 16)
     end
   end
-
-  -- by_sink, read through the step's reader
-  pfn drains_at(g : WetGround, base : Int, x : Int, y : Int, z : Int, n : Int) : Bool do
-    let under = look_in(g, base, x, y - 1, z)
-    if under == 9 || look_in(g, base, x - 1, y, z) == 9 || look_in(g, base, x + 1, y, z) == 9 || look_in(g, base, x, y, z - 1) == 9 || look_in(g, base, x, y, z + 1) == 9 do true
-    else if n <= 0 || under != 0 do false
-    else drains_at(g, base, x, y - 1, z, n - 1) end end
-  end
-
-  -- Outlets, the lowest first, each from the highest source left: the table with the moves made, and how many.
-  pfn match_faces(g : WetGround, t : Tab, base : Int, outs : List(Brim), srcs : List(Brim), level : Int, n : Int) : (Tab, Int) do
-    match outs do
-      Nil -> (t, n)
-      Cons(Brim(low, y, z, x, l, sea_id), rest) ->
-        if sea_id != 0 do
-          -- over a sea cell: it becomes sea when all of it lies below the sea's level
-          if low + 8 > level do match_faces(g, t, base, rest, srcs, level, n)
-          else if drains_at(g, base, x, y, z, 8) do match_faces(g, t, base, rest, srcs, level, n)
-          else match_faces(g, shift_cell(t, x, y, z, 8, sea_mark(sea_id)), base, rest, srcs, level, n + 1) end end
-        else
-          let high = match srcs do
-              Nil -> no_sea()
-              Cons(s, _) -> brim_top(s)
-            end
-          if high >= level && high - low >= 2 do
-            match srcs do
-              Nil -> (t, n)
-              Cons(Brim(_, sy, sz, sx, sl, _), more) ->
-                let m = min2(min2(8, (high - low) / 2), min2(sl, 8 - l))
-                match_faces(g, shift_cell(shift_cell(t, sx, sy, sz, 0 - m, base), x, y, z, m, base), base, rest, more, level, n + 1)
-            end
-          else if level - low >= 1 do
-            if drains_at(g, base, x, y, z, 8) do match_faces(g, t, base, rest, srcs, level, n)
-            else match_faces(g, shift_cell(t, x, y, z, min2(level - low, 8 - l), base), base, rest, srcs, level, n + 1) end
-          else (t, n) end end      -- every outlet left is at least as high
-        end
+  -- the moves a search found; an empty cell over a sea becomes that sea's block
+  pfn shift_all(g : WetGround, t : Tab, h : Int, base : Int, i : Int, n : Int) : Tab do
+    if i >= n do t
+    else
+      let x = Wet.moved(h, i, 0)
+      let y = Wet.moved(h, i, 1)
+      let z = Wet.moved(h, i, 2)
+      let fam = if Wet.moved(h, i, 4) == 0 do base else match g do WetGround(_, _, _, _, rd) -> sea_mark(rd_block(rd, x, y - 1, z)) end end
+      shift_all(g, shift_cell(t, x, y, z, Wet.moved(h, i, 3), fam), h, base, i + 1, n)
     end
   end
-
-  -- The best head there is, whether the step has changed its cells or not: is there a move to make?
-  pfn head_left(outs : List(Brim), srcs : List(Brim), level : Int) : Bool do
-    let high = List.fold_left(srcs, no_sea(), fn (m, a) -> max2(m, brim_top(a)))
-    let low = List.fold_left(outs, 100000000, fn (m, a) -> match a do Brim(s, _, _, _, _, sea_id) -> if sea_id == 0 do min2(m, s) else m end end)
-    if low >= 100000000 do false else high - low >= 2 || level - low >= 1 end
+  pfn edges_of(h : Int, i : Int, acc : List((Int, Int, Int, Int))) : List((Int, Int, Int, Int)) do
+    if i < 0 do acc else edges_of(h, i - 1, Cons((Wet.edge(h, i, 0), Wet.edge(h, i, 1), Wet.edge(h, i, 2), 0), acc)) end
   end
 
-  -- What a step's searches leave: the step's table, the searches' own, the
-  -- cells to search from next step (steps waited, x, y, z), and cells to set aside.
-  type Pressed = Pressed(Tab, Tab, List((Int, Int, Int, Int)), List((Int, Int, Int, Int)))
+  -- What a step's searches leave: the step's table, the cells to search from
+  -- next step (steps waited, x, y, z), and cells to set aside.
+  type Pressed = Pressed(Tab, List((Int, Int, Int, Int)), List((Int, Int, Int, Int)))
+
+  -- the search begun on [h] taken to its end: false if it cannot be (no memory)
+  pfn hunt(g : WetGround, h : Int) : Bool do
+    let state = Wet.run(h)
+    if state == 1 do
+      if give_chunk(g, h, Wet.need(h, 0), Wet.need(h, 1), Wet.need(h, 2)) do hunt(g, h) else false end
+    else state == 0 end
+  end
 
   -- One search from the full cell (x, y, z), and the moves it finds.
-  pfn search_from(g : WetGround, p : Pressed, no : Int, cells : Int, base : Int, waited : Int, x : Int, y : Int, z : Int) : Pressed do
+  pfn search_from(g : WetGround, p : Pressed, h : Int, base : Int, waited : Int, x : Int, y : Int, z : Int) : Pressed do
     match p do
-      Pressed(t, met, queue, es) ->
-        -- no cell visited is further than [cells] from the first, and none queued more than one beyond
-        let y0 = y - cells - 1
-        let h0 = queue_cell(Hunt(met, zeros(4 * cells + 8), -1, 0, Nil, Nil, Nil, no_sea(), 0 - no_sea()), no, y0, x, y, z)
-        match hunt(g, h0, no, y0, base, cells) do
-          Hunt(met2, _, _, _, ss, os, edges, level, _) ->
-            let outs = List.sort_by(List.filter(os, fn a -> !brim_taken(t, a)), fn (a, b) -> brim_before(a, b))
-            let srcs = List.sort_by(List.filter(ss, fn a -> !brim_taken(t, a)), fn (a, b) -> brim_above(a, b))
-            match match_faces(g, t, base, outs, srcs, level, 0) do
-              (t2, moves) ->
-                -- a head whose cells the step had already changed: look again next step
-                let queue2 = if moves == 0 && head_left(os, ss, level) do Cons((waited + 1, x, y, z), queue) else queue end
-                Pressed(t2, met2, queue2, List.fold_left(edges, es, fn (acc, e) -> match e do (ex, ey, ez) -> Cons((ex, ey, ez, 0), acc) end))
-            end
+      Pressed(t, queue, es) ->
+        let family = match g do WetGround(_, fl, _, _, _) -> nth_of(fl, base, 1) end
+        let begun = Wet.begin(h, family, x, y, z)
+        let ran = if begun do hunt(g, h) else false end
+        if !ran do Pressed(t, Cons((waited + 1, x, y, z), queue), es)
+        else
+          -- a head whose cells the step had already changed: look again next step
+          Pressed(shift_all(g, t, h, base, 0, Wet.found(h, 0)), if Wet.found(h, 1) != 0 do Cons((waited + 1, x, y, z), queue) else queue end, edges_of(h, Wet.found(h, 2) - 1, es))
         end
     end
   end
 
   -- The full cell a search from (x, y, z) starts at, as the family and the cell's height: the cell, or the full one
   -- under a part-full one. None: no search is wanted from here.
-  pfn root_of(g : WetGround, fl : List(Int), x : Int, y : Int, z : Int) : Option((Int, Int)) do
+  pfn root_of(g : WetGround, x : Int, y : Int, z : Int) : Option((Int, Int)) do
     match g do
-      WetGround(r, sk, _, rd) ->
+      WetGround(r, fl, sk, _, rd) ->
         let b = Bq.fluid_base(r, rd_block(rd, x, y, z))
         let base = if b >= 0 && has_int(fl, b) do b else match fl do
             Nil -> -1
@@ -1448,11 +1333,11 @@ mod Strata.Fluid do
           end end
         if base < 0 do None
         else
-          let c = look_in(g, base, x, y, z)
+          let c = look_rd(g, base, x, y, z)
           if c == 8 do Some((base, y))
           else if c == 10 do (if y < sea_top(sk) do Some((base, y)) else None end)
           else if c >= 1 && c <= 7 do
-            let u = look_in(g, base, x, y - 1, z)
+            let u = look_rd(g, base, x, y - 1, z)
             if u == 8 || u == 10 do Some((base, y - 1)) else None end
           else None end end end
         end
@@ -1461,12 +1346,12 @@ mod Strata.Fluid do
 
   -- the cells to search from: (steps waited, family, x, y, z), each once (flag 64)
   type Seeds = Seeds(Tab, List((Int, Int, Int, Int, Int)))
-  pfn seed_cell(sd : Seeds, g : WetGround, fl : List(Int), waited : Int, x : Int, y : Int, z : Int) : Seeds do
+  pfn seed_cell(sd : Seeds, g : WetGround, waited : Int, x : Int, y : Int, z : Int) : Seeds do
     match sd do
       Seeds(t0, l) ->
         if taken(t0, x, y, z) do sd      -- it moved: it is active next step and looked at then
         else
-          match root_of(g, fl, x, y, z) do
+          match root_of(g, x, y, z) do
             None -> sd
             Some((base, ry)) ->
               match make(t0, x, ry, z) do
@@ -1477,16 +1362,16 @@ mod Strata.Fluid do
     end
   end
 
-  pfn seed_queue(sd : Seeds, g : WetGround, fl : List(Int), l : List((Int, Int, Int, Int))) : Seeds do
+  pfn seed_queue(sd : Seeds, g : WetGround, l : List((Int, Int, Int, Int))) : Seeds do
     match l do
       Nil -> sd
-      Cons((a, x, y, z), t) -> seed_queue(seed_cell(sd, g, fl, a, x, y, z), g, fl, t)
+      Cons((a, x, y, z), t) -> seed_queue(seed_cell(sd, g, a, x, y, z), g, t)
     end
   end
-  pfn seed_now(sd : Seeds, g : WetGround, fl : List(Int), l : List((Float, Int, Int, Int, Int))) : Seeds do
+  pfn seed_now(sd : Seeds, g : WetGround, l : List((Float, Int, Int, Int, Int))) : Seeds do
     match l do
       Nil -> sd
-      Cons((_, x, y, z, _), t) -> seed_now(seed_cell(sd, g, fl, 0, x, y, z), g, fl, t)
+      Cons((_, x, y, z, _), t) -> seed_now(seed_cell(sd, g, 0, x, y, z), g, t)
     end
   end
 
@@ -1505,48 +1390,66 @@ mod Strata.Fluid do
       Cons(a, t) -> next_seed(t, if seed_before(a, best) do a else best end)
     end
   end
-  pfn visited(met : Tab, x : Int, y : Int, z : Int) : Bool do
-    let i = find(met, x, y, z)
-    if i < 0 do false else cell(met, i, 6) != 0 end
-  end
-  pfn unvisited(met : Tab, l : List((Int, Int, Int, Int, Int)), acc : List((Int, Int, Int, Int, Int))) : List((Int, Int, Int, Int, Int)) do
+  pfn unvisited(h : Int, l : List((Int, Int, Int, Int, Int)), acc : List((Int, Int, Int, Int, Int))) : List((Int, Int, Int, Int, Int)) do
     match l do
       Nil -> acc
-      Cons((a, base, x, y, z), t) -> unvisited(met, t, if visited(met, x, y, z) do acc else Cons((a, base, x, y, z), acc) end)
+      Cons((a, base, x, y, z), t) -> unvisited(h, t, if Wet.visited(h, x, y, z) do acc else Cons((a, base, x, y, z), acc) end)
+    end
+  end
+  pfn wait_all(l : List((Int, Int, Int, Int, Int)), queue : List((Int, Int, Int, Int))) : List((Int, Int, Int, Int)) do
+    match l do
+      Nil -> queue
+      Cons((a, _, x, y, z), t) -> wait_all(t, Cons((a + 1, x, y, z), queue))
     end
   end
 
   -- Search from the seed that has waited longest, drop the seeds it visited, and again; the seeds left wait another step.
-  pfn searches(g : WetGround, p : Pressed, seeds : List((Int, Int, Int, Int, Int)), no : Int, most : Int, cells : Int) : Pressed do
+  pfn searches(g : WetGround, p : Pressed, h : Int, seeds : List((Int, Int, Int, Int, Int)), left : Int) : Pressed do
     match seeds do
       Nil -> p
-      Cons(h, _) ->
-        if no > most do
-          match p do Pressed(t, met, queue, es) -> Pressed(t, met, List.fold_left(seeds, queue, fn (acc, s) -> match s do (a, _, x, y, z) -> Cons((a + 1, x, y, z), acc) end), es) end
+      Cons(s, _) ->
+        if left <= 0 do
+          match p do Pressed(t, queue, es) -> Pressed(t, wait_all(seeds, queue), es) end
         else
-          match next_seed(seeds, h) do
+          match next_seed(seeds, s) do
             (waited, base, x, y, z) ->
-              match search_from(g, p, no, cells, base, waited, x, y, z) do
-                Pressed(t, met, queue, es) -> searches(g, Pressed(t, met, queue, es), unvisited(met, seeds, Nil), no + 1, most, cells)
-              end
+              let p2 = search_from(g, p, h, base, waited, x, y, z)
+              searches(g, p2, h, but_seed(unvisited(h, seeds, Nil), x, y, z, Nil), left - 1)
           end
         end
+    end
+  end
+  -- a search that could not run visited nothing: its seed waits in the queue, not here
+  pfn but_seed(l : List((Int, Int, Int, Int, Int)), x : Int, y : Int, z : Int, acc : List((Int, Int, Int, Int, Int))) : List((Int, Int, Int, Int, Int)) do
+    match l do
+      Nil -> acc
+      Cons((a, base, sx, sy, sz), t) -> but_seed(t, x, y, z, if sx == x && sy == y && sz == z do acc else Cons((a, base, sx, sy, sz), acc) end)
     end
   end
 
   -- The pressure part of a step: [t] the step's table with every other move settled, [now] the cells that had their turn.
   pfn press(r : Strata.Blocks.Registry, fl : List(Int), sk : List(Int), mk : Strata.Store.Store(NativeU8Arr), rd : Reader, pr : Press, t : Tab, now : List((Float, Int, Int, Int, Int)), es : List((Int, Int, Int, Int))) : Pressed do
-    let g = WetGround(r, sk, mk, rd)
-    match seed_now(seed_queue(Seeds(t, Nil), g, fl, pr.fp_queue), g, fl, now) do
-      Seeds(t2, seeds) -> searches(g, Pressed(t2, tab_new(64), Nil, es), seeds, 1, pr.fp_searches, pr.fp_cells)
+    let g = WetGround(r, fl, sk, mk, rd)
+    match seed_now(seed_queue(Seeds(t, Nil), g, pr.fp_queue), g, now) do
+      Seeds(t2, seeds) ->
+        match seeds do
+          Nil -> Pressed(t2, Nil, es)
+          _ ->
+            let h = Wet.open(pr.fp_cells, sea_top(sk))
+            let ready = if h == 0 do false else tell_taken(t2, h, 0) end
+            let out = if ready do searches(g, Pressed(t2, Nil, es), h, seeds, pr.fp_searches) else Pressed(t2, wait_all(seeds, Nil), es) end
+            if h != 0 do closed(h, out) else out end
+        end
     end
   end
+  -- [p], with the handle freed
+  pfn closed(h : Int, p : Pressed) : Pressed do if Wet.close(h) do p else p end end
 
   -- A step, with the sink cells its drains relied on.
   pfn step_full(f : Fluid, w : Strata.World.World, focus : List((Float, Float, Float))) : (Fluid, Strata.Edit.Outcome, List((Int, Int, Int))) do
     match f do
       Fluid(r, fl, sk, cap, reach, fall, woken0, dormant0, _, _, _, st, ac, mk, pr) ->
-        match revive(w, woken0, dormant0) do
+        match revive(w, pr.fp_searches > 0, woken0, dormant0) do
           Revived(woken, dormant) ->
             match ac do
               Cells(ca, cn) ->
@@ -1569,8 +1472,8 @@ mod Strata.Fluid do
                                     match grant_all(t2, claims, 0, Nil) do
                                       (t3, granted) ->
                                         -- pressure, for the cells every other rule left as they were
-                                        match (if pr.fp_searches > 0 do press(r, fl, sk, mk, rd, pr, t3, now, es) else Pressed(t3, t3, Nil, es) end) do
-                                          Pressed(t4, _, queue, aside) ->
+                                        match (if pr.fp_searches > 0 do press(r, fl, sk, mk, rd, pr, t3, now, es) else Pressed(t3, Nil, es) end) do
+                                          Pressed(t4, queue, aside) ->
                                             match changed(t4, r, rd, 0, granted, Nil) do
                                               (changes, moved) ->
                                                 let o = Eq.set_many(w, changes)
@@ -1679,10 +1582,10 @@ mod Strata.Fluid do
   -- longer holds what the step saw there, or a sink it emptied a cell into
   -- is gone, the whole step is dropped and the
   -- fluid carries on from where it was. Nothing is ever half applied.
-  type Job = Job(Task((Fluid, List(Strata.Edit.Change), List((Int, Int, Int)))))
+  type Job = Job(Task((Fluid, List(Strata.Edit.Change), List((Int, Int, Int)))) needs IO.Foreign)      -- the pressure search is C
 
   doc "Begin a step on a worker. Answers the fluid to go on waking in the meantime and the job to hand to `finish`."
-  fn begin(f : Fluid needs c, w : Strata.World.World needs wcap, focus : List((Float, Float, Float))) : ((Fluid needs c), (Job needs (c, wcap))) needs c, wcap do
+  fn begin(f : Fluid needs c, w : Strata.World.World needs wcap, focus : List((Float, Float, Float))) : ((Fluid needs c), (Job needs (c, wcap, IO.Foreign))) needs c, wcap do
     match f do
       Fluid(r, fl, sk, cap, reach, fall, a, d, ev, wt, _, st, ac, mk, pr) ->
         (Fluid(r, fl, sk, cap, reach, fall, a, d, ev, wt, Nil, st, ac, mk, pr), Job(Authority.must(Task.async(fn () -> worked(f, w, focus)))))
