@@ -1,0 +1,172 @@
+-- Sculpt — voxel shapes built up from a few kinds of mass, as one would in
+-- clay: balls, limbs that taper, drums, slabs, and blades for feathers.
+--
+-- A shape is a list of stamps about a point of its own, in units that need
+-- not be voxels. Each is pressed into the grid in turn, over the ones before
+-- it. The colour of a cell is asked of the caller, who is told which way the
+-- surface faces there and where the cell is along and around the mass, so
+-- shading and markings follow the form.
+mod StrataCreature.Sculpt do
+
+  -- each ends with its paint, a number of the caller's; paint 0 cuts away
+  type CsStamp =
+    CsBall(Float, Float, Float, Float, Float, Float, Int)   -- middle, radii
+    | CsLimb(Float, Float, Float, Float, Float, Float, Float, Float, Int)   -- one end and its radius, the other end and its radius
+    | CsDrum(Float, Float, Float, Float, Float, Float, Float, Float, Int)   -- the middle of its foot, height, radii (x, z) at the foot and at the top
+    | CsSlab(Float, Float, Float, Float, Float, Float, Int)   -- two corners
+    | CsBlade(Int, Float, Float, Float, Float, Float, Float, Float, Float, Float, Int)   -- the axis it is thin along (0 x, 1 y, 2 z), root, tip, half widths at each, half thickness
+
+  doc "A ball about (x, y, z) with radii (rx, ry, rz)."
+  fn ball(x : Float, y : Float, z : Float, rx : Float, ry : Float, rz : Float, paint : Int) : CsStamp do CsBall(x, y, z, rx, ry, rz, paint) end
+  doc "A limb from a round end at (x0, y0, z0) of radius r0 to one at (x1, y1, z1) of radius r1."
+  fn limb(x0 : Float, y0 : Float, z0 : Float, r0 : Float, x1 : Float, y1 : Float, z1 : Float, r1 : Float, paint : Int) : CsStamp do CsLimb(x0, y0, z0, r0, x1, y1, z1, r1, paint) end
+  doc "An upright drum standing at (x, y, z), h tall, with radii (rx0, rz0) at its foot and (rx1, rz1) at its top."
+  fn drum(x : Float, y : Float, z : Float, h : Float, rx0 : Float, rz0 : Float, rx1 : Float, rz1 : Float, paint : Int) : CsStamp do CsDrum(x, y, z, h, rx0, rz0, rx1, rz1, paint) end
+  doc "A box between two corners."
+  fn slab(x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float, paint : Int) : CsStamp do CsSlab(x0, y0, z0, x1, y1, z1, paint) end
+  doc "A flat blade with a round tip, thin along [axis] (0 x, 1 y, 2 z), from a root of half width w0 to a tip of half width w1, half as thick as [thick] twice."
+  fn blade(axis : Int, x0 : Float, y0 : Float, z0 : Float, x1 : Float, y1 : Float, z1 : Float, w0 : Float, w1 : Float, thick : Float, paint : Int) : CsStamp do CsBlade(axis, x0, y0, z0, x1, y1, z1, w0, w1, thick, paint) end
+
+  doc "The stamp on the other side: left for right."
+  fn mirror(s : CsStamp) : CsStamp do
+    match s do
+      CsBall(x, y, z, a, b, c, p) -> CsBall(0.0 -. x, y, z, a, b, c, p)
+      CsLimb(x0, y0, z0, r0, x1, y1, z1, r1, p) -> CsLimb(0.0 -. x0, y0, z0, r0, 0.0 -. x1, y1, z1, r1, p)
+      CsDrum(x, y, z, h, a, b, c, d, p) -> CsDrum(0.0 -. x, y, z, h, a, b, c, d, p)
+      CsSlab(x0, y0, z0, x1, y1, z1, p) -> CsSlab(0.0 -. x1, y0, z0, 0.0 -. x0, y1, z1, p)
+      CsBlade(k, x0, y0, z0, x1, y1, z1, a, b, t, p) -> CsBlade(k, 0.0 -. x0, y0, z0, 0.0 -. x1, y1, z1, a, b, t, p)
+    end
+  end
+  doc "The stamps on one side, or on the other where [side] is negative."
+  fn sided(side : Float, ss : List(CsStamp)) : List(CsStamp) do if side < 0.0 do List.map(ss, fn s -> mirror(s)) else ss end end
+  doc "The stamps and their mirror images."
+  fn twin(ss : List(CsStamp)) : List(CsStamp) do List.append(ss, List.map(ss, fn s -> mirror(s))) end
+
+  pfn least(a : Float, b : Float) : Float do if a < b do a else b end end
+  pfn most(a : Float, b : Float) : Float do if a > b do a else b end end
+  -- the box a stamp fits in: low corner, high corner
+  pfn reach(s : CsStamp) : (Float, Float, Float, Float, Float, Float) do
+    match s do
+      CsBall(x, y, z, a, b, c, _) -> (x -. a, y -. b, z -. c, x +. a, y +. b, z +. c)
+      CsLimb(x0, y0, z0, r0, x1, y1, z1, r1, _) -> (least(x0 -. r0, x1 -. r1), least(y0 -. r0, y1 -. r1), least(z0 -. r0, z1 -. r1), most(x0 +. r0, x1 +. r1), most(y0 +. r0, y1 +. r1), most(z0 +. r0, z1 +. r1))
+      CsDrum(x, y, z, h, a, b, c, d, _) -> (x -. most(a, c), y, z -. most(b, d), x +. most(a, c), y +. h, z +. most(b, d))
+      CsSlab(x0, y0, z0, x1, y1, z1, _) -> (x0, y0, z0, x1, y1, z1)
+      CsBlade(k, x0, y0, z0, x1, y1, z1, w0, w1, t, _) ->
+        let rx = if k == 0 do t else most(w0, w1) end
+        let ry = if k == 1 do t else most(w0, w1) end
+        let rz = if k == 2 do t else most(w0, w1) end
+        (least(x0, x1) -. rx, least(y0, y1) -. ry, least(z0, z1) -. rz, most(x0, x1) +. rx, most(y0, y1) +. ry, most(z0, z1) +. rz)
+    end
+  end
+  pfn cuts(s : CsStamp) : Bool do
+    match s do
+      CsBall(_, _, _, _, _, _, p) -> p == 0
+      CsLimb(_, _, _, _, _, _, _, _, p) -> p == 0
+      CsDrum(_, _, _, _, _, _, _, _, p) -> p == 0
+      CsSlab(_, _, _, _, _, _, p) -> p == 0
+      CsBlade(_, _, _, _, _, _, _, _, _, _, p) -> p == 0
+    end
+  end
+  pfn down_(v : Float) : Int do float_to_int(Math.floor(v)) end
+
+  doc "The cells the stamps need at [fine] cells to a unit: (low corner x, y, z, and size x, y, z)."
+  fn bounds(ss : List(CsStamp), fine : Float) : (Int, Int, Int, Int, Int, Int) do
+    match List.fold_left(ss, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0), fn (a, s) -> if cuts(s) do a else wider(a, reach(s)) end) do
+      (x0, y0, z0, x1, y1, z1) ->
+        let lx = down_(x0 *. fine)
+        let ly = down_(y0 *. fine)
+        let lz = down_(z0 *. fine)
+        (lx, ly, lz, down_(x1 *. fine) + 1 - lx, down_(y1 *. fine) + 1 - ly, down_(z1 *. fine) + 1 - lz)
+    end
+  end
+  pfn wider(a : (Float, Float, Float, Float, Float, Float), b : (Float, Float, Float, Float, Float, Float)) : (Float, Float, Float, Float, Float, Float) do
+    match (a, b) do ((p, q, r, s, t, u), (p1, q1, r1, s1, t1, u1)) -> (least(p, p1), least(q, q1), least(r, r1), most(s, s1), most(t, t1), most(u, u1)) end
+  end
+
+  doc "The stamps pressed into a grid of those bounds. [hue] answers a cell's palette number (0 leaves it empty) from the stamp's paint, the way the surface faces (x, y, z, each -1 to 1), the distance around the mass and along it in units, and the share of the way along (0 to 1). For a blade the distance around is from -1 to 1 across it."
+  fn carve(ss : List(CsStamp), at : (Int, Int, Int, Int, Int, Int), fine : Float, hue : Int -> Float -> Float -> Float -> Float -> Float -> Float -> Int) : NativeU8Arr do
+    match at do
+      (_, _, _, sx, sy, sz) -> List.fold_left(ss, NativeArray.make_u8(sx * sy * sz, 0), fn (g, s) -> press(g, s, at, fine, hue))
+    end
+  end
+  pfn press(g : NativeU8Arr, s : CsStamp, at : (Int, Int, Int, Int, Int, Int), fine : Float, hue : Int -> Float -> Float -> Float -> Float -> Float -> Float -> Int) : NativeU8Arr do
+    match (at, reach(s)) do
+      ((lx, ly, lz, sx, sy, sz), (x0, y0, z0, x1, y1, z1)) ->
+        let i0 = Math.max_int(0, down_(x0 *. fine) - lx)
+        let j0 = Math.max_int(0, down_(y0 *. fine) - ly)
+        let k0 = Math.max_int(0, down_(z0 *. fine) - lz)
+        let i1 = Math.min_int(sx - 1, down_(x1 *. fine) - lx)
+        let j1 = Math.min_int(sy - 1, down_(y1 *. fine) - ly)
+        let k1 = Math.min_int(sz - 1, down_(z1 *. fine) - lz)
+        if i1 < i0 || j1 < j0 || k1 < k0 do g else cells(g, s, hue, fine, lx, ly, lz, sx, sy, i0, j0, i1, j1, k1, i0, j0, k0) end
+    end
+  end
+  pfn cells(g : NativeU8Arr, s : CsStamp, hue : Int -> Float -> Float -> Float -> Float -> Float -> Float -> Int, fine : Float, lx : Int, ly : Int, lz : Int, sx : Int, sy : Int, i0 : Int, j0 : Int, i1 : Int, j1 : Int, k1 : Int, i : Int, j : Int, k : Int) : NativeU8Arr do
+    if k > k1 do g
+    else if j > j1 do cells(g, s, hue, fine, lx, ly, lz, sx, sy, i0, j0, i1, j1, k1, i0, j0, k + 1)
+    else if i > i1 do cells(g, s, hue, fine, lx, ly, lz, sx, sy, i0, j0, i1, j1, k1, i0, j + 1, k)
+    else
+      let c = cell(s, (int_to_float(lx + i) +. 0.5) /. fine, (int_to_float(ly + j) +. 0.5) /. fine, (int_to_float(lz + k) +. 0.5) /. fine, hue)
+      let g1 = if c < 0 do g else NativeArray.set_u8(g, i + sx * (j + sy * k), c) end
+      cells(g1, s, hue, fine, lx, ly, lz, sx, sy, i0, j0, i1, j1, k1, i + 1, j, k)
+    end end end
+  end
+  -- what a stamp makes of the cell at (x, y, z): -1 if it is outside
+  pfn cell(s : CsStamp, x : Float, y : Float, z : Float, hue : Int -> Float -> Float -> Float -> Float -> Float -> Float -> Int) : Int do
+    match s do
+      CsBall(cx, cy, cz, rx, ry, rz, p) ->
+        let a = (x -. cx) /. rx
+        let b = (y -. cy) /. ry
+        let c = (z -. cz) /. rz
+        let q = a *. a +. b *. b +. c *. c
+        if q > 1.0 do -1 else if p == 0 do 0 else if q < 0.3 do 1 else hue(p, a, b, c, Math.atan2(a, c) *. rx, y -. cy, (b +. 1.0) *. 0.5) end end end
+      CsLimb(x0, y0, z0, r0, x1, y1, z1, r1, p) ->
+        let dx = x1 -. x0
+        let dy = y1 -. y0
+        let dz = z1 -. z0
+        let m = dx *. dx +. dy *. dy +. dz *. dz
+        let t = most(0.0, least(1.0, ((x -. x0) *. dx +. (y -. y0) *. dy +. (z -. z0) *. dz) /. most(m, 0.0001)))
+        let r = r0 +. (r1 -. r0) *. t
+        let a = (x -. x0 -. dx *. t) /. r
+        let b = (y -. y0 -. dy *. t) /. r
+        let c = (z -. z0 -. dz *. t) /. r
+        let q = a *. a +. b *. b +. c *. c
+        if q > 1.0 do -1 else if p == 0 do 0 else if q < 0.3 do 1
+        else hue(p, a, b, c, (if dz *. dz > dy *. dy do Math.atan2(a, b) else Math.atan2(a, c) end) *. (r0 +. r1) *. 0.5, t *. Math.sqrt(m), t) end end end
+      CsDrum(cx, cy, cz, h, rx0, rz0, rx1, rz1, p) ->
+        let t = (y -. cy) /. h
+        if t < 0.0 || t > 1.0 do -1
+        else
+          let rx = rx0 +. (rx1 -. rx0) *. t
+          let a = (x -. cx) /. rx
+          let c = (z -. cz) /. (rz0 +. (rz1 -. rz0) *. t)
+          let q = a *. a +. c *. c
+          if q > 1.0 do -1 else if p == 0 do 0 else if q < 0.3 && t > 0.1 && t < 0.9 do 1 else hue(p, a, 0.0, c, Math.atan2(a, c) *. rx, y -. cy, t) end end end
+        end
+      CsSlab(x0, y0, z0, x1, y1, z1, p) ->
+        if x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1 do -1 else if p == 0 do 0
+        else hue(p, 0.0, 0.0, 1.0, x -. (x0 +. x1) *. 0.5, y -. y0, (y -. y0) /. (y1 -. y0)) end end
+      CsBlade(k, x0, y0, z0, x1, y1, z1, w0, w1, th, p) ->
+        if k == 0 do flat(y, z, x, y0, z0, x0, y1, z1, x1, w0, w1, th, p, 0, hue)
+        else if k == 1 do flat(x, z, y, x0, z0, y0, x1, z1, y1, w0, w1, th, p, 1, hue)
+        else flat(x, y, z, x0, y0, z0, x1, y1, z1, w0, w1, th, p, 2, hue) end end
+    end
+  end
+  -- a blade lying in the plane (a, b), thin along c
+  pfn flat(a : Float, b : Float, c : Float, a0 : Float, b0 : Float, c0 : Float, a1 : Float, b1 : Float, c1 : Float, w0 : Float, w1 : Float, th : Float, p : Int, k : Int, hue : Int -> Float -> Float -> Float -> Float -> Float -> Float -> Int) : Int do
+    let da = a1 -. a0
+    let db = b1 -. b0
+    let m = most(da *. da +. db *. db, 0.0001)
+    let t = most(0.0, least(1.0, ((a -. a0) *. da +. (b -. b0) *. db) /. m))
+    let w = w0 +. (w1 -. w0) *. t
+    let oa = a -. a0 -. da *. t
+    let ob = b -. b0 -. db *. t
+    let oc = c -. c0 -. (c1 -. c0) *. t
+    if oa *. oa +. ob *. ob > w *. w || oc > th || oc < 0.0 -. th do -1 else if p == 0 do 0
+    else
+      let across = (oa *. db -. ob *. da) /. (Math.sqrt(m) *. w)
+      let n = if oc > 0.0 do 1.0 else -1.0 end
+      hue(p, if k == 0 do n else 0.0 end, if k == 1 do n else 0.0 end, if k == 2 do n else 0.0 end, across, t *. Math.sqrt(m), t)
+    end end
+  end
+end

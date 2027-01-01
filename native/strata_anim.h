@@ -66,8 +66,8 @@
 #define AN_SOCKETS 32              /* sockets a rig */
 #define AN_SIDE 128                /* a part's grid, voxels a side at most */
 #define AN_SHAPES 4096             /* part grids over every rig */
-#define AN_BRICKS 4096             /* occupied 8x8x8 bricks of part voxels over every rig (2 MB) */
-#define AN_BRICK_INDEX (1 << 16)   /* brick table entries over every part grid */
+#define AN_BRICKS 65536            /* occupied 8x8x8 bricks of part voxels over every rig (32 MB, of which only what is used is ever touched) */
+#define AN_BRICK_INDEX (1 << 18)   /* brick table entries over every part grid */
 #define AN_CELL 4.0f               /* the hit grid's cells, metres a side */
 #define AN_CELLS_PER_FIG 8         /* a figure covering more cells is kept in a list every query tests */
 #define AN_MARGIN 2.0f             /* metres a figure's bounds may lie outside the view planes and still count as in view */
