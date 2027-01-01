@@ -34,7 +34,7 @@
 #include "strata_alloc.h"
 #include "strata_lamps.h"
 #include "strata_order.h"
-#include "strata_far.h"
+#include "strata_far.h"   /* the build watches this file and not its headers: touch a line here when they change (last: sf_digest made faster) */
 #include "strata_text.h"
 
 #define NARR_HDR 32

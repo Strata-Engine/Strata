@@ -46,12 +46,24 @@ static int sf_digest(const uint8_t *bytes, int uniform, const uint8_t *solid, Sf
         *all_cls = (uint8_t)uniform;
         return 32;
     }
+    /* The columns with nothing solid yet, from the top row down. A row of air
+     * (class 0 all along, which is never solid) is passed over eight at a time. */
+    uint16_t open[1024];
     int left = 1024;
     memset(out, 0, sizeof *out);
+    for (int i = 0; i < 1024; i++) open[i] = (uint16_t)i;
     for (int y = 31; y >= 0 && left > 0; y--) {
         const uint8_t *row = bytes + y * 1024;
-        for (int i = 0; i < 1024; i++)
-            if (!out->top[i] && solid[row[i]]) { out->top[i] = (uint8_t)(y + 1); out->cls[i] = row[i]; left--; }
+        uint64_t any = 0;
+        for (int i = 0; i < 1024; i += 8) { uint64_t w; memcpy(&w, row + i, 8); any |= w; }
+        if (!any) continue;
+        int kept = 0;
+        for (int k = 0; k < left; k++) {
+            int i = open[k];
+            if (solid[row[i]]) { out->top[i] = (uint8_t)(y + 1); out->cls[i] = row[i]; }
+            else open[kept++] = (uint16_t)i;
+        }
+        left = kept;
     }
     return left == 1024 ? 0 : -1;
 }

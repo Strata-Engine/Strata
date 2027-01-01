@@ -1508,3 +1508,34 @@ What the numbers say:
   about 0.2 ms to search.
 - `wants` could be worked out on the fluid's worker with the step. It is on
   the main thread for now.
+
+## The timing targets that were missed (1 January 2027)
+
+Release builds on a 4-core Linux container with no GPU, old code and new on
+the same machine. For a surface chunk it is about two and a half times slower
+than the machine most of this file was measured on, so compare the two columns
+with each other and not with older tables.
+
+| what | target | before | now | |
+|---|---|---|---|---|
+| `Shapes.sweep` beside ten props, over the world's sweep | 5 us | 6.9 us | 2.1 us | met |
+| far map, tops of one chunk | 0.02 ms | 0.0245 ms | 0.009 ms | met |
+| `Fluid.wants`, 4,096 active cells | | 2.2 ms | 0.54 ms | |
+| `Stream.hold`, the same 256 chunks again | | 0.75 ms | under 0.01 ms | |
+| `set_focus` into a new chunk, 3,087 chunks loaded, mean / worst | | 4.5 / 5.8 ms | 2.0 / 2.6 ms | |
+| the same, four far levels, 14,348 chunks | | 26 / 42 ms | 8 / 14 to 19 ms | |
+| surface chunk at 1 m, median / worst | 1 / 3 ms | 9.5 / 17.5 ms | 5.0 / 6.5 ms | missed |
+| the same with the ivy example (`STRATA_GROWTH=1`) | | 22.8 / 36.4 ms | 11 / 14 ms | |
+
+`set_focus` and its bench: `forge bench focus` (`FOCUS_LEVELS`, `FOCUS_WALK`).
+Chunk times: the viewer with `STRATA_CHUNK_TIMES=1`, which now also prints a
+fingerprint of every voxel it made.
+
+Nothing that is made has changed. The fingerprints of the 200 surface chunks
+are the same with and without growth. Tests hold the order chunks arrive in,
+with one focus and with two, and the chunks `wants` names, to the numbers the
+old code gives.
+
+A surface chunk's time is now spread thin: no single function takes a tenth of
+it. Reaching 1 ms would take a different method (fewer density samples, or the
+column pass in C), not more of this.

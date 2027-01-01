@@ -1,0 +1,65 @@
+-- What entering a new chunk costs the main thread, built as a release program
+-- by `forge bench`: `Strata.Stream.set_focus` with the boxes of the viewer's
+-- far field (10 x 3 chunks at level 0, 10 x 1 at levels 1 to 4) all loaded,
+-- the focus one chunk further along x each time and everything loaded again
+-- in between (FOCUS_LEVELS=0: level 0 alone). Then the same call from where it already is (FOCUS_STAY calls,
+-- 50), and one crossing that unloads at every level (from chunk 31 to 32) made
+-- FOCUS_REPS times over (20) from the same stream,
+-- which is what a profiler should look at.
+mod FocusStep do
+  needs IO
+  alias Strata.World as Wfo
+  alias Strata.Coord as Cfo
+  alias Strata.Chunk as Chfo
+  alias Strata.Stream as Sfo
+
+  pfn flat() : Strata.Terrain.Gen do
+    Strata.Terrain.gen_levels(fn (k, seed) -> if Cfo.ky(k) < 0 do Chfo.uniform(1) else Chfo.uniform(0) end, 4)
+  end
+  pfn reg() : Strata.Blocks.Registry do
+    match Strata.Blocks.register(Strata.Blocks.empty(), Strata.Blocks.def()) do
+      Ok((r, _)) -> r
+      Err(_) -> Strata.Blocks.empty()
+    end
+  end
+  pfn micros(ns : Int, n : Int) : String do float_to_string(int_to_float(ns / n / 1000) /. 1000.0) end
+  pfn add_keys(ks : List(Strata.Coord.Key), acc : Int) : Int do
+    List.fold_left(ks, acc, fn (a, k) -> Strata.Seed.cell(a, Cfo.kx(k), Cfo.ky(k), Cfo.kz(k), Cfo.level(k)))
+  end
+  -- [n] chunks along x: nanoseconds in all, the longest, the unloaded keys in one number
+  pfn walk(s : Strata.Stream.Stream, i : Int, n : Int, acc : (Int, Int, Int)) : (Strata.Stream.Stream, (Int, Int, Int)) do
+    if i > n do (s, acc)
+    else
+      let t0 = System.monotonic_ns()
+      let s1 = Sfo.set_focus(s, [(int_to_float(i) *. 32.0 +. 0.5, 0.5, 0.5)])
+      let d = System.monotonic_ns() - t0
+      match (Sfo.take_unloads(s1), acc) do
+        ((s2, gone), (sum, most, keys)) -> walk(Sfo.run_until_settled(s2, 100000), i + 1, n, (sum + d, if d > most do d else most end, add_keys(gone, keys)))
+      end
+    end
+  end
+  pfn stay(s : Strata.Stream.Stream, n : Int) : Strata.Stream.Stream do if n <= 0 do s else stay(Sfo.set_focus(s, [(0.5, 0.5, 0.5)]), n - 1) end end
+
+  pfn again(s : Strata.Stream.Stream, n : Int, acc : Int) : Int do
+    if n <= 0 do acc else again(s, n - 1, acc + List.length((match Sfo.take_unloads(Sfo.set_focus(s, [(1024.5, 0.5, 0.5)])) do (_, gone) -> gone end))) end
+  end
+
+  fn main() : Unit needs IO do
+    let s0 = Sfo.start(Wfo.new(reg(), flat(), 7, 1.0), Sfo.config_levels(10, 3, 256, 4, 10, 1, Authority.must(Env.get_int("FOCUS_LEVELS", 4))))
+    let s1 = Sfo.run_until_settled(Sfo.set_focus(s0, [(0.5, 0.5, 0.5)]), 100000)
+    let n0 = Sfo.loaded_count(s1)
+    let t0 = System.monotonic_ns()
+    let s2 = stay(s1, Authority.must(Env.get_int("FOCUS_STAY", 50)))
+    let still = System.monotonic_ns() - t0
+    match walk(s2, 1, Authority.must(Env.get_int("FOCUS_WALK", 31)), (0, 0, 0)) do
+      (s3, (sum, most, keys)) ->
+        let reps = Authority.must(Env.get_int("FOCUS_REPS", 20))
+        let t1 = System.monotonic_ns()
+        let gone = again(s3, reps, 0)
+        let one = System.monotonic_ns() - t1
+        Authority.must(println("focus: one crossing at every level, " ++ int_to_string(reps) ++ " times: " ++ micros(one, reps) ++ " ms (" ++ int_to_string(gone / reps) ++ " chunks unloaded)"))
+        Sfo.stop(s3)
+        Authority.must(println("focus: " ++ int_to_string(n0) ++ " chunks loaded; staying " ++ micros(still, Authority.must(Env.get_int("FOCUS_STAY", 50))) ++ " ms; a chunk further " ++ micros(sum, Authority.must(Env.get_int("FOCUS_WALK", 31))) ++ " ms, the longest " ++ micros(most, 1) ++ " ms (unloads " ++ int_to_string(keys) ++ ")"))
+    end
+  end
+end
