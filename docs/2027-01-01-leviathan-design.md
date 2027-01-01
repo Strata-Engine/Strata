@@ -209,6 +209,9 @@ if not.
 - `icons.march` holds the icons, 12 by 12, as rows of letters. They go to the
   renderer as one image when the game starts.
 - `style.march` draws the carved panels.
+- `emblems.march` holds the twelve signs a god can go by, as rows of `#`. The
+  sigil over a village and the icon on a panel are both made from them. A god's
+  is `go_sign`; the seed deals the rivals theirs.
 
 Red words on a slot mean the thing cannot be paid for; faint ones, that it is not
 known yet.

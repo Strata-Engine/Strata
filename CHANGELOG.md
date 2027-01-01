@@ -5,6 +5,10 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**A god has a sign.** A new war in Leviathan asks which of twelve emblems you go
+by. It hangs over your villages and stands by their names; rivals take others.
+Saves from before are refused.
+
 **Leviathan has a new HUD.** Carved cards with painted icons, bars for what
 fills up, a tray of miracles that shows each one's sign, a tree of techs by age,
 and an explanation of every control under the pointer.
