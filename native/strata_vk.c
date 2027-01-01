@@ -28,7 +28,7 @@
 /* Rewritten by build_shaders.sh whenever the shaders change: forge decides
  * whether to recompile this file from its text alone, not from the headers
  * it includes (GAPS S14). */
-#define STRATA_SHADERS_STAMP "7d5ec1f609a3a772"
+#define STRATA_SHADERS_STAMP "2a7292c5665d86b5"
 #include "strata_shaders.h"
 #include "strata_particles.h"
 #include "strata_alloc.h"

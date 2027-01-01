@@ -137,7 +137,7 @@ void main() {
         vec3 toward = sun_toward(rand2(ivec2(gl_FragCoord.xy), int(u.light.z), 0));
         sky = sky_flat(n); sun_vis = far ? far_sun(at, n, level, toward) : sun_visible(at, n, toward);
     }
-    if (rays == 0 || far) sky = sky_flat(n);
+    if (rays == 0) sky = sky_flat(n);
     float count = meta.r;
     // the plain figures' shadow, from this frame's map, the darker of it and the
     // traced shadow; never remembered, so a moving figure's shadow leaves no trail

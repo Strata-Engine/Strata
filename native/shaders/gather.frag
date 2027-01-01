@@ -102,7 +102,7 @@ void main() {
     bool sky_turn = moving ? ((px.x & 3) + 4 * (px.y & 3)) == (frame & 15) : (((px.x >> 3) & 3) + 4 * ((px.y >> 3) & 3)) == (frame & 15);
     bool sky_now = full_sky ? sample_now : fresh ? ((px.x & 1) + 2 * (px.y & 1)) == (frame & 3) : sky_turn;
     float sun_vis = old.a;
-    int rays = mode >= 4 && mode != 8 && !far ? int(abs(u.light.w)) : 0;   // mode 8: no rays (light.frag, direct_lamps)
+    int rays = mode >= 4 && mode != 8 ? int(abs(u.light.w)) : 0;   // mode 8: no rays (light.frag, direct_lamps)
     vec3 sky = rays > 0 ? (had || full_sky ? old.rgb : sky_flat(n)) : sky_flat(n);
     float count = kept;
     if (sample_now || shade_moves) {
@@ -118,7 +118,8 @@ void main() {
         if (sample_now) count = kept + 1.0;
     }
     if (rays > 0 && sky_now) {
-        sky = mix(old.rgb, sky_light(at, n, px, frame, rays), full_sky ? 1.0 / (kept + 1.0) : 1.0 / (skyc + 1.0));
+        vec3 found = far ? sky_flat(n) * far_sky(at, n, level, rand2(px, frame, 1)) : sky_light(at, n, px, frame, rays);
+        sky = mix(old.rgb, found, full_sky ? 1.0 / (kept + 1.0) : 1.0 / (skyc + 1.0));
         skyc = min(skyc + 1.0, 64.0);
     }
     // The lamps' light, where it is gathered here: every lamp its cell lists, one of the shadow-casting ones by a ray (lamp_gather).
