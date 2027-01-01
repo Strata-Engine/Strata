@@ -597,4 +597,89 @@ mod Strata.Test.Stream do
       Sm.stop(s2)
     end
   end
+
+  -- ── Holding chunks ───────────────────────────────────────────────────────
+  -- the 27 chunks about (cx, 0, 0)
+  pfn about(cx : Int) : List(Strata.Coord.Key) do List.map(List.range(0, 27), fn i -> Cd.key(cx + i % 3 - 1, i / 9 - 1, (i / 3) % 3 - 1)) end
+  -- the keys of both lists are the same set
+  pfn same_keys(a : List(Strata.Coord.Key), b : List(Strata.Coord.Key)) : Bool do
+    List.length(a) == List.length(b) && List.length(List.filter(a, fn k -> has_key(b, k))) == List.length(a)
+  end
+  -- what was told of the walk from x = 0 to x = 320 with levels: (meshes, unloads, a reader's changes, its unloads)
+  pfn told(hold_first : Bool) : (List(Strata.Coord.Key), List(Strata.Coord.Key), List(Strata.Coord.Key), List(Strata.Coord.Key)) do
+    let s0 = at(begin_levels(), 0.5, 0.5, 0.5)
+    let (s1, _) = Sm.take_meshes(s0)
+    let (s2, _, _) = Sm.take_changed_for(s1, "game")
+    let s3 = at(if hold_first do Sm.hold(Sm.hold(s2, "a", about(0)), "b", about(3)) else s2 end, 320.5, 0.5, 0.5)
+    let (s4, ms) = Sm.take_meshes(s3)
+    let (s5, gone) = Sm.take_unloads(s4)
+    let (s6, ch, dr) = Sm.take_changed_for(s5, "game")
+    Sm.stop(s6)
+    (mesh_keys(ms), gone, ch, dr)
+  end
+
+  describe "Stream holding chunks" do
+    test "a held chunk far from the focus is loaded, and nobody but the world is told" do
+      let s0 = at(begin(8, 2), 0.5, 0.5, 0.5)
+      let (s1, _) = Sm.take_meshes(s0)
+      let (s2, _, _) = Sm.take_changed_for(s1, "game")
+      let s3 = Sm.run_until_settled(Sm.hold(s2, "a", about(20)), 20000)
+      Test.assert_true(all_loaded(Sm.world(s3), about(20)), "all 27 are loaded")
+      Test.assert_eq_int(Sm.held_count(s3), 27, "and counted")
+      let o = Ed.set_block(Sm.world(s3), 645, 1, 5, 1)
+      let s4 = Sm.run_until_settled(Sm.apply(s3, o), 20000)
+      Test.assert_eq_int(Wd.get_block(Sm.world(s4), 645, 1, 5), 1, "a held chunk can be edited")
+      let (s5, ms) = Sm.take_meshes(s4)
+      Test.assert_eq_int(List.length(ms), 0, "none of them is meshed")
+      let (s6, ch, dr) = Sm.take_changed_for(s5, "game")
+      Test.assert_eq_int(List.length(ch) + List.length(dr), 0, "a reader hears nothing of them")
+      let (s7, first, _) = Sm.take_changed_for(s6, "late")
+      Test.assert_eq_int(List.length(first), 75, "and a new reader is given the box alone")
+      -- the focus comes to them: they are meshed and told of, with the edit
+      let s8 = at(s7, 640.5, 0.5, 0.5)
+      Test.assert_eq_int(Sm.held_count(s8), 0, "near the focus they are chunks like any other")
+      let (s9, ms2) = Sm.take_meshes(s8)
+      Test.assert_true(has_key(mesh_keys(ms2), Cd.key(20, 0, 0)), "meshed")
+      let (s10, ch2, _) = Sm.take_changed_for(s9, "game")
+      Test.assert_true(has_key(ch2, Cd.key(20, 0, 0)), "and listed as loaded")
+      Test.assert_eq_int(Wd.get_block(Sm.world(s10), 645, 1, 5), 1, "the edit is there")
+      Sm.stop(s10)
+    end
+    test "chunks let go are unloaded at once, unless another holder has them" do
+      let s0 = at(begin(8, 2), 0.5, 0.5, 0.5)
+      let s1 = Sm.run_until_settled(Sm.hold(Sm.hold(s0, "a", about(20)), "b", [Cd.key(20, 0, 0)]), 20000)
+      let s2 = Sm.hold(s1, "a", Nil)
+      Test.assert_eq_int(Sm.held_count(s2), 1, "one is left")
+      Test.assert_true(Wd.is_loaded(Sm.world(s2), Cd.key(20, 0, 0)), "the one b holds")
+      let s3 = Sm.hold(s2, "b", Nil)
+      Test.assert_eq_int(Sm.loaded_count(s3), 75, "the box alone is loaded")
+      let (s4, gone) = Sm.take_unloads(s3)
+      Test.assert_eq_int(List.length(gone), 0, "the renderer, never told of them, hears nothing")
+      Sm.stop(s4)
+    end
+    test "one holder holds at most hold_max chunks, the first it names" do
+      let s0 = at(begin(64, 4), 0.5, 0.5, 0.5)
+      let s1 = Sm.run_until_settled(Sm.hold(s0, "a", List.map(List.range(0, 300), fn i -> Cd.key(20 + i, 0, 0))), 20000)
+      Test.assert_eq_int(Sm.held_count(s1), Sm.hold_max(), "no more")
+      Test.assert_true(Wd.is_loaded(Sm.world(s1), Cd.key(20, 0, 0)), "the first is in")
+      Test.assert_false(Wd.is_loaded(Sm.world(s1), Cd.key(319, 0, 0)), "the last is not")
+      Sm.stop(s1)
+    end
+    test "a walk away from held chunks gives the same meshes, unloads and lists as one from chunks let go" do
+      match (told(true), told(false)) do
+        ((m1, u1, c1, d1), (m2, u2, c2, d2)) ->
+          Test.assert_true(List.length(m2) > 0 && List.length(u2) > 0, "the walk does something")
+          Test.assert_true(same_keys(m1, m2), "the same chunks are meshed, on every level")
+          Test.assert_true(same_keys(u1, u2), "the same are unloaded for the renderer")
+          Test.assert_true(same_keys(c1, c2) && same_keys(d1, d2), "and a reader hears the same")
+      end
+    end
+    test "a regenerated stream keeps holding" do
+      let s0 = Sm.run_until_settled(Sm.hold(at(begin(8, 2), 0.5, 0.5, 0.5), "a", about(20)), 20000)
+      let s1 = Sm.run_until_settled(Sm.regenerate(s0, terrain()), 20000)
+      Test.assert_true(all_loaded(Sm.world(s1), about(20)), "the held chunks are back")
+      Test.assert_eq_int(Sm.held_count(s1), 27, "and hidden as before")
+      Sm.stop(s1)
+    end
+  end
 end

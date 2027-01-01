@@ -71,6 +71,17 @@ is solid. Functions of `Strata.Populate` that take a Ground now take `Ground
 needs capture`. The viewer shows examples with `STRATA_GROWTH=1` and in scenes
 155 to 157.
 
+**Water pressure.** `Strata.Fluid.with_pressure(f, 8, 2048)` lets connected
+water find one level: a U-shaped tunnel fills on both sides, and a shaft joined
+to the sea fills to its level. Off by default, and the simulation is then what
+it was. `Strata.Stream.hold` keeps up to 256 chunks a name loaded away from the
+focus, unmeshed; `Strata.Fluid.wants` lists those that moving water needs, and
+`Strata.Sim.with_fluid_hold` joins the two. `Strata.Fluid.with_catch_up` runs a
+few steps a call while water that was set aside makes up what it missed. A game
+whose code reaches `Strata.Fluid` (`Strata.Sound` does) must list
+`native/strata_noise.c` in its `[ffi]` sources, and `Strata.Sim.step` and
+`Strata.Fluid.begin` now need `IO.Foreign`.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,

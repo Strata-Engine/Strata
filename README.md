@@ -160,11 +160,12 @@ link = ["-I../strata/native", "-Wno-override-module", "-ffp-contract=off", "-fno
         "-Wl,-rpath,/opt/homebrew/lib"]
 ```
 
-A game that uses less lists less. `strata_noise.c` and `strata_vox.cpp`
-serve the core (noise, `.vox` import); `strata_audio.c`, `strata_anim.c` and
-`strata_ent.c` need no library beyond the system's and can be listed alone;
-only `strata_vk.c` (Vulkan, GLFW) and `strata_text.c` (FreeType, HarfBuzz)
-need Homebrew's.
+A game that uses less lists less. `strata_noise.c` (noise, and the water
+search) and `strata_vox.cpp` (`.vox` import) serve the core; a game whose
+code reaches `Strata.Fluid`, as `Strata.Sound` does, needs the first.
+`strata_audio.c`, `strata_anim.c` and `strata_ent.c` need no library beyond
+the system's; only `strata_vk.c` (Vulkan, GLFW) and `strata_text.c`
+(FreeType, HarfBuzz) need Homebrew's.
 
 A first world, in a few calls:
 
@@ -360,7 +361,8 @@ and each guide's own limits. The ones a game meets first:
 - The lighting reaches only as far as the loaded chunks, with one bounce; the
   far field is lit without rays unless a game asks for
   `Strata.Render.set_far_light`.
-- Water has no pressure and moves only in loaded chunks.
+- Water has no pressure unless a game turns it on, and moves only in loaded
+  chunks; a game can hold up to 256 more for it.
 - A store survives the game crashing, not the machine losing power (GAPS S49).
 - Generating an island chunk costs about 3.7 ms of CPU against a 1 ms target,
   and entering a new chunk spends 5 to 7 ms in `Strata.Stream.set_focus`.

@@ -38,6 +38,59 @@ it pours flowing water, so a cave under the seabed floods from above. An
 edit that touches a sea must be passed to `Strata.Fluid.wake`, as for any
 water. A cave flooded through its roof keeps some air under the roof.
 
+## Pressure
+
+Without pressure water only falls and spreads. With it, connected water
+finds one level: fill one side of a U-shaped tunnel and the other side
+rises, and a shaft joined by a tunnel to the sea fills to the sea's level.
+
+```march
+-- at most 8 bodies of water looked at a step, 2048 full cells of each
+let fluid1 = Strata.Fluid.with_pressure(fluid0, 8, 2048)
+```
+
+It is off until a game asks for it, and the simulation is then exactly what
+it was. A search goes through the full cells of a body, highest first, and
+moves water from its highest surfaces to its lowest openings, at most half
+the difference at a time, so a body always comes to rest. What to know:
+
+- A body larger than the cell limit is levelled a part at a time. A search
+  may stop before it reaches a far opening, and the two sides then stay
+  apart by more than an eighth.
+- Bodies over the step's number wait their turn, the longest waiting first.
+- A sea gives through a tunnel but takes nothing back: a lake above sea
+  level, joined to the sea only under water, does not drain.
+- Two stretches of sea at different levels joined under water: the higher
+  one raises the lower.
+
+## Out of sight
+
+A cell beside a chunk that is not loaded treats it as a wall, and water in a
+chunk that unloads is set aside until the chunk is back. Two things, both
+off at first, make that matter less:
+
+```march
+-- keep the chunks moving water needs, wherever the focus is
+let s1 = Strata.Stream.hold(s, "fluid", Strata.Fluid.wants(f))
+-- run up to 4 steps a call while water that was set aside is back and moving
+let fluid2 = Strata.Fluid.with_catch_up(fluid1, 4)
+```
+
+Call `hold` again as the water moves, a few times a second; each call
+replaces the chunks that name held, and `wants` is empty once all is at
+rest. `Strata.Sim.with_fluid_hold(sim, true)` does it four times a second.
+At most 256 chunks are held a name. See `streaming.md` for what a held chunk
+is. With both on, a flood left behind runs to its end as if it were watched,
+while it stays within what can be held.
+
+Catching up runs until the steps missed are made up, 1200 at most, or the
+water is at rest. The extra steps stop where a call would handle more cells
+than the cap. After loading a saved game, `Strata.Fluid.owe(f, steps)` says
+how many steps the water missed.
+
+In the viewer: `STRATA_PRESSURE=1`, and `STRATA_FLUID_HOLD=1` for both of
+these. Scenes 161 and 162 are a U-tunnel cut open.
+
 ![A hole dug in the sea closes](../fluid-sea-closes.png)
 ![A breached lake draining](../fluid-lake.png)
 ![The same breach from below](../fluid-waterfall.png)

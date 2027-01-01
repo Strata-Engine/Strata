@@ -27,6 +27,8 @@
 --                    2 draws the map itself. Default 0: the light modes as their stored pictures have them
 -- STRATA_FLUID=0     stop the water from moving
 -- STRATA_FLUID_CAP=n, STRATA_FLUID_REACH=n   the fluid's cell cap a step and its way-down search (defaults 4096, 16)
+-- STRATA_PRESSURE=1  the lake water and the sea have pressure: connected water finds one level (Strata.Fluid.with_pressure)
+-- STRATA_FLUID_HOLD=1  moving water keeps its chunks loaded when the camera leaves, and what was set aside catches up, 4 steps at a time
 -- STRATA_SPLASH=f     scene 21: drop a block of water from 12 cells up, and one cell from 4, at frame f
 -- STRATA_FX=1        at frame 10, one of each particle effect 3 m ahead of the camera (StrataViewer.Fx.showcase)
 -- STRATA_RIG_SWAP=1  at frame 20 the figures' body rig is replaced by a four-part orange tower (Strata.Anim.replace_rig)
@@ -3065,7 +3067,9 @@ mod StrataViewer do
 
   doc "The fluid the viewer runs at settings g: lake water flows; sea water never runs out and, below the sea's top (settings g's sea, in voxels at [scale]), does not rise."
   fn new_fluid(reg : Strata.Blocks.Registry, g : Gp, scale : Float) : Strata.Fluid.Fluid do
-    Strata.Fluid.with_limits(Strata.Fluid.with_sea_top(Strata.Fluid.new(reg, Cons((lake_base(), Strata.Fluid.flowing()), Cons((5, Strata.Fluid.sea()), Nil))), sea_v(g, scale)), Authority.must(Env.get_int("STRATA_FLUID_CAP", 4096)), Authority.must(Env.get_int("STRATA_FLUID_REACH", 16)), 4)
+    let fl = Strata.Fluid.with_limits(Strata.Fluid.with_sea_top(Strata.Fluid.new(reg, Cons((lake_base(), Strata.Fluid.flowing()), Cons((5, Strata.Fluid.sea()), Nil))), sea_v(g, scale)), Authority.must(Env.get_int("STRATA_FLUID_CAP", 4096)), Authority.must(Env.get_int("STRATA_FLUID_REACH", 16)), 4)
+    let fl2 = if Authority.must(Env.get_int("STRATA_PRESSURE", 0)) == 1 do Strata.Fluid.with_pressure(fl, 8, 2048) else fl end
+    if Authority.must(Env.get_int("STRATA_FLUID_HOLD", 0)) == 1 do Strata.Fluid.with_catch_up(fl2, 4) else fl2 end
   end
 
   -- ── Regenerating ─────────────────────────────────────────────────────────
@@ -3555,7 +3559,8 @@ mod StrataViewer do
               let m2a = edit(m2, o1)
               edit(m2a, Strata.Edit.set_block(Strata.Stream.world(sim_stream(m2a)), mx + 3, gy + 8, mz, lake_base() + 7))
             else m2 end
-          let m3 = if scripted && frame == Authority.must(Env.get_int("STRATA_BREACH", -1)) do breach(m2s, tl) else if scripted && frame == Authority.must(Env.get_int("STRATA_DRAIN", -1)) do drain_floor(m2s, tl) else m2s end end
+          let m3 = if scripted && frame == Authority.must(Env.get_int("STRATA_BREACH", -1)) do breach(m2s, tl) else if scripted && frame == Authority.must(Env.get_int("STRATA_DRAIN", -1)) do drain_floor(m2s, tl)
+            else if frame == 20 && u_scene(Authority.must(Env.get_int("STRATA_SCENE", 0))) do edit(m2s, Strata.Edit.fill_box(Strata.Stream.world(sim_stream(m2s)), 15, 142, 21, 16, 143, 23, 0)) else m2s end end end
           -- a scripted run holds the slot STRATA_SLOT names (0 to 8), for pictures of each weapon
           let slot = if scripted do (if Authority.must(Env.get_int("STRATA_SLOT", -1)) >= 0 do Authority.must(Env.get_int("STRATA_SLOT", -1)) else slot0 end) else slot_step(inp, slot_key(inp, 0, slot0)) end
           let lb = !scripted && Strata.Input.held(inp, "dig")
@@ -3635,7 +3640,7 @@ mod StrataViewer do
           let focus = Cons((x2, y2, z2), Nil)
           let hz = if Authority.must(Env.get_int("STRATA_FLUID", 1)) == 0 do 0 else Authority.must(Env.get_int("STRATA_FLUID_HZ", 30)) end
           let tick_gap = int_to_float(Authority.must(Env.get_int("STRATA_TICK_MS", if scripted do 0 else 16 end))) /. 1000.0
-          let sim0 = match m4c do Sim(ms, mf, mp) -> Strata.Sim.with_clock(Strata.Sim.with_jobs(Strata.Sim.with_tick_gap(Strata.Sim.with_fluid_hz(Strata.Sim.with_sync_fluid(Strata.Sim.new(ms, mf, mp), Authority.must(Env.get_int("STRATA_FLUID_SYNC", 0)) == 1), hz), tick_gap), job0, pjob), fn () -> Strata.Ffi.Vk.time()) end
+          let sim0 = match m4c do Sim(ms, mf, mp) -> Strata.Sim.with_clock(Strata.Sim.with_fluid_hold(Strata.Sim.with_jobs(Strata.Sim.with_tick_gap(Strata.Sim.with_fluid_hz(Strata.Sim.with_sync_fluid(Strata.Sim.new(ms, mf, mp), Authority.must(Env.get_int("STRATA_FLUID_SYNC", 0)) == 1), hz), tick_gap), job0, pjob), Authority.must(Env.get_int("STRATA_FLUID_HOLD", 0)) == 1), fn () -> Strata.Ffi.Vk.time()) end
           let t_tick = Strata.Ffi.Vk.time()
           let (sim1, sf) = Strata.Sim.step(sim0, focus, tphys, tphys_prev)
           -- a splash where a body went into water, for each physics step that just ended; spray for what the fluid's step did
@@ -3801,6 +3806,8 @@ mod StrataViewer do
   --   6 glass front   high in the air: a red glass wall with a water wall behind it, in another chunk
   --   7 glass back    the same two walls from the other side: the water wall is now the near one
   --   140..145 panes  see-through blocks in one chunk, seen through each other from six places
+  --   161, 162 U-tunnel  high in the air: two shafts joined by a tunnel, open to the camera, the right one full; the plug in the tunnel goes at
+  --                   frame 20. From in front (161), and from above and to one side (162). STRATA_PRESSURE=1 brings them level
   --   163, 164        a round island in a refracted swell, its lee from above and from low over it (StrataViewer.Sea)
   --   8 underwater    just under the sea's surface, looking up and out through it at the shore
   --   9 meadow        low over the meadow's grass, across the tall grass
@@ -4142,6 +4149,8 @@ mod StrataViewer do
       else if scene == 143 do (36.0, 128.0, 37.0, -0.738, 0.494)
       else if scene == 144 do (38.0, 148.5, 12.6, -1.5707963, -0.12)
       else (15.5, 147.5, 12.5, 2.6, -0.25) end end end end end end
+    else if scene == 161 do (16.0, 151.0, -4.0, 3.14159265, 0.0)
+    else if scene == 162 do (31.0, 169.0, 4.0, 3.82, -0.67)
     else if scene == 125 do
       -- in the test lake over its centre, two fifths of the way up from its bed, looking across it toward the breach
       match tl do
@@ -4237,7 +4246,7 @@ mod StrataViewer do
           let ey = int_to_float(land_height(land, bx, bz, seed)) +. 5.0
           (int_to_float(bx) +. 0.5, ey, int_to_float(bz) +. 0.5, int_to_float(d) *. 0.39269908, 0.0 -. Math.atan2(ey -. int_to_float(line), int_to_float(2 * rad + 8)))
       end
-    else overview_pose(land, seed) end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
+    else overview_pose(land, seed) end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
   end
 
   -- ── Timing the generator ─────────────────────────────────────────────────
@@ -4334,6 +4343,15 @@ mod StrataViewer do
         let wall = Strata.Stream.apply(p3, Strata.Edit.fill_box(Strata.Stream.world(p3), 24, 138, 6, 24, 152, 25, 5))
         settle(wall, Strata.Edit.fill_box(Strata.Stream.world(wall), 6, 139, 22, 25, 139, 26, 10))
       end
+    -- 161 and 162: a block of stone with a U of two shafts and a tunnel in it, its front a wall that is not drawn, the low-x
+    -- shaft full of lake water to a plug in the tunnel (taken out at frame 20, see frame_loop)
+    else if u_scene(scene) do
+      let holes = [(4, 139, 20, 27, 161, 24, 1), (7, 142, 21, 24, 143, 23, 0), (7, 144, 21, 10, 161, 23, 0), (21, 144, 21, 24, 161, 23, 0),
+                   (7, 142, 20, 24, 143, 20, barrier_id()), (7, 144, 20, 10, 161, 20, barrier_id()), (21, 144, 20, 24, 161, 20, barrier_id()),
+                   (15, 142, 21, 16, 143, 23, 1), (7, 142, 21, 14, 143, 23, lake_base() + 7), (7, 144, 21, 10, 159, 23, lake_base() + 7)]
+      Strata.Stream.run_until_settled(List.fold_left(holes, s, fn (a, b) -> match b do
+        (x0, y0, z0, x1, y1, z1, id) -> Strata.Stream.apply(a, Strata.Edit.fill_box(Strata.Stream.world(a), x0, y0, z0, x1, y1, z1, id))
+      end), 1000000)
     -- 16 (and 36, its torch-bearer): a pit and, from it, a tunnel 14 m into the ground: a cave mouth to look into
     else if scene == 16 || scene == 36 do
       let pit = Strata.Stream.apply(s, Strata.Edit.fill_box(w, mx - 1, gy - 3, mz + 2, mx + 1, gy + 6, mz + 7, 0))
@@ -4370,8 +4388,9 @@ mod StrataViewer do
       let clear = Strata.Stream.apply(s, Strata.Edit.fill_box(w, mx - 7, gy + 1, mz - 9, mx + 1, gy + 7, mz + 8, 0))
       let stone_floor = Strata.Stream.apply(clear, Strata.Edit.fill_box(Strata.Stream.world(clear), mx - 7, gy - 1, mz - 9, mx + 1, gy, mz + 8, 1))
       settle(stone_floor, Strata.Edit.fill_box(Strata.Stream.world(stone_floor), mx + 1, gy + 1, mz - 9, mx + 1, gy + 4, mz + 4, 13))
-    else s end end end end end end end end end end end
+    else s end end end end end end end end end end end end
   end
+  pfn u_scene(scene : Int) : Bool do scene == 161 || scene == 162 end
 
   -- the 10 cm world's poses: 27 the overview (tower, wall and cliff); anything else stands near the middle
   pfn fine_pose(scene : Int) : (Float, Float, Float, Float, Float) do

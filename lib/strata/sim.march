@@ -16,7 +16,8 @@
 --   frame is finished (what it did to the world is applied and wakes the
 --   fluid), a step owed twice over is run at once, and the next begun; then,
 --   when one is due (`fluid_hz` a second), the fluid's step begun last time
---   is finished, the cells bodies fill are marked, and the next begun; then
+--   is finished, the cells bodies fill are marked, and the next begun (and
+--   with `with_fluid_hold` the chunks moving water needs are held); then
 --   the stream ticks, at most once in `tick_gap` seconds (it waits on tasks
 --   two ticks old, so ticking every frame at a high frame rate waits on
 --   tasks not yet done). What each part cost on the main thread, and the
@@ -33,7 +34,7 @@ mod Strata.Sim do
   -- The three systems, the fluid's and physics' work in flight, and how often the fluid steps (a second) and the stream ticks (at least seconds apart; 0 every frame). With [sync_fluid] the fluid steps on the main thread (for tests).
   type SmSim = { sm_stream : Strata.Stream.Stream, sm_fluid : Strata.Fluid.Fluid, sm_physics : Strata.Physics.Physics,
                sm_fjob : Option(Strata.Fluid.Job), sm_pjob : Option(Strata.Physics.Stepping),
-               sm_fluid_hz : Int, sm_tick_gap : Float, sm_sync_fluid : Bool, sm_clock : () -> Float }
+               sm_fluid_hz : Int, sm_tick_gap : Float, sm_sync_fluid : Bool, sm_hold_fluid : Bool, sm_clock : () -> Float }
 
   -- What a step did: main-thread milliseconds for physics, the fluid and the stream's tick; whether the fluid stepped and the stream ticked; the events of the physics steps that ended (oldest first) and of the fluid step that ended.
   type SmFrame = { sf_physics_ms : Float, sf_fluid_ms : Float, sf_tick_ms : Float, sf_fluid_due : Bool, sf_ticked : Bool,
@@ -41,7 +42,7 @@ mod Strata.Sim do
 
   doc "A simulation of these three, nothing in flight: the fluid stepping 30 times a second and the stream ticking every frame."
   fn new(s : Strata.Stream.Stream needs scap, f : Strata.Fluid.Fluid needs fcap, p : Strata.Physics.Physics) : (SmSim needs (scap, fcap)) do
-    { sm_stream: s, sm_fluid: f, sm_physics: p, sm_fjob: None, sm_pjob: None, sm_fluid_hz: 30, sm_tick_gap: 0.0, sm_sync_fluid: false, sm_clock: fn () -> 0.0 }
+    { sm_stream: s, sm_fluid: f, sm_physics: p, sm_fjob: None, sm_pjob: None, sm_fluid_hz: 30, sm_tick_gap: 0.0, sm_sync_fluid: false, sm_hold_fluid: false, sm_clock: fn () -> 0.0 }
   end
   doc "The fluid steps [hz] times a second (0 never)."
   fn with_fluid_hz(m : SmSim needs capture, hz : Int) : (SmSim needs capture) do { m with sm_fluid_hz: hz } end
@@ -51,6 +52,9 @@ mod Strata.Sim do
   fn with_clock(m : SmSim needs c, clock : () -> Float needs clock_caps) : (SmSim needs (c, clock_caps)) do { m with sm_clock: clock } end
   doc "The fluid steps on the main thread, finished as it is begun."
   fn with_sync_fluid(m : SmSim needs capture, yes : Bool) : (SmSim needs capture) do { m with sm_sync_fluid: yes } end
+
+  doc "With [yes], the chunks moving water needs (`Strata.Fluid.wants`) stay loaded when the focus leaves them, looked at four times a second, so a flood runs on out of sight. Off as a simulation starts. A game that turns it off again calls `Strata.Stream.hold(s, \"fluid\", Nil)` to let them go."
+  fn with_fluid_hold(m : SmSim needs capture, yes : Bool) : (SmSim needs capture) do { m with sm_hold_fluid: yes } end
 
   fn stream(m : SmSim needs capture) : (Strata.Stream.Stream needs capture) do m.sm_stream end
   fn fluid(m : SmSim needs capture) : (Strata.Fluid.Fluid needs capture) do m.sm_fluid end
@@ -118,13 +122,14 @@ mod Strata.Sim do
   pfn crossed(t : Float, t_prev : Float, per_second : Float) : Bool do Math.floor(t *. per_second +. 0.000001) != Math.floor(t_prev *. per_second +. 0.000001) end
 
   doc "One frame of simulation at clock [t] (seconds; the last frame's was [t_prev]) about [focus]: physics, then the fluid if due, then the stream's tick if due, in that order. Answers the simulation and what the frame did."
-  fn step(m : SmSim needs c, focus : List((Float, Float, Float)), t : Float, t_prev : Float) : ((SmSim, SmFrame) needs (IO.FileRead, c)) needs c do
+  fn step(m : SmSim needs c, focus : List((Float, Float, Float)), t : Float, t_prev : Float) : ((SmSim, SmFrame) needs (IO.FileRead, IO.Foreign, c)) needs c do
     let t0 = m.sm_clock()
     let (m1, pev) = physics_go(m, focus, t)
     let p_ms = ms_since(m, t0)
     let t1 = m.sm_clock()
     let due = m.sm_fluid_hz > 0 && crossed(t, t_prev, int_to_float(m.sm_fluid_hz))
-    let (m2, fev) = if due do fluid_go(m1, focus) else (m1, Nil) end
+    let (m2a, fev) = if due do fluid_go(m1, focus) else (m1, Nil) end
+    let m2 = if m.sm_hold_fluid && crossed(t, t_prev, 4.0) do { m2a with sm_stream: Strata.Stream.hold(m2a.sm_stream, "fluid", Strata.Fluid.wants(m2a.sm_fluid)) } else m2a end
     let f_ms = ms_since(m, t1)
     let t2 = m.sm_clock()
     let ticks = m.sm_tick_gap <= 0.0 || crossed(t, t_prev, 1.0 /. m.sm_tick_gap)

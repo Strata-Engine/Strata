@@ -1,0 +1,113 @@
+-- How long pressure takes in a fluid step, built as a release program by
+-- `forge bench`. First tanks of water at rest, each larger than a search:
+-- 8 searches of 2048 cells a step. Then a U-tunnel 200 voxels round with
+-- one side filled: steps to level, and the dearest step. Last, what water
+-- out of sight costs the main thread: `wants` with 4096 active cells, and
+-- `hold` with 256 chunks, the same ones each time.
+mod PressureStep do
+  needs IO
+  alias Strata.World as Wpr
+  alias Strata.Edit as Epr
+  alias Strata.Coord as Cpr
+  alias Strata.Chunk as Chpr
+  alias Strata.Blocks as Bpr
+  alias Strata.Fluid as Fpr
+
+  pfn flat() : Strata.Terrain.Gen do
+    Strata.Terrain.gen(fn (k, seed) -> if Cpr.ky(k) < 0 do Chpr.uniform(1) else Chpr.uniform(0) end)
+  end
+  pfn reg() : Strata.Blocks.Registry do
+    match Bpr.register(Bpr.empty(), Bpr.def()) do
+      Ok((r1, _)) ->
+        match Bpr.register_fluid(r1, Bpr.with_collide(Bpr.with_layer(Bpr.with_opacity(Bpr.def(), Strata.Blocks.SeeThrough), Strata.Blocks.Translucent), false)) do
+          Ok((r2, _)) -> r2
+          Err(_) -> r1
+        end
+      Err(_) -> Bpr.empty()
+    end
+  end
+  -- chunks -3..2 on x and z, -1..3 on y
+  pfn load(w : Strata.World.World, i : Int) : Strata.World.World do
+    if i >= 180 do w
+    else
+      let k = Cpr.key(i % 6 - 3, (i / 6) % 5 - 1, i / 30 - 3)
+      load(Wpr.insert(w, k, Strata.Terrain.run(Wpr.terrain(w), k, Wpr.seed(w))), i + 1)
+    end
+  end
+  pfn box(w : Strata.World.World, x0 : Int, y0 : Int, z0 : Int, x1 : Int, y1 : Int, z1 : Int, id : Int) : Strata.World.World do
+    Epr.world(Epr.fill_box(w, x0, y0, z0, x1, y1, z1, id))
+  end
+  -- [n] tanks of 13 x 13 x 13 cells, full, in a block of stone: each a body of 2197 cells
+  pfn tanks(w : Strata.World.World, i : Int, n : Int) : Strata.World.World do
+    if i >= n do w
+    else
+      let x = 16 * (i % 4) - 32
+      let z = 16 * (i / 4) - 16
+      tanks(box(box(w, x, 0, z, x + 15, 13, z + 15, 1), x + 1, 0, z + 1, x + 13, 12, z + 13, 9), i + 1, n)
+    end
+  end
+  pfn wake_tanks(f : Strata.Fluid.Fluid, i : Int, n : Int) : Strata.Fluid.Fluid do
+    if i >= n do f else wake_tanks(Fpr.wake_cell(f, 16 * (i % 4) - 26, 6, 16 * (i / 4) - 10), i + 1, n) end
+  end
+  pfn times(f : Strata.Fluid.Fluid, w : Strata.World.World, n : Int, acc : Int) : Int do
+    if n <= 0 do acc else match Fpr.step_world(f, w, Nil) do (f2, _) -> times(f, w, n - 1, acc + Fpr.steps(f2)) end end
+  end
+  pfn drain_u(f : Strata.Fluid.Fluid, w : Strata.World.World, n : Int, worst : Int) : (Int, Int, Strata.World.World) do
+    if Fpr.active_count(f) == 0 || n >= 5000 do (n, worst, w)
+    else
+      let t0 = System.monotonic_time()
+      match Fpr.step_world(f, w, Nil) do
+        (f2, o) ->
+          let w2 = Epr.world(o)
+          let ms = System.monotonic_time() - t0
+          drain_u(f2, w2, n + 1, if ms > worst do ms else worst end)
+      end
+    end
+  end
+  pfn wake_top(f : Strata.Fluid.Fluid, s : Int, i : Int) : Strata.Fluid.Fluid do
+    if i >= s * s do f else wake_top(Fpr.wake_cell(f, i % s, 1, i / s), s, i + 1) end
+  end
+  pfn height(w : Strata.World.World, x : Int, z : Int, y : Int, acc : Int) : Int do
+    if y > 90 do acc else height(w, x, z, y + 1, acc + (match Wpr.get_block(w, x, y, z) do id -> if id >= 2 do id - 1 else 0 end end)) end
+  end
+
+  pfn wants_go(f : Strata.Fluid.Fluid, n : Int, acc : Int) : Int do if n <= 0 do acc else wants_go(f, n - 1, acc + List.length(Fpr.wants(f))) end end
+  pfn hold_go(s : Strata.Stream.Stream, ks : List(Strata.Coord.Key), n : Int) : Strata.Stream.Stream do if n <= 0 do s else hold_go(Strata.Stream.hold(s, "fluid", ks), ks, n - 1) end end
+
+  fn main() : Unit needs IO do
+    let w0 = load(Wpr.new(reg(), flat(), 7, 1.0), 0)
+    let n = Authority.must(Env.get_int("PRESSURE_TANKS", 8))
+    let reps = Authority.must(Env.get_int("PRESSURE_REPS", 20))
+    let w = tanks(w0, 0, n)
+    let f0 = Fpr.new(reg(), Cons((2, Fpr.flowing()), Nil))
+    let f = wake_tanks(Fpr.with_pressure(f0, n, 2048), 0, n)
+    let t0 = System.monotonic_time()
+    let _s = times(f, w, reps, 0)
+    let ms = System.monotonic_time() - t0
+    println("pressure: " ++ int_to_string(n) ++ " searches of 2048 cells, " ++ float_to_string(int_to_float(ms) /. int_to_float(reps)) ++ " ms a step (" ++ int_to_string(_s) ++ ")")
+    let active = List.fold_left(List.range(0, 4096), f0, fn (a, i) -> Fpr.wake_cell(a, 2 * (i % 64), 4 * (i / 1024), 2 * (i / 64 % 16)))
+    let t2 = System.monotonic_time()
+    let got = wants_go(active, 100, 0)
+    let t3 = System.monotonic_time()
+    let st = Strata.Stream.run_until_settled(Strata.Stream.set_focus(Strata.Stream.start(Wpr.new(reg(), flat(), 7, 1.0), Strata.Stream.config(6, 3, 64, 4)), [(0.5, 0.5, 0.5)]), 100000)
+    let far = List.map(List.range(0, 256), fn i -> Cpr.key(40 + i % 16, i / 128, (i / 16) % 8))
+    let held = Strata.Stream.run_until_settled(Strata.Stream.hold(st, "fluid", far), 100000)
+    let t4 = System.monotonic_time()
+    let held2 = hold_go(held, far, 100)
+    let t5 = System.monotonic_time()
+    Strata.Stream.stop(held2)
+    println("out of sight: wants, 4096 active cells, " ++ float_to_string(int_to_float(t3 - t2) /. 100.0) ++ " ms (" ++ int_to_string(got / 100) ++ " chunks); hold, 256 chunks, " ++ float_to_string(int_to_float(t5 - t4) /. 100.0) ++ " ms (" ++ int_to_string(Strata.Stream.held_count(held2)) ++ " held)")
+    -- the U: shafts s x s and 80 tall, 40 apart: 200 round
+    let s = Authority.must(Env.get_int("PRESSURE_SIDE", 4))
+    let rock = box(w0, -1, 0, -1, 2 * s + 32, 80, s, 1)
+    let dug = box(box(rock, 0, 1, 0, 2 * s + 31, s, s - 1, 0), s + 32, 1, 0, 2 * s + 31, 80, s - 1, 0)
+    let u = box(dug, 0, 1, 0, s - 1, 80, s - 1, 9)
+    let t1 = System.monotonic_time()
+    match drain_u(wake_top(Fpr.with_pressure(f0, 8, 2048), s, 0), u, 0, 0) do
+      (steps, worst, wr) ->
+        Authority.must(println("U-tunnel, " ++ int_to_string(s) ++ " wide: at rest after " ++ int_to_string(steps) ++ " steps (" ++ float_to_string(int_to_float(steps) /. 30.0) ++ " s at 30 a second), "
+          ++ int_to_string(System.monotonic_time() - t1) ++ " ms in all, the dearest step " ++ int_to_string(worst) ++ " ms; the sides stand "
+          ++ int_to_string(height(wr, 0, 0, 0, 0)) ++ " and " ++ int_to_string(height(wr, 2 * s + 31, 0, 0, 0)) ++ " eighths high"))
+    end
+  end
+end

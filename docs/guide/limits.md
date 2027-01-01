@@ -11,11 +11,19 @@
 - A freshly loaded store shows a saved edit on the horizon only once its
   chunks have loaded: the coarse copies the far field uses are made as
   chunks leave memory and are not saved.
-- Water has no pressure: it does not rise in a pipe or push uphill behind a
-  dam. It leaves a lake only over the lip of its outlet, so a big lake
-  takes minutes to drain, and a wet bed keeps a film of an eighth or two.
+- Water has no pressure unless a game turns it on
+  (`Strata.Fluid.with_pressure`). Without it, it does not rise in a pipe or
+  push uphill behind a dam, and leaves a lake only over the lip of its
+  outlet, so a big lake takes minutes to drain. A wet bed keeps a film of an
+  eighth or two.
+- With pressure, a body larger than the search's cell limit is levelled a
+  part at a time and its far sides can stay apart. The sea pushes water up
+  through a tunnel but takes none in, so a lake joined to the sea only under
+  water does not drain.
 - Water moves only in loaded chunks; at the edge of the loaded world it
-  waits.
+  waits. A game can hold up to 256 more chunks for it
+  (`Strata.Sim.with_fluid_hold`), at about 4 ms of main thread four times a
+  second with 4,096 cells moving.
 - Spray is a picture: it meets nothing and carries no water.
 - A crossing sea (`Strata.Waves.solve_crossing`) holds at most two wave
   trains at a place. Behind a group of islands the water belongs to the last

@@ -1484,3 +1484,27 @@ repairing; if it moves, look at the picture and store it again.
 tree with a store open and quits; a second run of the store, which cuts
 nothing, stands the same number of shapes with one prop remembered, read
 from the region's `shapes` section.
+
+## Water pressure, and water out of sight, against the design's budget
+
+Design: `docs/2026-12-31-water-pressure-design.md`. `bench/pressure.march`
+and `bench/fluid_step.march`, release builds, Linux container of 4 cores
+shared with other builds (load average 7 to 10): a first reading.
+
+| what | target | measured |
+|---|---|---|
+| a step with pressure off | no change | 14.6 us a cell-step against 14.4 before, one run each; the same world hash in the viewer after a lake breach and after a drain, 300 frames each |
+| 8 searches of 2,048 cells | 8 ms on the worker | 1.8 ms in C; 315 ms in March, which is why it is in C |
+| a U-tunnel of 200 voxels, one side filled, level within | 10 s | 204 steps, 6.8 s at 30 steps a second; both sides 192 eighths high; the dearest step 20 ms on the worker |
+| 256 held chunks, memory | 10 MB | not measured; 8.4 MB by size when every chunk is mixed (32 KB of cells each), less for chunks of one block |
+| 256 held chunks, main thread | nothing beyond the fluid's edits | over: `Fluid.wants` 2.6 ms with 4,096 active cells, `Stream.hold` 1.0 ms with 256 chunks; `Sim` runs both four times a second |
+
+What the numbers say:
+
+- The first version moved water between one source and one outlet at a time
+  and took 353 steps for the U-tunnel. A source now goes on to the next
+  outlet, and an outlet to the next source, in one step.
+- The dearest step of the U-tunnel is not the search's doing: one body costs
+  about 0.2 ms to search.
+- `wants` could be worked out on the fluid's worker with the step. It is on
+  the main thread for now.
