@@ -10,7 +10,8 @@
 -- STRATA_WARP=s plays s seconds first, for every god; STRATA_LOOK is what to
 -- look at (0 home, 1 your leviathan, 2 a fight, 3 a rival), STRATA_DIST from
 -- how far; STRATA_SHOW opens a panel (1 techs, 2 help, 3 your village, 4 your
--- leviathan); STRATA_MENU=1 shows the title. STRATA_BENCH=1 plays a war with
+-- leviathan); STRATA_CAST=6 or 7 brings a meteor or an earthquake down there;
+-- STRATA_AUDIO is 0 for silence or wav:path; STRATA_MENU=1 shows the title. STRATA_BENCH=1 plays a war with
 -- no window, for STRATA_MINUTES.
 mod Leviathan do
   needs IO
@@ -38,12 +39,13 @@ mod Leviathan do
   alias Leviathan.Look as LvO
   alias Leviathan.Scene as LvS
   alias Leviathan.Hud as LvH
+  alias Leviathan.Sounds as LvQ
 
   type LvPick = { lp_seed : Int, lp_size : Int, lp_rivals : Int, lp_beast : Int, lp_keen : Int }
   type LvGame = { lg_realm : Leviathan.Realm.Realm, lg_view : StrataCommand.View.CmView, lg_hand : StrataCommand.Hand.CmHand, lg_hud : Leviathan.Hud.HdView, lg_gui : Strata.Gui.GState,
-                  lg_input : Strata.Input.Input, lg_acc : Float, lg_keen : Float, lg_map : List((Float, Float, (Float, Float, Float, Float))), lg_frame : Int, lg_over : Bool, lg_time : Float, lg_cost : Int }
+                  lg_input : Strata.Input.Input, lg_acc : Float, lg_keen : Float, lg_map : List((Float, Float, (Float, Float, Float, Float))), lg_frame : Int, lg_over : Bool, lg_time : Float, lg_cost : Int, lg_focus : (Float, Float), lg_cues : List(Leviathan.Sounds.SnCue) }
   -- what a scripted run is asked for: frames, seconds to warp, what to look at, from how far, which panel
-  type LvScript = { ls_frames : Int, ls_warp : Int, ls_look : Int, ls_dist : Int, ls_show : Int }
+  type LvScript = { ls_frames : Int, ls_warp : Int, ls_look : Int, ls_dist : Int, ls_show : Int, ls_cast : Int }
 
   -- ── Keys ─────────────────────────────────────────────────────────────────
   pfn bindings() : List((String, Strata.Input.Source, Float)) do
@@ -327,7 +329,7 @@ mod Leviathan do
     else match LvM.take_shows(Leviathan.Bench.played(LvM.step(g.lg_realm), false, g.lg_keen)) do
       (r, shows) ->
         let g1 = List.fold_left(shows, { g with lg_realm: r, lg_acc: g.lg_acc -. LvM.tick() }, fn (a, w) -> match LvM.shown(w) do (what, _, _, _, _, _, words) -> if what == 4 do say(a, words) else a end end)
-        steps(g1, LvS.stepped(s, r, shows), left - 1)
+        steps({ g1 with lg_cues: List.append(LvQ.cues(r, shows, g.lg_view.cv_x, g.lg_view.cv_z), g1.lg_cues) }, LvS.stepped(s, r, shows), left - 1)
     end end end
   end
   pfn apply(st : Strata.Stream.Stream, cells : List((Int, Int, Int, Int))) : Strata.Stream.Stream do
@@ -382,7 +384,7 @@ mod Leviathan do
     end
   end
 
-  pfn play(st0 : Strata.Stream.Stream, rd0 : Strata.Render.Render, s0 : Leviathan.Scene.Scene, g0 : LvGame, t : Strata.Gui.GTheme, last : Float, sc : LvScript, buf : NativeF32Arr) : Bool do
+  pfn play(st0 : Strata.Stream.Stream, rd0 : Strata.Render.Render, s0 : Leviathan.Scene.Scene, g0 : LvGame, t : Strata.Gui.GTheme, last : Float, sc : LvScript, buf : NativeF32Arr, snd : Strata.Sound.Sound, patches : List(Int), fl : Strata.Fluid.Fluid) : Bool do
     LvK.poll()
     if LvK.should_close() || (sc.ls_frames > 0 && g0.lg_frame >= sc.ls_frames) do
       if sc.ls_frames > 0 do Authority.must(println("leviathan: " ++ int_to_string(g0.lg_cost / Math.max_int(1, g0.lg_frame)) ++ " us a frame for the game, drawing aside; " ++ int_to_string(List.length(s0.sc_actors)) ++ " figures; " ++ int_to_string(Map.size(s0.sc_rigs)) ++ " rigs")) else () end
@@ -403,17 +405,19 @@ mod Leviathan do
                 match LvS.frame(s2, rd0, part, if fast == 0.0 do 0.0 else dt end) do
                   (s3, rd1) ->
                     let v = g2.lg_view
-                    let st1 = Strata.Stream.tick(Strata.Stream.set_focus(apply(st0, cells), [(v.cv_x, v.cv_y, v.cv_z)]))
+                    let st1 = Strata.Stream.tick(if strayed(g2) do Strata.Stream.set_focus(apply(st0, cells), [(v.cv_x, v.cv_y, v.cv_z)]) else apply(st0, cells) end)
                     match Strata.Render.sync(rd1, st1) do
                       (rd2, st2) ->
                         let b = camera(v, s3.sc_shake, g2.lg_time, buf)
                         Strata.Render.set_time(g2.lg_time)
                         let _o = Strata.Render.overlay(Strata.Overlay.add_all(Strata.Overlay.empty(), marks_drawn(g2, s3, part, under)))
                         paint(g2, res, live)
+                        let h = Math.min_float(30.0, v.cv_dist *. 0.35)
+                        let snd1 = LvQ.frame(snd, patches, g2.lg_cues, (v.cv_x -. Math.sin(v.cv_yaw) *. h, v.cv_y +. h, v.cv_z -. Math.cos(v.cv_yaw) *. h), (Math.sin(v.cv_yaw), Math.cos(v.cv_yaw)), Strata.Stream.world(st2), fl, dt, ground_of(g2.lg_realm))
                         let cost = g2.lg_cost + System.monotonic_ns() / 1000 - t0
                         if !live && g2.lg_frame == sc.ls_frames - 3 do LvK.request_shot() else () end
                         let n = if Strata.Render.draw(1.0) do g2.lg_frame + 1 else g2.lg_frame end
-                        play(st2, rd2, s3, { g2 with lg_frame: n, lg_cost: cost }, t, now, sc, b)
+                        play(st2, rd2, s3, { g2 with lg_frame: n, lg_cost: cost, lg_cues: Nil, lg_focus: if strayed(g2) do (v.cv_x, v.cv_z) else g2.lg_focus end }, t, now, sc, b, snd1, patches, fl)
                     end
                 end
             end
@@ -421,6 +425,8 @@ mod Leviathan do
       end
     end end
   end
+  -- has the view left the place the land is loaded about?
+  pfn strayed(g : LvGame) : Bool do match g.lg_focus do (x, z) -> hypot(g.lg_view.cv_x -. x, g.lg_view.cv_z -. z) > 4.0 end end
   pfn camera(v : StrataCommand.View.CmView, shake : Float, time : Float, buf : NativeF32Arr) : NativeF32Arr do
     let d = shake *. 0.6
     let v1 = { v with cv_x: v.cv_x +. d *. Math.sin(time *. 47.0), cv_y: v.cv_y +. d *. Math.sin(time *. 61.0 +. 1.0) }
@@ -454,13 +460,20 @@ mod Leviathan do
     let s0 = LvS.buildings(LvS.stepped(LvS.scene(r1.rm_land, shapes, p.lp_seed), r1, Nil), r1, 100000)
     match LvS.take_edits(s0) do
       (s1, cells) ->
-        let st0 = Strata.Stream.set_focus(Strata.Stream.start(w, Strata.Stream.config_levels(8, 3, 32, 3, 8, 1, levels())), [(v.cv_x, v.cv_y, v.cv_z)])
-        let st1 = apply(settle(st0, 4000), cells)
-        let st2 = settle(st1, 2000)
-        let g = { lg_realm: r1, lg_view: v, lg_hand: LvHand.hand(), lg_hud: clear_hud(), lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_over: false, lg_time: 0.0, lg_cost: 0 }
-        let g1 = say(shown_panel(g, sc.ls_show), "Welcome. H shows how to play. Your first village needs something to study: Tab.")
+        let st0 = Strata.Stream.set_focus(Strata.Stream.start(w, Strata.Stream.with_poll(Strata.Stream.config_levels(8, 3, 32, 3, 8, 1, levels()), sc.ls_frames == 0)), [(v.cv_x, v.cv_y, v.cv_z)])
+        let st1 = apply(settle(st0, 200000), cells)
+        let st2 = settle(st1, 100000)
+        let g = { lg_realm: r1, lg_view: v, lg_hand: LvHand.hand(), lg_hud: clear_hud(), lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_over: false, lg_time: 0.0, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil }
+        let g0 = if sc.ls_cast < 0 do g else { g with lg_realm: { r1 with rm_due: [{ du_what: sc.ls_cast, du_x: v.cv_x, du_z: v.cv_z, du_left: 0.25, du_god: 0 }] } } end
+        let g1 = say(shown_panel(g0, sc.ls_show), "Welcome. H shows how to play.")
         match Strata.Render.sync(rd, st2) do
-          (rd1, st3) -> play(st3, rd1, s1, g1, t, LvK.time(), sc, NativeArray.make_f32(16, 0.0))
+          (rd1, st3) ->
+            match LvQ.open(Authority.must(Env.get("STRATA_AUDIO", if sc.ls_frames > 0 do "0" else "1" end))) do
+              (snd, patches) ->
+                let again = play(st3, rd1, s1, g1, t, LvK.time(), sc, NativeArray.make_f32(16, 0.0), snd, patches, Strata.Fluid.new(reg, Nil))
+                LvQ.close()
+                again
+            end
         end
     end
   end
@@ -559,7 +572,7 @@ mod Leviathan do
       Strata.Render.set_sun(0.45, 0.72, 0.4, 1.0, 0.93, 0.82)
       LvK.set_fog(420.0, 900.0)
       let t = { Strata.GuiDraw.theme() with gt_size: 13.0, gt_pad: 6.0, gt_gap: 5.0, gt_line: 20.0, gt_min_w: 54.0 }
-      let chosen = if menu do title(LvG.start(), LvI.start(LvI.new(Nil)), t, p, 0, sc.ls_frames) else Some(p) end
+      let chosen = if menu do title(LvG.start(), LvI.start(LvI.new(Nil)), Strata.GuiDraw.theme(), p, 0, sc.ls_frames) else Some(p) end
       let again = match chosen do
         None -> None
         Some(q) -> if start(reg, Strata.Render.new(16384), t, q, sc) do Some({ q with lp_seed: q.lp_seed % 999 + 1 }) else None end
@@ -577,7 +590,7 @@ mod Leviathan do
     if env("STRATA_BENCH", 0) == 1 do Leviathan.Bench.war(p.lp_seed, p.lp_rivals, env("STRATA_MINUTES", 20))
     else
       let frames = env("STRATA_FRAMES", 0)
-      session(p, frames == 0 || env("STRATA_MENU", 0) == 1, { ls_frames: frames, ls_warp: env("STRATA_WARP", 0), ls_look: env("STRATA_LOOK", 0), ls_dist: env("STRATA_DIST", 60), ls_show: env("STRATA_SHOW", 0) })
+      session(p, frames == 0 || env("STRATA_MENU", 0) == 1, { ls_frames: frames, ls_warp: env("STRATA_WARP", 0), ls_look: env("STRATA_LOOK", 0), ls_dist: env("STRATA_DIST", 60), ls_show: env("STRATA_SHOW", 0), ls_cast: env("STRATA_CAST", -1) })
     end
   end
 end
