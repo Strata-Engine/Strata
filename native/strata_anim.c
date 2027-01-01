@@ -27,7 +27,7 @@
  * themselves on the monotonic clock (an_x_timing). The kernel never reads a
  * clock, so no answer depends on it. */
 /* Rewritten by stamp_anim.sh whenever strata_anim.h changes (GAPS S14). */
-#define STRATA_ANIM_STAMP "72bb5aa4b0063947"
+#define STRATA_ANIM_STAMP "c277eaf720cf4135"
 #include <stdint.h>
 #include <time.h>
 #include "strata_anim.h"

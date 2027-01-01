@@ -46,6 +46,8 @@ its saves from before are refused. `LdGround`, `LdShape`, `LdWays` and
 each with its own village names, gift and soldier. The land decides who lives
 where, and a god has the people it wakes among. A village keeps its people
 when it is taken.
+Stone Age buildings, wells, bridges, walls and dress differ by people; two of
+the four still borrow their shapes from the others.
 
 **Text after a window is opened again.** A game that closed its window and
 opened another drew no text in the second one. It does now.
@@ -55,7 +57,7 @@ values into a checksummed file and back. The land, army, creature, faith and
 towns plugins each have a `Saved` module that gives their state as such a
 tree. Leviathan has a save menu, quick saves and autosaves built on them.
 
-**Block textures without image files.** `strata_tiles` paints 29 patterns
+**Block textures without image files.** `strata_tiles` paints 36 patterns
 (grass, turf, bark, brick, thatch and so on) from two colours and a seed.
 
 **Seven strategy plugins, and a game on them.** `strata_tech`, `strata_land`,

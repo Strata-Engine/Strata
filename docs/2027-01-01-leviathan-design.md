@@ -84,6 +84,13 @@ The world is a strange myth, not low fantasy.
 - Each god is a domain (the Tide, the Ember Below, the Patient Bloom, the
   Unblinking Sun, the Dream with Teeth) with its own light and a sigil that
   turns over its villages.
+- One made-up culture, drawn from old Persia and the Classic Maya cities:
+  terraces, roof combs and painted stucco with halls of columns, stepped
+  merlons and glazed brick. Stone is thatch on daub, Bronze white stucco with
+  a red foot, Iron red stucco carved in cream, Powder cream brick under
+  turquoise. A god's colour is kept for cloth, light and dress. Carved signs
+  are invented and spell nothing. `lib/style.march` carves the menus.
+  `STRATA_SHOW=6` lays out every building in every age.
 - Block textures come from `strata_tiles`, at 32 pixels a side. `lib/look.march`
   names each block's pattern and colours.
 - Woods grow in groves: green, blossom, gold, or teal with giant mushrooms.
@@ -123,6 +130,13 @@ among the people of the nearest such village.
 | Ixim | learns faster | jaguar warrior: quick, hits hard, unarmoured |
 | Sumari | richer fields | net thrower: holds leviathans, brings riders down |
 | Oruk | grows faster | horse archer: shoots from the saddle, weak when caught |
+
+`lib/build.march` paints what each people builds: a table says what it builds
+with and which shapes it takes, and the painters share their parts. It covers
+the Stone Age, and wells, bridges and walls in every age. Later ages look the
+same for all so far, and Sumari and Oruk borrow Ixim's and Ashkar's shapes.
+`STRATA_SHOW=8` stands one of every building out to look at, and `=9` the
+soldiers.
 
 A village keeps its people whoever rules it, and only they can train their own
 soldier, from the Bronze age on. So which village to take is a choice, and a
