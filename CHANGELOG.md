@@ -5,6 +5,13 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**A hand.** `strata_hand` is a new plugin: a voxel hand with four poses, one
+button to lift, put down and throw with, and the flight of thrown things. In
+Leviathan it takes trees, boulders and people. `StrataTowns.Held` is new, for
+people who are off their feet. Taking a tree or a boulder away on a slope no
+longer leaves its foot in the ground. Leviathan's saves from before are
+refused.
+
 **Lightning and fireballs.** Leviathan has a fireball to throw, and lightning
 from the start. `StrataCommand.Throw` is new: a thing held over the land,
 swung and let go. Leviathan's saves from before are refused.
