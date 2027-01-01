@@ -142,7 +142,8 @@ At 2560 x 1600, on the machine used for `RESULTS.md`. Targets only.
 | memory | 8 MB |
 
 Measured: memory 9.9 MB at radius 10 with five levels, over the target. Tops of
-one chunk 0.022 to 0.024 ms on a shared Linux machine, just over. The GPU
+one chunk 0.022 to 0.024 ms on a shared Linux machine, just over; 0.009 ms
+since the search skips rows of air and columns already found. The GPU
 figures wait for the target machine.
 
 The lake view already misses the 6 ms frame target at about 10 ms. If its part

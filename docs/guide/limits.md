@@ -22,8 +22,8 @@
   water does not drain.
 - Water moves only in loaded chunks; at the edge of the loaded world it
   waits. A game can hold up to 256 more chunks for it
-  (`Strata.Sim.with_fluid_hold`), at about 4 ms of main thread four times a
-  second with 4,096 cells moving.
+  (`Strata.Sim.with_fluid_hold`), at about 0.5 ms of main thread four times
+  a second with 4,096 cells moving, and more when the chunks held change.
 - Spray is a picture: it meets nothing and carries no water.
 - A crossing sea (`Strata.Waves.solve_crossing`) holds at most two wave
   trains at a place. Behind a group of islands the water belongs to the last
@@ -91,10 +91,13 @@
   uncapped timing uses `STRATA_OFFSCREEN=1`.
 - There is no separate upload path for devices without unified memory:
   the mapped buffer is correct everywhere and slower on a discrete GPU.
-- The frame in which the camera enters a new chunk spends 5 to 7 ms in
-  `Strata.Stream.set_focus`. See `RESULTS.md`.
-- Generating an island surface chunk at level 0 costs about 3.7 to 3.8 ms
-  of CPU made one at a time (load 11 to 21), against a 1 ms target. A
+- The frame in which the camera enters a new chunk spends about 2 ms in
+  `Strata.Stream.set_focus` with a near field of 3,000 chunks, and about 8 ms
+  with four far levels and 14,000 chunks, on a 4-core Linux container. See
+  "The timing targets that were missed" in `RESULTS.md`.
+- Generating an island surface chunk at level 0 costs about 5 ms on that
+  container, about half of what it did, against a 1 ms target. The last
+  figure from the development machine, 3.7 to 3.8 ms, is from before that. A
   coarse chunk cost about 11 ms and the far field about 30 s to fill from
   cold when last measured, before the March fix of S44 (load 34). See
   `RESULTS.md`.

@@ -39,6 +39,38 @@ mod Strata.Test.Stream do
     Sm.run_until_settled(Sm.set_focus(s, Cons((x, y, z), Nil)), 20000)
   end
 
+  -- the keys in the order the chunks come, one worker making one a tick
+  pfn arrivals(s : Strata.Stream.Stream, n : Int, acc : List(Strata.Coord.Key)) : List(Strata.Coord.Key) do
+    if n <= 0 do List.reverse(acc)
+    else
+      match Sm.take_changed_for(Sm.tick(s), "order") do
+        (s1, came, _) ->
+          let p = Sm.pending(s1)
+          let left = match p do (q, g, _, got) -> q + g + got end
+          if left == 0 && List.is_empty(came) do List.reverse(acc) else arrivals(s1, n - 1, List.fold_left(came, acc, fn (a, k) -> Cons(k, a))) end
+      end
+    end
+  end
+  pfn away(v : Int) : Int do if v < 0 do 0 - v else v end end
+  pfn side(l : Int) : Int do if l <= 0 do 1 else 2 * side(l - 1) end end
+  pfn cheb3(k : Strata.Coord.Key, x : Int, y : Int, z : Int) : Int do
+    Math.max_int(away(Cd.kx(k) - x), Math.max_int(away(Cd.ky(k) - y), away(Cd.kz(k) - z)))
+  end
+  -- level 0 first, and in a level never a chunk nearer the focus (level-0 chunk x, y, z) than one before it
+  pfn in_order(ks : List(Strata.Coord.Key), x : Int, y : Int, z : Int) : Bool do
+    match ks do
+      Nil -> true
+      Cons(a, t) ->
+        match t do
+          Nil -> true
+          Cons(b, _) ->
+            let far = fn k -> cheb3(k, x / side(Cd.level(k)), y / side(Cd.level(k)), z / side(Cd.level(k)))
+            let ok = if Cd.level(a) != Cd.level(b) do Cd.level(a) < Cd.level(b) else far(a) <= far(b) end
+            if ok do in_order(t, x, y, z) else false end
+        end
+    end
+  end
+
   pfn has_key(l : List(Strata.Coord.Key), k : Strata.Coord.Key) : Bool do
     match l do
       Nil -> false
@@ -355,6 +387,17 @@ mod Strata.Test.Stream do
       end
     end
 
+    test "chunks come level by level, those nearest a focus first, in an order that never changes" do
+      let start = fn fs -> match Sm.take_changed_for(Sm.start(Wd.new(reg(), layered(), 7, 1.0), Sm.config_levels(2, 1, 1, 1, 2, 1, 2)), "order") do (s, _, _) -> Sm.set_focus(s, fs) end
+      let one = arrivals(start([(200.5, 40.5, 330.5)]), 5000, Nil)
+      Test.assert_eq_int(List.length(one), 363, "every chunk of the boxes once")
+      Test.assert_true(in_order(one, 6, 1, 10), "level by level, nearest first")
+      let number = fn ks -> List.fold_left(ks, 0, fn (a, k) -> Strata.Seed.cell(a, Cd.kx(k), Cd.ky(k), Cd.kz(k), Cd.level(k)))
+      -- (what the streamer gave when it looked every chunk of the boxes up in the store)
+      Test.assert_eq_int(number(one), 4147134076665001061, "the order, as one number")
+      let two = arrivals(start([(200.5, 40.5, 330.5), (-90.5, 0.5, 250.5)]), 5000, Nil)
+      Test.assert_eq_int(number(two), 1960652029421812614, "and with two foci, whose boxes overlap")
+    end
     test "two focus points load the union of their boxes" do
       let s = Sm.run_until_settled(Sm.set_focus(begin(8, 2), Cons((0.5, 0.5, 0.5), Cons((640.5, 0.5, 0.5), Nil))), 20000)
       Test.assert_eq_int(Sm.loaded_count(s), 150, "two boxes that do not touch")

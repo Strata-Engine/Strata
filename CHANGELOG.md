@@ -98,6 +98,13 @@ figure's parts were read 32 bytes off, so small parts such as arms had holes
 in mirrors, shadows and glow, and mirrored voxels could take a neighbour's
 colour. They are now read right; scenes with traced figures look different.
 
+**Faster streaming and generation.** Entering a new chunk costs under half what
+it did in `Stream.set_focus`; `Fluid.wants`, `Stream.hold`, `Shapes.sweep` and
+the far map's upkeep are at least twice as fast. An island surface chunk
+takes about half the time, with or without growth. What is made, and the order
+it comes in, is unchanged. New: `Strata.Shape.meets`,
+`Strata.Query.first_boxes`. Figures in `RESULTS.md`.
+
 ## 0.3.0 — 2026-12-03
 
 A small engine release: most of the work since 0.2.0 was Ur's browser game,

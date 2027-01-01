@@ -1595,18 +1595,32 @@ mod Strata.Fluid do
   end
 
   -- ── The chunks water needs ───────────────────────────────────────────────
-  -- One more cell in chunk [k]. Cells next to each other in the list are mostly in one chunk, so the run is counted and put once.
-  type ChunkRun = ChunkRun(Strata.Store.Store(Int), Strata.Coord.Key, Int)
-  pfn run_end(c : ChunkRun) : Strata.Store.Store(Int) do match c do ChunkRun(m, k, n) -> if n > 0 do Sq.put(m, k, Sq.get(m, k) + n) else m end end end
-  pfn run_add(c : ChunkRun, x : Int, y : Int, z : Int) : ChunkRun do
-    match c do
-      ChunkRun(m, k, n) ->
-        if Kq.chunk_of(x) == Kq.kx(k) && Kq.chunk_of(y) == Kq.ky(k) && Kq.chunk_of(z) == Kq.kz(k) do ChunkRun(m, k, n + 1)
-        else ChunkRun(run_end(c), Kq.key_of_voxel(x, y, z), 1) end
-    end
+  -- How many cells each chunk has: a table of four ints a slot (the chunk's x, y, z and its count, 0 for a free slot), a
+  -- chunk in the first free slot from its hash on. Woken cells come in no order, so a store would be put to once a cell.
+  pfn slots_for(cells : Int, n : Int) : Int do if n >= 2 * cells do n else slots_for(cells, 2 * n) end end
+  -- one cell more in chunk (x, y, z), looked for from slot i on; mask: the number of slots less one
+  pfn tally(t : NativeIntArr, mask : Int, i : Int, x : Int, y : Int, z : Int) : NativeIntArr do
+    let o = 4 * int_and(i, mask)
+    let n = NativeArray.get_int(t, o + 3)
+    if n == 0 do NativeArray.set_int(NativeArray.set_int(NativeArray.set_int(NativeArray.set_int(t, o, x), o + 1, y), o + 2, z), o + 3, 1)
+    else if NativeArray.get_int(t, o) == x && NativeArray.get_int(t, o + 1) == y && NativeArray.get_int(t, o + 2) == z do NativeArray.set_int(t, o + 3, n + 1)
+    else tally(t, mask, i + 1, x, y, z) end end
   end
-  pfn run_cells(c : ChunkRun, a : NativeIntArr, i : Int, n : Int) : ChunkRun do
-    if i >= n do c else run_cells(run_add(c, NativeArray.get_int(a, 4 * i), NativeArray.get_int(a, 4 * i + 1), NativeArray.get_int(a, 4 * i + 2)), a, i + 1, n) end
+  pfn tally_voxel(t : NativeIntArr, mask : Int, x : Int, y : Int, z : Int) : NativeIntArr do
+    let cx = Kq.chunk_of(x)
+    let cy = Kq.chunk_of(y)
+    let cz = Kq.chunk_of(z)
+    tally(t, mask, cx * 73 + cy * 5233 + cz * 1031, cx, cy, cz)
+  end
+  pfn tally_cells(t : NativeIntArr, mask : Int, a : NativeIntArr, i : Int, n : Int) : NativeIntArr do
+    if i >= n do t else tally_cells(tally_voxel(t, mask, NativeArray.get_int(a, 4 * i), NativeArray.get_int(a, 4 * i + 1), NativeArray.get_int(a, 4 * i + 2)), mask, a, i + 1, n) end
+  end
+  pfn tallied(t : NativeIntArr, i : Int, acc : List((Strata.Coord.Key, Int))) : List((Strata.Coord.Key, Int)) do
+    if i < 0 do acc
+    else
+      let n = NativeArray.get_int(t, 4 * i + 3)
+      tallied(t, i - 1, if n > 0 do Cons((Kq.key(NativeArray.get_int(t, 4 * i), NativeArray.get_int(t, 4 * i + 1), NativeArray.get_int(t, 4 * i + 2)), n), acc) else acc end)
+    end
   end
   -- the chunk with more cells first, then by position, so the order is always the same
   pfn busier(a : (Strata.Coord.Key, Int), b : (Strata.Coord.Key, Int)) : Bool do
@@ -1623,17 +1637,21 @@ mod Strata.Fluid do
     match a do FluidWants(seen_, ks, n) -> if n >= Strata.Stream.hold_max() || Sq.has(seen_, k) do a else FluidWants(Sq.put(seen_, k, true), Cons(k, ks), n + 1) end end
   end
   pfn want_about(a : Wanted, k : Strata.Coord.Key, i : Int) : Wanted do
-    if i >= 27 do a else want_about(want(a, Kq.offset(k, i % 3 - 1, i / 9 - 1, (i / 3) % 3 - 1)), k, i + 1) end
+    if i >= 27 do a else if want_full(a) do a else want_about(want(a, Kq.offset(k, i % 3 - 1, i / 9 - 1, (i / 3) % 3 - 1)), k, i + 1) end end
   end
+  pfn want_full(a : Wanted) : Bool do match a do FluidWants(_, _, n) -> n >= Strata.Stream.hold_max() end end
 
   doc "The chunks moving water needs loaded, for `Strata.Stream.hold`: those with active cells or cells set aside, the one with most first, then the chunks about each; at most `Strata.Stream.hold_max`. None once the water is at rest."
   fn wants(f : Fluid needs capture) : List(Strata.Coord.Key) do
     match f do
       Fluid(_, _, _, _, _, _, a, d, _, _, _, _, ac, _, pr) ->
-        let c0 = match ac do Cells(ca, cn) -> run_cells(ChunkRun(Sq.empty(0), Kq.key(0, 0, 0), 0), ca, 0, cn) end
-        let c1 = Sq.fold(d, Sq.fold(a, c0, fn (c, k, _) -> run_add(c, Kq.kx(k), Kq.ky(k), Kq.kz(k))), fn (c, k, _) -> run_add(c, Kq.kx(k), Kq.ky(k), Kq.kz(k)))
-        let counts = run_end(List.fold_left(pr.fp_queue, c1, fn (c, q) -> match q do (_, x, y, z) -> run_add(c, x, y, z) end))
-        let ks = List.map(List.sort_by(Sq.fold(counts, Nil, fn (l, k, n) -> Cons((k, n), l)), fn (p, q) -> busier(p, q)), fn p -> match p do (k, _) -> k end)
+        let cells = (match ac do Cells(_, cn) -> cn end) + Sq.size(a) + Sq.size(d) + List.length(pr.fp_queue)
+        let mask = slots_for(cells, 64) - 1
+        let t0 = match ac do Cells(ca, cn) -> tally_cells(NativeArray.make_int(4 * (mask + 1), 0), mask, ca, 0, cn) end
+        let t1 = Sq.fold(a, t0, fn (t, k, _) -> tally_voxel(t, mask, Kq.kx(k), Kq.ky(k), Kq.kz(k)))
+        let t2 = Sq.fold(d, t1, fn (t, k, _) -> tally_voxel(t, mask, Kq.kx(k), Kq.ky(k), Kq.kz(k)))
+        let t3 = List.fold_left(pr.fp_queue, t2, fn (t, q) -> match q do (_, x, y, z) -> tally_voxel(t, mask, x, y, z) end)
+        let ks = List.map(List.sort_by(tallied(t3, mask, Nil), fn (p, q) -> busier(p, q)), fn p -> match p do (k, _) -> k end)
         match List.fold_left(ks, List.fold_left(ks, FluidWants(Sq.empty(false), Nil, 0), fn (w, k) -> want(w, k)), fn (w, k) -> want_about(w, k, 0)) do
           FluidWants(_, out, _) -> List.reverse(out)
         end

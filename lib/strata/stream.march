@@ -406,29 +406,93 @@ mod Strata.Stream do
     if a >= b && a >= c do a else if b >= c do b else c end end
   end
 
-  -- Sort one focus's box into buckets by Chebyshev distance from the chunk
-  -- [fl] holding the focus: bucket d gains the box's keys at distance d that
-  -- are not loaded and not already seen. One pass over the box; i walks it.
-  pfn bucket(w : Strata.World.World, seen : Strata.Store.Store(Bool), bs : Strata.Tree.Tree(List(Strata.Coord.Key)), fl : Strata.Coord.Key, bx : (Int, Int, Int, Int, Int, Int), multi : Bool, i : Int) : (Strata.Store.Store(Bool), Strata.Tree.Tree(List(Strata.Coord.Key))) do
-    match bx do
-      (x0, x1, y0, y1, z0, z1) ->
-        let nx = x1 - x0 + 1
-        let nz = z1 - z0 + 1
-        let ny = y1 - y0 + 1
-        if i >= nx * nz * ny do (seen, bs)
-        else
-          let x = x0 + i % nx
-          let z = z0 + (i / nx) % nz
-          let y = y0 + i / (nx * nz)
-          let k = Ko.key_at(x, y, z, Ko.level(fl))
-          -- with one focus no key can come up twice, so the seen set is left alone
-          if Wo.is_loaded(w, k) || (multi && So.has(seen, k)) do bucket(w, seen, bs, fl, bx, multi, i + 1)
-          else
-            let d = cheb(x - Ko.kx(fl), y - Ko.ky(fl), z - Ko.kz(fl))
-            bucket(w, if multi do So.put(seen, k, true) else seen end, Strata.Tree.set(bs, d, Cons(k, Strata.Tree.get(bs, d))), fl, bx, multi, i + 1)
-          end
+  -- ── Which chunks of the boxes are loaded ─────────────────────────────────
+  -- Every level's box about every focus in one array of ints, seven each (x0,
+  -- x1, y0, y1, z0, z1 and where its cells start), box l * foci + j for focus
+  -- j at level l; and a byte a cell, 1 where that chunk is loaded. The loaded
+  -- chunks are walked once to fill it. To look each cell of the boxes up in
+  -- the store instead took most of what entering a new chunk cost.
+  type BoxMarks = BoxMarks(NativeIntArr, NativeU8Arr, Int)
+  pfn boxes_of(c : Config, top : Int, fs : List(Strata.Coord.Key), grow : Int) : List((Int, Int, Int, Int, Int, Int)) do
+    List.flat_map(List.range(0, top + 1), fn l -> List.map(fs, fn f -> box_of(c, top, f, l, grow)))
+  end
+  pfn cells_of(x0 : Int, x1 : Int, y0 : Int, y1 : Int, z0 : Int, z1 : Int) : Int do (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) end
+  -- the boxes packed, and how many cells they have together
+  pfn pack_boxes(bs : List((Int, Int, Int, Int, Int, Int)), a : NativeIntArr, i : Int, at : Int) : (NativeIntArr, Int) do
+    match bs do
+      Nil -> (a, at)
+      Cons((x0, x1, y0, y1, z0, z1), t) ->
+        let a1 = NativeArray.set_int(NativeArray.set_int(NativeArray.set_int(a, i, x0), i + 1, x1), i + 2, y0)
+        let a2 = NativeArray.set_int(NativeArray.set_int(NativeArray.set_int(NativeArray.set_int(a1, i + 3, y1), i + 4, z0), i + 5, z1), i + 6, at)
+        pack_boxes(t, a2, i + 7, at + cells_of(x0, x1, y0, y1, z0, z1))
+    end
+  end
+  pfn packed(bs : List((Int, Int, Int, Int, Int, Int))) : (NativeIntArr, Int) do pack_boxes(bs, NativeArray.make_int(7 * List.length(bs), 0), 0, 0) end
+  -- which cell of box o (its first int) chunk (x, y, z) is, among all the boxes' cells; -1 outside it
+  pfn cell_in(a : NativeIntArr, o : Int, x : Int, y : Int, z : Int) : Int do
+    let x0 = NativeArray.get_int(a, o)
+    let y0 = NativeArray.get_int(a, o + 2)
+    let z0 = NativeArray.get_int(a, o + 4)
+    if x < x0 do -1 else if z < z0 do -1 else if y < y0 do -1
+    else if x > NativeArray.get_int(a, o + 1) do -1 else if z > NativeArray.get_int(a, o + 5) do -1 else if y > NativeArray.get_int(a, o + 3) do -1
+    else
+      let nx = NativeArray.get_int(a, o + 1) - x0 + 1
+      let nz = NativeArray.get_int(a, o + 5) - z0 + 1
+      NativeArray.get_int(a, o + 6) + x - x0 + nx * (z - z0 + nz * (y - y0))
+    end end end end end end
+  end
+  -- chunk (x, y, z) marked in the boxes of its level, o the first int of the next, [left] of them left
+  pfn mark_in(a : NativeIntArr, m : NativeU8Arr, o : Int, left : Int, x : Int, y : Int, z : Int) : NativeU8Arr do
+    if left <= 0 do m
+    else
+      let i = cell_in(a, o, x, y, z)
+      mark_in(a, if i >= 0 do NativeArray.set_u8(m, i, 1) else m end, o + 7, left - 1, x, y, z)
+    end
+  end
+  pfn in_packed(a : NativeIntArr, o : Int, left : Int, x : Int, y : Int, z : Int) : Bool do
+    if left <= 0 do false else if cell_in(a, o, x, y, z) >= 0 do true else in_packed(a, o + 7, left - 1, x, y, z) end end
+  end
+  -- what one walk over the loaded chunks finds: the marks, and the chunks outside their level's band (the boxes grown by one), in order
+  type Survey = Survey(BoxMarks, List(Strata.Coord.Key))
+  pfn survey_go(a : NativeIntArr, m : NativeU8Arr, bands : NativeIntArr, nf : Int, top : Int, ks : List(Strata.Coord.Key), far : List(Strata.Coord.Key)) : Survey do
+    match ks do
+      Nil -> Survey(BoxMarks(a, m, nf), List.reverse(far))
+      Cons(k, t) ->
+        match k do
+          ChunkKey(x, y, z, l) ->
+            if l < 0 do survey_go(a, m, bands, nf, top, t, Cons(k, far))
+            else if l > top do survey_go(a, m, bands, nf, top, t, Cons(k, far))
+            else
+              let keep = in_packed(bands, 7 * nf * l, nf, x, y, z)
+              survey_go(a, mark_in(a, m, 7 * nf * l, nf, x, y, z), bands, nf, top, t, if keep do far else Cons(k, far) end)
+            end end
         end
     end
+  end
+  pfn survey(c : Config, top : Int, fs : List(Strata.Coord.Key), ks : List(Strata.Coord.Key)) : Survey do
+    match (packed(boxes_of(c, top, fs, 0)), packed(boxes_of(c, top, fs, 1))) do
+      ((a, n), (bands, _)) -> survey_go(a, NativeArray.make_u8(Strata.Size.of(n), 0), bands, List.length(fs), top, ks, Nil)
+    end
+  end
+
+  -- Sort one focus's box into buckets by Chebyshev distance from the chunk
+  -- [fl] holding the focus: bucket d gains the box's keys at distance d that
+  -- are not loaded (m, from cell [at] on) and not already seen. One pass over the box; i walks it.
+  pfn bucket(m : NativeU8Arr, at : Int, seen : Strata.Store.Store(Bool), bs : Strata.Tree.Tree(List(Strata.Coord.Key)), fl : Strata.Coord.Key, x0 : Int, y0 : Int, z0 : Int, nx : Int, nz : Int, n : Int, multi : Bool, i : Int) : (Strata.Store.Store(Bool), Strata.Tree.Tree(List(Strata.Coord.Key))) do
+    if i >= n do (seen, bs)
+    else if NativeArray.get_u8(m, at + i) != 0 do bucket(m, at, seen, bs, fl, x0, y0, z0, nx, nz, n, multi, i + 1)
+    else
+      let x = x0 + i % nx
+      let z = z0 + (i / nx) % nz
+      let y = y0 + i / (nx * nz)
+      let k = Ko.key_at(x, y, z, Ko.level(fl))
+      -- with one focus no key can come up twice, so the seen set is left alone
+      if multi && So.has(seen, k) do bucket(m, at, seen, bs, fl, x0, y0, z0, nx, nz, n, multi, i + 1)
+      else
+        let d = cheb(x - Ko.kx(fl), y - Ko.ky(fl), z - Ko.kz(fl))
+        bucket(m, at, if multi do So.put(seen, k, true) else seen end, Strata.Tree.set(bs, d, Cons(k, Strata.Tree.get(bs, d))), fl, x0, y0, z0, nx, nz, n, multi, i + 1)
+      end
+    end end
   end
 
   -- how far a box reaches from [fl], the chunk holding its focus, in chunks (Chebyshev)
@@ -439,12 +503,19 @@ mod Strata.Stream do
     end
   end
 
-  pfn buckets_for(w : Strata.World.World, c : Config, top : Int, l : Int, seen : Strata.Store.Store(Bool), bs : Strata.Tree.Tree(List(Strata.Coord.Key)), fs : List(Strata.Coord.Key), multi : Bool) : Strata.Tree.Tree(List(Strata.Coord.Key)) do
+  -- o: the first int of the next focus's box
+  pfn buckets_for(a : NativeIntArr, m : NativeU8Arr, o : Int, l : Int, seen : Strata.Store.Store(Bool), bs : Strata.Tree.Tree(List(Strata.Coord.Key)), fs : List(Strata.Coord.Key), multi : Bool) : Strata.Tree.Tree(List(Strata.Coord.Key)) do
     match fs do
       Nil -> bs
       Cons(f, t) ->
-        match bucket(w, seen, bs, head_or(focus_at(Cons(f, Nil), l), f), box_of(c, top, f, l, 0), multi, 0) do
-          (seen2, bs2) -> buckets_for(w, c, top, l, seen2, bs2, t, multi)
+        let x0 = NativeArray.get_int(a, o)
+        let y0 = NativeArray.get_int(a, o + 2)
+        let z0 = NativeArray.get_int(a, o + 4)
+        let nx = NativeArray.get_int(a, o + 1) - x0 + 1
+        let nz = NativeArray.get_int(a, o + 5) - z0 + 1
+        let n = nx * nz * (NativeArray.get_int(a, o + 3) - y0 + 1)
+        match bucket(m, NativeArray.get_int(a, o + 6), seen, bs, head_or(focus_at(Cons(f, Nil), l), f), x0, y0, z0, nx, nz, n, multi, 0) do
+          (seen2, bs2) -> buckets_for(a, m, o + 7, l, seen2, bs2, t, multi)
         end
     end
   end
@@ -473,7 +544,7 @@ mod Strata.Stream do
   end
 
   -- One level's wanted chunks that are not loaded, nearest to a focus first.
-  pfn missing_at(w : Strata.World.World, c : Config, top : Int, fs : List(Strata.Coord.Key), l : Int) : List(Strata.Coord.Key) do
+  pfn missing_at(bm : BoxMarks, c : Config, top : Int, fs : List(Strata.Coord.Key), l : Int) : List(Strata.Coord.Key) do
     let far = List.fold_left(fs, 0, fn (m, f) ->
       let r = reach(head_or(focus_at(Cons(f, Nil), l), f), box_of(c, top, f, l, 0))
       if r > m do r else m end)
@@ -481,15 +552,15 @@ mod Strata.Stream do
       Cons(_, Cons(_, _)) -> true
       _ -> false
     end
-    drain(buckets_for(w, c, top, l, So.empty(false), Strata.Tree.from_list(nils(far + 1, Nil), Nil), fs, multi), far, Nil)
+    match bm do BoxMarks(a, m, nf) -> drain(buckets_for(a, m, 7 * nf * l, l, So.empty(false), Strata.Tree.from_list(nils(far + 1, Nil), Nil), fs, multi), far, Nil) end
   end
 
   -- Wanted chunks that are not loaded: level 0 nearest to a focus first,
   -- then each coarser level likewise.
-  pfn missing(w : Strata.World.World, c : Config, fs : List(Strata.Coord.Key)) : List(Strata.Coord.Key) do
+  pfn missing(w : Strata.World.World, c : Config, fs : List(Strata.Coord.Key), bm : BoxMarks) : List(Strata.Coord.Key) do
     let hi = top(c, w)
-    let coarse = List.fold_left(List.reverse(List.range(1, hi + 1)), Nil, fn (acc, l) -> List.append(missing_at(w, c, hi, fs, l), acc))
-    List.append(missing_at(w, c, hi, fs, 0), coarse)
+    let coarse = List.fold_left(List.reverse(List.range(1, hi + 1)), Nil, fn (acc, l) -> List.append(missing_at(bm, c, hi, fs, l), acc))
+    List.append(missing_at(bm, c, hi, fs, 0), coarse)
   end
 
   -- ── Unloading ────────────────────────────────────────────────────────────
@@ -501,46 +572,19 @@ mod Strata.Stream do
     end
   end
 
-  -- every level's band box about each focus, level 0 first: worked out once a walk
-  pfn bands(c : Config, top : Int, fs : List(Strata.Coord.Key)) : List(List((Int, Int, Int, Int, Int, Int))) do
-    List.map(List.range(0, top + 1), fn l -> List.map(fs, fn f -> box_of(c, top, f, l, 1)))
-  end
-  pfn in_any(bxs : List((Int, Int, Int, Int, Int, Int)), k : Strata.Coord.Key) : Bool do
-    match bxs do
-      Nil -> false
-      Cons((x0, x1, y0, y1, z0, z1), t) ->
-        if Ko.kx(k) < x0 do in_any(t, k) else if Ko.kx(k) > x1 do in_any(t, k)
-        else if Ko.kz(k) < z0 do in_any(t, k) else if Ko.kz(k) > z1 do in_any(t, k)
-        else if Ko.ky(k) < y0 do in_any(t, k) else if Ko.ky(k) > y1 do in_any(t, k)
-        else true end end end end end end
-    end
-  end
-  pfn nth_bands(bl : List(List((Int, Int, Int, Int, Int, Int))), l : Int) : List((Int, Int, Int, Int, Int, Int)) do
-    match bl do
-      Nil -> Nil
-      Cons(h, t) -> if l <= 0 do h else nth_bands(t, l - 1) end
-    end
-  end
-
-  -- Unload every key in [ks] outside its level's band ([bl], from `bands`).
-  pfn drop_far(d : Dropped, ks : List(Strata.Coord.Key), top : Int, bl : List(List((Int, Int, Int, Int, Int, Int)))) : Dropped do
+  -- Unload every key in [ks]; `wake_all` sees to the coarse chunks over them.
+  pfn drop_all(d : Dropped, ks : List(Strata.Coord.Key)) : Dropped do
     match ks do
       Nil -> d
       Cons(k, t) ->
-        let l = Ko.level(k)
-        let keep = if l < 0 do false else if l > top do false else in_any(nth_bands(bl, l), k) end end
-        if keep do drop_far(d, t, top, bl)
-        else
-          match d do
-            Dropped(w, m, gone) ->
-              -- hidden chunks were seen to already (review); a held one stays in the world, and is gone for everyone else
-              if is_hidden(gone, k) do drop_far(d, t, top, bl)
-              else if is_held(gone, k) do drop_far(Dropped(w, wake(forget(m, k), w, k, top), hide(log_unload(gone, k), k)), t, top, bl)
-              else
-                let w2 = Wo.unload(w, k)
-                drop_far(Dropped(w2, wake(forget(m, k), w2, k, top), log_unload(gone, k)), t, top, bl)
-              end end
-          end
+        match d do
+          Dropped(w, m, gone) ->
+            -- hidden chunks were seen to already (review); a held one stays in the world, and is gone for everyone else
+            if is_hidden(gone, k) do drop_all(d, t)
+            else if is_held(gone, k) do drop_all(Dropped(w, forget(m, k), hide(log_unload(gone, k), k)), t)
+            else
+              drop_all(Dropped(Wo.unload(w, k), forget(m, k), log_unload(gone, k)), t)
+            end end
         end
     end
   end
@@ -566,8 +610,8 @@ mod Strata.Stream do
     List.fold_left(lg.sl_holds, Nil, fn (acc, h) -> match h do SlHold(_, ks) -> List.append(List.filter(ks, fn k -> !Wo.is_loaded(w, k)), acc) end)
   end
   -- the queue: what the boxes want, then what is held
-  pfn wanted(w : Strata.World.World, c : Config, fs : List(Strata.Coord.Key), lg : ChunkLog) : List(Strata.Coord.Key) do
-    let q = missing(w, c, fs)
+  pfn wanted(w : Strata.World.World, c : Config, fs : List(Strata.Coord.Key), bm : BoxMarks, lg : ChunkLog) : List(Strata.Coord.Key) do
+    let q = missing(w, c, fs, bm)
     match lg.sl_holds do
       Nil -> q
       _ -> List.append(q, held_missing(w, lg))
@@ -602,10 +646,29 @@ mod Strata.Stream do
   doc "The most chunks one holder may hold."
   fn hold_max() : Int do 256 end
 
+  pfn same_keys(a : List(Strata.Coord.Key), b : List(Strata.Coord.Key)) : Bool do
+    match a do
+      Nil -> List.is_empty(b)
+      Cons(k, t) ->
+        match b do
+          Nil -> false
+          Cons(l, u) -> if Ko.key_eq(k, l) do same_keys(t, u) else false end
+        end
+    end
+  end
+  -- whether the last one to ask, [name], holds just these keys already: then there is nothing to do
+  pfn holds_same(hs : List(HoldSet), name : String, keys : List(Strata.Coord.Key)) : Bool do
+    match hs do
+      Nil -> false
+      Cons(SlHold(n, ks), _) -> if n != name do false else same_keys(ks, keys) end
+    end
+  end
+
   doc "Keep the level-0 chunks [keys] loaded for the holder called [name], wherever the focus is, in place of the keys it held before (Nil: none). Those not loaded are generated after everything the focus wants. A chunk loaded only because it is held is in `world`, so it can be edited and simulated, but it is not meshed, and `take_unloads` and the readers of `take_changed_for` see it as not loaded, until the focus comes near. At most the first `hold_max` keys count, so give the ones that matter most first. A chunk no longer held and out of the focus's range is unloaded at once. `Strata.Fluid.wants` lists the chunks moving water needs."
   fn hold(s : Stream needs capture, name : String, keys : List(Strata.Coord.Key)) : (Stream needs capture) do
     match s do
       Stream(w, c, fs, q, got, gts, mts, m, gone, gts2, mts2, rd) ->
+        if holds_same(gone.sl_holds, name, keys) do s else
         let others = List.filter(gone.sl_holds, fn h -> match h do SlHold(n, _) -> n != name end)
         let ks = hold_keys(keys, hold_max(), So.empty(false), Nil)
         let holds = match ks do
@@ -620,6 +683,7 @@ mod Strata.Stream do
                 Nil -> q
                 _ -> List.append(q, fresh)
               end, got, gts, mts, m2, lg2, gts2, mts2, rd)
+        end
         end
     end
   end
@@ -643,12 +707,19 @@ mod Strata.Stream do
       Stream(w, c, _, _, got, gts, mts, m, gone, gts2, mts2, rd) ->
         let fs = focus_keys(w, points, Nil)
         let seen_to = review(Dropped(w, m, gone), So.keys(gone.sl_hidden), c, fs)
-        match drop_far(seen_to, match seen_to do Dropped(w1, _, _) -> So.keys(Wo.chunks(w1)) end, top(c, w), bands(c, top(c, w), fs)) do
-          Dropped(w2, m2, gone2) ->
+        match survey(c, top(c, w), fs, match seen_to do Dropped(w1, _, _) -> So.keys(Wo.chunks(w1)) end) do
+          Survey(bm0, far) ->
+        match drop_all(seen_to, far) do
+          Dropped(w2, m1, gone2) ->
+            let (bm, m2) = match (bm0, m1) do
+                (BoxMarks(a, marks, nf), Meshing(need, asked, ready, todo, clock)) ->
+                  match wake_all(w2, a, marks, nf, top(c, w2), far, todo) do Woken(marks2, todo2) -> (BoxMarks(a, marks2, nf), Meshing(need, asked, ready, todo2, clock)) end
+              end
             -- stale keys still loaded (kept within the unload band) or wanted keep their place at the head of the queue
             let rd2 = match rd do Redo(st, n) -> Redo(So.fold(st, So.empty(0), fn (acc, k, v) -> if stale_wanted(c, top(c, w2), fs, w2, k) do So.put(acc, k, v) else acc end), n) end
             let ks = match rd2 do Redo(st, _) -> So.keys(st) end
-            Stream(w2, c, fs, prepend(ks, wanted(w2, c, fs, gone2)), got, gts, mts, m2, gone2, gts2, mts2, rd2)
+            Stream(w2, c, fs, prepend(ks, wanted(w2, c, fs, bm, gone2)), got, gts, mts, m2, gone2, gts2, mts2, rd2)
+        end
         end
     end
   end
@@ -662,7 +733,7 @@ mod Strata.Stream do
           (w2, dropped) ->
             let m2 = List.fold_left(dropped, m, fn (acc, k) -> forget(acc, k))
             let m3 = stale(m2, w2, So.keys(Wo.chunks(w2)))
-            Stream(w2, c, fs, wanted(w2, c, fs, gone), Nil, Nil, Nil, m3, List.fold_left(dropped, gone, fn (lg, k) -> if is_hidden(lg, k) do unhide(lg, k) else log_unload(lg, k) end), Nil, Nil, Redo(So.empty(0), n))
+            Stream(w2, c, fs, wanted(w2, c, fs, match survey(c, top(c, w2), fs, So.keys(Wo.chunks(w2))) do Survey(bm, _) -> bm end, gone), Nil, Nil, Nil, m3, List.fold_left(dropped, gone, fn (lg, k) -> if is_hidden(lg, k) do unhide(lg, k) else log_unload(lg, k) end), Nil, Nil, Redo(So.empty(0), n))
         end
     end
   end
@@ -677,18 +748,48 @@ mod Strata.Stream do
     end
   end
 
-  -- [k] unloaded: a coarse chunk over it, or over a chunk that needed it as a
-  -- neighbour, may no longer have all its children meshable, and so must be
-  -- meshed itself. Those are the parents of k's 27, at most 8 keys: put the
-  -- loaded ones on the todo list (send_meshes decides).
-  pfn wake(m : Meshing, w : Strata.World.World, k : Strata.Coord.Key, top : Int) : Meshing do
-    if Ko.level(k) >= top do m
+  -- The chunks [ks] unloaded (or hidden): a coarse chunk over one, or over a
+  -- chunk that needed it as a neighbour, may no longer have all its children
+  -- meshable, and so must be meshed itself. Those are the parents of a
+  -- chunk's 27, at most 8 keys: the loaded ones go on the todo list
+  -- (send_meshes decides), the last of [ks] first. Chunks next to each other
+  -- share them, so each is put there once: [m] is 1 where a chunk of the
+  -- boxes is loaded, and made 2 where it is on the list.
+  pfn wake_all(w : Strata.World.World, a : NativeIntArr, m : NativeU8Arr, nf : Int, top : Int, ks : List(Strata.Coord.Key), todo : List(Strata.Coord.Key)) : Woken do
+    match ks do
+      Nil -> Woken(m, todo)
+      Cons(k, t) ->
+        match k do
+          ChunkKey(x, y, z, l) ->
+            if l >= top do wake_all(w, a, m, nf, top, t, todo)
+            else
+              match wake_over(w, a, m, nf, 7 * nf * (l + 1), fdiv(x - 1, 2), fdiv(y - 1, 2), fdiv(z - 1, 2), l + 1, 0, todo) do
+                Woken(m2, todo2) -> wake_all(w, a, m2, nf, top, t, todo2)
+              end
+            end
+        end
+    end
+  end
+  type Woken = Woken(NativeU8Arr, List(Strata.Coord.Key))
+  -- the 2 x 2 x 2 chunks of level l from (x, y, z)
+  pfn wake_over(w : Strata.World.World, a : NativeIntArr, m : NativeU8Arr, nf : Int, o : Int, x : Int, y : Int, z : Int, l : Int, i : Int, todo : List(Strata.Coord.Key)) : Woken do
+    if i >= 8 do Woken(m, todo)
     else
-      match m do
-        Meshing(need, asked, ready, todo, clock) ->
-          let ps = List.map(List.range(0, 8), fn i -> Ko.key_at(fdiv(Ko.kx(k) + 2 * (i % 2) - 1, 2), fdiv(Ko.ky(k) + 2 * ((i / 2) % 2) - 1, 2), fdiv(Ko.kz(k) + 2 * (i / 4) - 1, 2), Ko.level(k) + 1))
-          Meshing(need, asked, ready, List.fold_left(ps, todo, fn (acc, p) -> if Wo.is_loaded(w, p) do Cons(p, acc) else acc end), clock)
-      end
+      let px = x + i % 2
+      let py = y + (i / 2) % 2
+      let pz = z + i / 4
+      let c = first_cell(a, o, nf, px, py, pz)
+      let st = if c >= 0 do NativeArray.get_u8(m, c) else (if Wo.is_loaded(w, Ko.key_at(px, py, pz, l)) do 1 else 0 end) end
+      if st == 1 do wake_over(w, a, if c >= 0 do NativeArray.set_u8(m, c, 2) else m end, nf, o, x, y, z, l, i + 1, Cons(Ko.key_at(px, py, pz, l), todo))
+      else wake_over(w, a, m, nf, o, x, y, z, l, i + 1, todo) end
+    end
+  end
+  -- the chunk's cell in the first focus's box that has it; -1 when none has
+  pfn first_cell(a : NativeIntArr, o : Int, left : Int, x : Int, y : Int, z : Int) : Int do
+    if left <= 0 do -1
+    else
+      let c = cell_in(a, o, x, y, z)
+      if c >= 0 do c else first_cell(a, o + 7, left - 1, x, y, z) end
     end
   end
 

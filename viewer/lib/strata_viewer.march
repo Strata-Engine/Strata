@@ -694,9 +694,10 @@ mod StrataViewer do
   -- owns (reading the shared atlas column by column ran 45 times slower,
   -- GAPS S15): the first sample (i0, j0), the side, the step, the atlas's n,
   -- then the heights, lake levels and river widths, and the river samples
-  -- whose banks lie within two widths of the area, as (x, z, width, height);
-  -- last, whether any sample in the window is lake (if not, no rim is looked for).
-  type Win = Win(Int, Int, Int, Float, Int, NativeF32Arr, NativeF32Arr, NativeF32Arr, List((Float, Float, Float, Float)), Bool)
+  -- whose banks lie within two widths of the area, river_floats() floats each:
+  -- x, z, width, height, and the square of the distance past which it damps nothing;
+  -- last, whether any sample that could raise a rim in the area is lake (if not, no rim is looked for).
+  type Win = Win(Int, Int, Int, Float, Int, NativeF32Arr, NativeF32Arr, NativeF32Arr, NativeFloatArr, Bool)
 
   -- how far past an area the window reaches for rivers, in metres
   pfn reach_m() : Float do 64.0 end
@@ -713,26 +714,54 @@ mod StrataViewer do
     let ws = Strata.Atlas.window(a, 4, i0, j0, side)
     let hs = Strata.Atlas.window(a, 0, i0, j0, side)
     let ls = Strata.Atlas.window(a, 2, i0, j0, side)
-    Win(i0, j0, side, st, nn, hs, ls, ws, near_go(ws, hs, i0, j0, side, st, nn, x0, z0, x1, z1, 0, Nil), any_lake(ls, 0, side * side))
+    Win(i0, j0, side, st, nn, hs, ls, ws, near_rivers(ws, hs, i0, j0, side, st, nn, x0, z0, x1, z1), any_lake(ls, i0, j0, side, st, nn, x0 -. rim_reach(st), z0 -. rim_reach(st), x1 +. rim_reach(st), z1 +. rim_reach(st), 0))
   end
 
-  pfn any_lake(ls : NativeF32Arr, k : Int, cnt : Int) : Bool do
-    if k >= cnt do false else if NativeArray.get_f32(ls, k) >= 0.0 do true else any_lake(ls, k + 1, cnt) end end
+  -- how far from a position a lake sample raises its rim: 4 m and half a diagonal step
+  pfn rim_reach(st : Float) : Float do 4.0 +. st *. 0.70711 end
+  -- whether a lake sample lies in the box, or so close outside it that rounding could put it there
+  pfn any_lake(ls : NativeF32Arr, i0 : Int, j0 : Int, side : Int, st : Float, nn : Int, x0 : Float, z0 : Float, x1 : Float, z1 : Float, k : Int) : Bool do
+    if k >= side * side do false
+    else if NativeArray.get_f32(ls, k) < 0.0 do any_lake(ls, i0, j0, side, st, nn, x0, z0, x1, z1, k + 1)
+    else
+      let x = int_to_float(i0 + k % side - nn / 2) *. st
+      let z = int_to_float(j0 + k / side - nn / 2) *. st
+      if x < x0 -. 0.01 || x > x1 +. 0.01 || z < z0 -. 0.01 || z > z1 +. 0.01 do any_lake(ls, i0, j0, side, st, nn, x0, z0, x1, z1, k + 1) else true end
+    end end
   end
 
-  pfn near_go(ws : NativeF32Arr, hs : NativeF32Arr, i0 : Int, j0 : Int, side : Int, st : Float, nn : Int, x0 : Float, z0 : Float, x1 : Float, z1 : Float, k : Int, acc : List((Float, Float, Float, Float))) : List((Float, Float, Float, Float)) do
-    if k >= side * side do acc
+  pfn river_floats() : Int do 5 end
+  -- whether sample k of the window is a river's whose banks come near the area
+  pfn river_near(ws : NativeF32Arr, i0 : Int, j0 : Int, side : Int, st : Float, nn : Int, x0 : Float, z0 : Float, x1 : Float, z1 : Float, k : Int) : Bool do
+    let w = NativeArray.get_f32(ws, k)
+    if w <= 0.0 do false
+    else
+      let x = int_to_float(i0 + k % side - nn / 2) *. st
+      let z = int_to_float(j0 + k / side - nn / 2) *. st
+      let reach = 2.5 *. w
+      if x < x0 -. reach || x > x1 +. reach do false else if z < z0 -. reach do false else z <= z1 +. reach end end
+    end
+  end
+  pfn near_count(ws : NativeF32Arr, i0 : Int, j0 : Int, side : Int, st : Float, nn : Int, x0 : Float, z0 : Float, x1 : Float, z1 : Float, k : Int, n : Int) : Int do
+    if k >= side * side do n
+    else near_count(ws, i0, j0, side, st, nn, x0, z0, x1, z1, k + 1, if river_near(ws, i0, j0, side, st, nn, x0, z0, x1, z1, k) do n + 1 else n end) end
+  end
+  -- the near samples in the window's order, from float o on
+  pfn near_fill(ws : NativeF32Arr, hs : NativeF32Arr, i0 : Int, j0 : Int, side : Int, st : Float, nn : Int, x0 : Float, z0 : Float, x1 : Float, z1 : Float, k : Int, out : NativeFloatArr, o : Int) : NativeFloatArr do
+    if k >= side * side do out
+    else if !river_near(ws, i0, j0, side, st, nn, x0, z0, x1, z1, k) do near_fill(ws, hs, i0, j0, side, st, nn, x0, z0, x1, z1, k + 1, out, o)
     else
       let w = NativeArray.get_f32(ws, k)
-      if w <= 0.0 do near_go(ws, hs, i0, j0, side, st, nn, x0, z0, x1, z1, k + 1, acc)
-      else
-        let x = int_to_float(i0 + k % side - nn / 2) *. st
-        let z = int_to_float(j0 + k / side - nn / 2) *. st
-        let reach = 2.5 *. w
-        let near = if x < x0 -. reach || x > x1 +. reach do false else if z < z0 -. reach do false else z <= z1 +. reach end end
-        near_go(ws, hs, i0, j0, side, st, nn, x0, z0, x1, z1, k + 1, if near do Cons((x, z, w, NativeArray.get_f32(hs, k)), acc) else acc end)
-      end
-    end
+      let o1 = NativeArray.set_float(out, o, int_to_float(i0 + k % side - nn / 2) *. st)
+      let o2 = NativeArray.set_float(o1, o + 1, int_to_float(j0 + k / side - nn / 2) *. st)
+      let o3 = NativeArray.set_float(o2, o + 2, w)
+      let o4 = NativeArray.set_float(o3, o + 3, NativeArray.get_f32(hs, k))
+      -- its damp is 1 from 2.5 widths off: a little more, so that rounding never leaves out a sample that damps
+      near_fill(ws, hs, i0, j0, side, st, nn, x0, z0, x1, z1, k + 1, NativeArray.set_float(o4, o + 4, 6.26 *. w *. w), o + river_floats())
+    end end
+  end
+  pfn near_rivers(ws : NativeF32Arr, hs : NativeF32Arr, i0 : Int, j0 : Int, side : Int, st : Float, nn : Int, x0 : Float, z0 : Float, x1 : Float, z1 : Float) : NativeFloatArr do
+    near_fill(ws, hs, i0, j0, side, st, nn, x0, z0, x1, z1, 0, NativeArray.make_float(river_floats() * near_count(ws, i0, j0, side, st, nn, x0, z0, x1, z1, 0, 0), 0.0), 0)
   end
 
   -- a window layer at a position: bilinear, as Strata.Atlas.height_at does it
@@ -771,7 +800,7 @@ mod StrataViewer do
     match wn do
       Win(i0, j0, side, st, nn, _, ls, _, _, wet) ->
         if !wet do 0.0 -. 1.0
-        else rim_go(ls, i0, j0, side, st, nn, float_to_int(Math.floor(xm /. st)) + nn / 2, float_to_int(Math.floor(zm /. st)) + nn / 2, xm, zm, 4.0 +. st *. 0.70711, 0, 0.0 -. 1.0) end
+        else rim_go(ls, i0, j0, side, st, nn, float_to_int(Math.floor(xm /. st)) + nn / 2, float_to_int(Math.floor(zm /. st)) + nn / 2, xm, zm, rim_reach(st), 0, 0.0 -. 1.0) end
     end
   end
   pfn rim_go(ls : NativeF32Arr, i0 : Int, j0 : Int, side : Int, st : Float, nn : Int, gi : Int, gj : Int, xm : Float, zm : Float, reach : Float, t : Int, best : Float) : Float do
@@ -786,25 +815,30 @@ mod StrataViewer do
     end
   end
 
-  -- damp from the rivers in rs: the least of clamp01(bank distance / (2 width))
-  pfn river_damp(rs : List((Float, Float, Float, Float)), xm : Float, zm : Float, best : Float) : Float do
-    match rs do
-      Nil -> best
-      Cons((x, z, w, _), rest) ->
-        let dx = xm -. x
-        let dz = zm -. z
-        let v = clamp01((Math.sqrt(dx *. dx +. dz *. dz) -. 0.5 *. w) /. (2.0 *. w))
-        river_damp(rest, xm, zm, if v < best do v else best end)
+  -- damp from the rivers in rs, from float o on: the least of clamp01(bank distance / (2 width))
+  pfn river_damp(rs : NativeFloatArr, o : Int, xm : Float, zm : Float, best : Float) : Float do
+    if o >= NativeArray.length_float(rs) do best
+    else
+      let dx = xm -. NativeArray.get_float(rs, o)
+      let dz = zm -. NativeArray.get_float(rs, o + 1)
+      let dd = dx *. dx +. dz *. dz
+      if dd > NativeArray.get_float(rs, o + 4) do river_damp(rs, o + river_floats(), xm, zm, best)
+      else
+        let w = NativeArray.get_float(rs, o + 2)
+        river_damp(rs, o + river_floats(), xm, zm, fmin(best, clamp01((Math.sqrt(dd) -. 0.5 *. w) /. (2.0 *. w))))
+      end
     end
   end
 
-  -- the height of the river sample nearest a position: the river's surface there
-  pfn river_surface(rs : List((Float, Float, Float, Float)), xm : Float, zm : Float, bd : Float, bh : Float) : Float do
-    match rs do
-      Nil -> bh
-      Cons((x, z, _, h), rest) ->
-        let dd = (xm -. x) *. (xm -. x) +. (zm -. z) *. (zm -. z)
-        if dd < bd do river_surface(rest, xm, zm, dd, h) else river_surface(rest, xm, zm, bd, bh) end
+  -- the height of the river sample nearest a position: the river's surface there. Of two as near, the later in the window
+  -- (o: the first float of the sample looked at, the last one first)
+  pfn river_surface(rs : NativeFloatArr, o : Int, xm : Float, zm : Float, bd : Float, bh : Float) : Float do
+    if o < 0 do bh
+    else
+      let dx = xm -. NativeArray.get_float(rs, o)
+      let dz = zm -. NativeArray.get_float(rs, o + 1)
+      let dd = dx *. dx +. dz *. dz
+      if dd < bd do river_surface(rs, o - river_floats(), xm, zm, dd, NativeArray.get_float(rs, o + 3)) else river_surface(rs, o - river_floats(), xm, zm, bd, bh) end
     end
   end
 
@@ -812,7 +846,7 @@ mod StrataViewer do
   pfn damped(g : Gp, wn : Win, xm : Float, zm : Float, seed : Int) : Float do
     if win_lake(wn, xm, zm) >= 0.0 do 0.0
     else
-      let dm = match wn do Win(_, _, _, _, _, _, _, _, rs, _) -> river_damp(rs, xm, zm, 1.0) end
+      let dm = match wn do Win(_, _, _, _, _, _, _, _, rs, _) -> river_damp(rs, 0, xm, zm, 1.0) end
       let v = detail_raw(g, xm, zm, seed) *. dm
       if dm < 1.0 && v < 0.0 do 0.0 else v end
     end
@@ -822,6 +856,14 @@ mod StrataViewer do
   fn island_height_m(a : Strata.Atlas.Atlas, xm : Float, zm : Float, seed : Int) : Float do
     let wn = island_window(a, xm, zm, xm, zm)
     match wn do Win(_, _, _, _, _, hs, _, _, _, _) -> win_bilinear(wn, hs, xm, zm) +. damped(gp_default(), wn, xm, zm, seed) end
+  end
+
+  -- a land column's height from its atlas height h, its river damp and its lake rim (-1: none): as `damped`, off a lake,
+  -- detail times the river damp, never negative beside a river; and a metre over the rim at least
+  pfn land_top(g : Gp, xm : Float, zm : Float, seed : Int, h : Float, dm : Float, rim : Float) : Float do
+    let v = detail_raw(g, xm, zm, seed) *. dm
+    let hm = h +. (if dm < 1.0 && v < 0.0 do 0.0 else v end)
+    if rim >= 0.0 && hm < rim +. 1.0 do rim +. 1.0 else hm end
   end
 
   -- A column at (xm, zm) of a world of [scale] metres a voxel: (ground, lake
@@ -843,18 +885,15 @@ mod StrataViewer do
           let gr = if fine < scale do (if gr0 >= line do line - 1 else gr0 end) else gr0 end
           (gr, line, 0, int_to_float(gr) *. scale, 0.0)
         else if w >= 1.0 do
-          let top = river_surface(rs, xm, zm, 1000000.0, h)
+          let top = river_surface(rs, NativeArray.length_float(rs) - river_floats(), xm, zm, 1000000.0, h)
           let line = water_line(top, scale, fine)
           let bed = vox(top -. fmin(1.5, w /. 6.0), scale)
           let g = if bed < line do bed else line - 1 end
           (g, 0, line, int_to_float(g) *. scale, 0.0)
         else
           let rim = win_rim(wn, xm, zm)
-          -- as `damped`, off a lake: detail times the river damp, never negative beside a river
-          let dm = river_damp(rs, xm, zm, 1.0)
-          let v = detail_raw(g, xm, zm, seed) *. dm
-          let hm = h +. (if dm < 1.0 && v < 0.0 do 0.0 else v end)
-          let top = if rim >= 0.0 && hm < rim +. 1.0 do rim +. 1.0 else hm end
+          let dm = river_damp(rs, 0, xm, zm, 1.0)
+          let top = land_top(g, xm, zm, seed, h, dm, rim)
           (vox(top, scale), 0, 0, top, if rim >= 0.0 do 0.0 else dm end)
         end end
     end
@@ -1062,46 +1101,52 @@ mod StrataViewer do
   -- voxel or two held by nothing but an edge. A flood from every solid voxel
   -- on the chunk's faces (what lies beyond is unknown, so a face counts as
   -- held) through 6-connected solid; what it does not reach is turned to
-  -- air. Only run on a chunk where a cave was cut. The flood is one
-  -- self-recursive loop: neighbour d (0..5) of voxel i a call, the next
-  -- voxel popped at d = 6.
-  pfn isle_seed(d : NativeF32Arr, seen : NativeIntArr, st : NativeIntArr, sp : Int, i : Int) : (NativeIntArr, NativeIntArr, Int) do
-    if i >= 32768 do (seen, st, sp)
+  -- air. Only run on a chunk where a cave was cut.
+  -- One array of ints: 32768 of what was reached (1), the stack after them,
+  -- and at the end how many are on the stack.
+  pfn isle_top() : Int do 65536 end
+  -- voxel q reached, if it is solid and was not yet
+  pfn isle_push(d : NativeF32Arr, b : NativeIntArr, q : Int) : NativeIntArr do
+    if NativeArray.get_f32(d, q) < 0.0 do b
+    else if NativeArray.get_int(b, q) != 0 do b
     else
-      let x = i % 32
+      let sp = NativeArray.get_int(b, isle_top())
+      NativeArray.set_int(NativeArray.set_int(NativeArray.set_int(b, q, 1), 32768 + sp, q), isle_top(), sp + 1)
+    end end
+  end
+  -- the solid voxels on the chunk's faces; of a row inside it only the two ends are
+  pfn isle_seed(d : NativeF32Arr, b : NativeIntArr, i : Int) : NativeIntArr do
+    if i >= 32768 do b
+    else
       let z = (i / 32) % 32
       let y = i / 1024
-      let face = x == 0 || x == 31 || z == 0 || z == 31 || y == 0 || y == 31
-      let take = if !face do false else NativeArray.get_f32(d, i) >= 0.0 end
-      if take do isle_seed(d, NativeArray.set_int(seen, i, 1), NativeArray.set_int(st, sp, i), sp + 1, i + 1)
-      else isle_seed(d, seen, st, sp, i + 1) end
+      let inner = if i % 32 != 0 do false else if z == 0 do false else if z == 31 do false else if y == 0 do false else y != 31 end end end end
+      isle_seed(d, isle_push(d, b, i), i + (if inner do 31 else 1 end))
     end
   end
-  pfn isle_flood(d : NativeF32Arr, seen : NativeIntArr, st : NativeIntArr, sp : Int, i : Int, k : Int) : NativeIntArr do
-    if k >= 6 do
-      if sp <= 0 do seen else isle_flood(d, seen, st, sp - 1, NativeArray.get_int(st, sp - 1), 0) end
+  pfn isle_flood(d : NativeF32Arr, b : NativeIntArr) : NativeIntArr do
+    let sp = NativeArray.get_int(b, isle_top())
+    if sp <= 0 do b
     else
+      let i = NativeArray.get_int(b, 32767 + sp)
       let x = i % 32
       let z = (i / 32) % 32
-      let y = i / 1024
-      let ok = if k == 0 do x > 0 else if k == 1 do x < 31 else if k == 2 do z > 0 else if k == 3 do z < 31 else if k == 4 do y > 0 else y < 31 end end end end end
-      let q = if k == 0 do i - 1 else if k == 1 do i + 1 else if k == 2 do i - 32 else if k == 3 do i + 32 else if k == 4 do i - 1024 else i + 1024 end end end end end
-      let take = if !ok do false else if NativeArray.get_f32(d, q) < 0.0 do false else NativeArray.get_int(seen, q) == 0 end end
-      if take do isle_flood(d, NativeArray.set_int(seen, q, 1), NativeArray.set_int(st, sp, q), sp + 1, i, k + 1)
-      else isle_flood(d, seen, st, sp, i, k + 1) end
+      let b0 = NativeArray.set_int(b, isle_top(), sp - 1)
+      let b1 = if x > 0 do isle_push(d, b0, i - 1) else b0 end
+      let b2 = if x < 31 do isle_push(d, b1, i + 1) else b1 end
+      let b3 = if z > 0 do isle_push(d, b2, i - 32) else b2 end
+      let b4 = if z < 31 do isle_push(d, b3, i + 32) else b3 end
+      let b5 = if i >= 1024 do isle_push(d, b4, i - 1024) else b4 end
+      isle_flood(d, if i < 31744 do isle_push(d, b5, i + 1024) else b5 end)
     end
   end
-  pfn isle_drop(d : NativeF32Arr, seen : NativeIntArr, i : Int) : NativeF32Arr do
+  pfn isle_drop(d : NativeF32Arr, b : NativeIntArr, i : Int) : NativeF32Arr do
     if i >= 32768 do d
-    else
-      let drop = if NativeArray.get_f32(d, i) < 0.0 do false else NativeArray.get_int(seen, i) == 0 end
-      isle_drop(if drop do NativeArray.set_f32(d, i, 0.0 -. 1.0) else d end, seen, i + 1)
-    end
+    else if NativeArray.get_int(b, i) != 0 do isle_drop(d, b, i + 1)
+    else isle_drop(if NativeArray.get_f32(d, i) < 0.0 do d else NativeArray.set_f32(d, i, 0.0 -. 1.0) end, b, i + 1) end end
   end
   pfn drop_islands(d : NativeF32Arr) : NativeF32Arr do
-    match isle_seed(d, NativeArray.make_int(32768, 0), NativeArray.make_int(32768, 0), 0, 0) do
-      (seen, st, sp) -> isle_drop(d, isle_flood(d, seen, st, sp, 0, 6), 0)
-    end
+    isle_drop(d, isle_flood(d, isle_seed(d, NativeArray.make_int(isle_top() + 1, 0), 0)), 0)
   end
   -- whether any voxel of the chunk was cut by a cave (voxel_density gives exactly -1 there)
   pfn any_cut(d : NativeF32Arr, i : Int) : Bool do
@@ -1112,11 +1157,14 @@ mod StrataViewer do
   pfn material(sand : Float, snow : Float, depth : Int, wy : Int, sv : Int, scale : Float, wet : Bool, fill : Int) : Int do
     if depth < 0 do (if wy <= sv do 5 else 0 end)
     else
-      let ym = int_to_float(wy) *. scale
-      let sandy = if wet do true else ym < sand end
-      if depth == 0 do (if sandy do 4 else if ym > snow do 6 else 3 end end)
-      else if depth <= fill do (if sandy do 4 else 2 end)
-      else 1 end end
+      -- most of a chunk's ground is under the filler
+      if depth > fill do 1
+      else
+        let ym = int_to_float(wy) *. scale
+        let sandy = if wet do true else ym < sand end
+        if depth == 0 do (if sandy do 4 else if ym > snow do 6 else 3 end end)
+        else (if sandy do 4 else 2 end) end
+      end
     end
   end
 
@@ -1130,22 +1178,56 @@ mod StrataViewer do
   -- The columns of an area n x n from (x0, z0) and its halo, side = n + 2 halo:
   -- H in metres and calm; and for the area's own n x n, ground, lake and river lines.
   type Cols3 = Cols3(NativeF32Arr, NativeF32Arr, NativeIntArr, NativeIntArr, NativeIntArr)
-  pfn cols3_go(g : Gp, hl : Int, wn : Win, x0 : Int, z0 : Int, n : Int, seed : Int, scale : Float, fine : Float, t : Int, hm : NativeF32Arr, cm : NativeF32Arr, gs : NativeIntArr, ls : NativeIntArr, rs : NativeIntArr) : Cols3 do
+  pfn cols3_go(g : Gp, hl : Int, wn : Win, x0 : Int, z0 : Int, n : Int, seed : Int, scale : Float, fine : Float, hm : NativeF32Arr, cm : NativeF32Arr, gs : NativeIntArr, ls : NativeIntArr, rs : NativeIntArr) : Cols3 do
+    match wn do
+      Win(i0, j0, side, st, nn, hs, lk, ws, rv, _) -> cols3_in(g, hl, wn, i0, j0, side, st, int_to_float(nn / 2), hs, lk, ws, rv, x0, z0, n, seed, scale, fine, 0, hm, cm, gs, ls, rs)
+    end
+  end
+  -- The window's parts are arguments, and a land column's numbers go straight into the arrays: nothing is made a column.
+  -- It is island_cell's rule; a lake or river column, of which there are few, goes through island_cell itself.
+  pfn cols3_in(g : Gp, hl : Int, wn : Win, i0 : Int, j0 : Int, ws_side : Int, st : Float, mid : Float, hs : NativeF32Arr, lk : NativeF32Arr, ws : NativeF32Arr, rv : NativeFloatArr, x0 : Int, z0 : Int, n : Int, seed : Int, scale : Float, fine : Float, t : Int, hm : NativeF32Arr, cm : NativeF32Arr, gs : NativeIntArr, ls : NativeIntArr, rs : NativeIntArr) : Cols3 do
     let side = n + 2 * hl
     if t >= side * side do Cols3(hm, cm, gs, ls, rs)
     else
       let x = t % side - hl
       let z = t / side - hl
-      match island_cell(g, wn, int_to_float(x0 + x) *. scale, int_to_float(z0 + z) *. scale, seed, scale, fine) do
-        (gr, l, r, h, c) ->
-          let hm2 = NativeArray.set_f32(hm, t, h)
-          let cm2 = NativeArray.set_f32(cm, t, c)
-          if x >= 0 && x < n && z >= 0 && z < n do
-            let k = x + n * z
-            cols3_go(g, hl, wn, x0, z0, n, seed, scale, fine, t + 1, hm2, cm2, NativeArray.set_int(gs, k, gr), NativeArray.set_int(ls, k, l), NativeArray.set_int(rs, k, r))
-          else cols3_go(g, hl, wn, x0, z0, n, seed, scale, fine, t + 1, hm2, cm2, gs, ls, rs) end
+      let xm = int_to_float(x0 + x) *. scale
+      let zm = int_to_float(z0 + z) *. scale
+      let lake = NativeArray.get_f32(lk, float_to_int(Math.floor(xm /. st +. mid +. 0.5)) - i0 + ws_side * (float_to_int(Math.floor(zm /. st +. mid +. 0.5)) - j0))
+      -- win_bilinear's weights, for both layers
+      let gx = xm /. st +. mid -. int_to_float(i0)
+      let gz = zm /. st +. mid -. int_to_float(j0)
+      let fx = Math.floor(gx)
+      let fz = Math.floor(gz)
+      let c = float_to_int(fx) + ws_side * float_to_int(fz)
+      let w = between(ws, c, ws_side, gx -. fx, gz -. fz)
+      let mine = if x < 0 do false else if x >= n do false else if z < 0 do false else z < n end end end
+      if lake >= 0.0 || w >= 1.0 do
+        match island_cell(g, wn, xm, zm, seed, scale, fine) do
+          (gr, l, r, h, calm) ->
+            let hm2 = NativeArray.set_f32(hm, t, h)
+            let cm2 = NativeArray.set_f32(cm, t, calm)
+            if mine do
+              let k = x + n * z
+              cols3_in(g, hl, wn, i0, j0, ws_side, st, mid, hs, lk, ws, rv, x0, z0, n, seed, scale, fine, t + 1, hm2, cm2, NativeArray.set_int(gs, k, gr), NativeArray.set_int(ls, k, l), NativeArray.set_int(rs, k, r))
+            else cols3_in(g, hl, wn, i0, j0, ws_side, st, mid, hs, lk, ws, rv, x0, z0, n, seed, scale, fine, t + 1, hm2, cm2, gs, ls, rs) end
+        end
+      else
+        let rim = win_rim(wn, xm, zm)
+        let dm = river_damp(rv, 0, xm, zm, 1.0)
+        let top = land_top(g, xm, zm, seed, between(hs, c, ws_side, gx -. fx, gz -. fz), dm, rim)
+        let hm2 = NativeArray.set_f32(hm, t, top)
+        let cm2 = NativeArray.set_f32(cm, t, if rim >= 0.0 do 0.0 else dm end)
+        -- (a land column's lake and river lines are 0, as the arrays are made)
+        cols3_in(g, hl, wn, i0, j0, ws_side, st, mid, hs, lk, ws, rv, x0, z0, n, seed, scale, fine, t + 1, hm2, cm2, if mine do NativeArray.set_int(gs, x + n * z, vox(top, scale)) else gs end, ls, rs)
       end
     end
+  end
+  -- bilinear between samples c, c + 1 and the row after
+  pfn between(arr : NativeF32Arr, c : Int, side : Int, tx : Float, tz : Float) : Float do
+    let a0 = NativeArray.get_f32(arr, c) *. (1.0 -. tx) +. NativeArray.get_f32(arr, c + 1) *. tx
+    let a1 = NativeArray.get_f32(arr, c + side) *. (1.0 -. tx) +. NativeArray.get_f32(arr, c + side + 1) *. tx
+    a0 *. (1.0 -. tz) +. a1 *. tz
   end
 
   -- talus angles in degrees, 25 to 55, from the rock-strength noise in [-1, 1]
@@ -1192,7 +1274,7 @@ mod StrataViewer do
     let hw = int_to_float(hl) *. scale
     let far = int_to_float(n - 1) *. scale
     let wn = island_window(a, x0m -. hw, z0m -. hw, x0m +. far +. hw, z0m +. far +. hw)
-    match cols3_go(g, hl, wn, x0, z0, n, seed, scale, fine, 0, NativeArray.make_f32(cnt, 0.0), NativeArray.make_f32(cnt, 0.0), NativeArray.make_int(n * n, 0), NativeArray.make_int(n * n, 0), NativeArray.make_int(n * n, 0)) do
+    match cols3_go(g, hl, wn, x0, z0, n, seed, scale, fine, NativeArray.make_f32(cnt, 0.0), NativeArray.make_f32(cnt, 0.0), NativeArray.make_int(n * n, 0), NativeArray.make_int(n * n, 0), NativeArray.make_int(n * n, 0)) do
       Cols3(hm, cm, gs, ls, rs) ->
         let tal = NativeArray.make_f32(cnt, 0.0)
         let tal2 = if Ns.field2(rock_s(), Strata.Seed.mix(seed, 10), p_rock_freq(g), x0m -. hw, z0m -. hw, scale, side, side, tal) == cnt do talus_go(tal, p_talus_mid(g), p_talus_spread(g), 0, cnt) else tal end
@@ -1527,6 +1609,18 @@ mod StrataViewer do
       box_rows(v, c, ni, nij, tx, tz, NativeArray.set_f32(out, r, a0 *. (1.0 -. tz) +. a1 *. tz), r + 1, cnt)
     end
   end
+  -- top_lazy where every row is there
+  pfn top_rows(a : Float, sq : Float, sea : Float, r0 : Int, scale : Float, rows : NativeF32Arr, h : Float, cm : Float, y : Int, low : Int) : Int do
+    if y < low do low
+    else
+      let r = fdiv(y, 8)
+      let t = int_to_float(y - 8 * r) *. 0.125
+      let n0 = NativeArray.get_f32(rows, r - r0)
+      let n = n0 +. (NativeArray.get_f32(rows, r - r0 + 1) -. n0) *. t
+      let ym = int_to_float(y) *. scale
+      if (h -. ym) *. sq +. a *. cm *. shaped(a, sea, n, h, cm, ym) >= 0.0 do y else top_rows(a, sq, sea, r0, scale, rows, h, cm, y - 1, low) end
+    end
+  end
   -- density_top, its noise read from the density's box where that holds the column
   pfn box_top(b : NoiseBox, g : Gp, seed : Int, wx : Int, wz : Int, h : Float, cm : Float, scale : Float) : Int do
     let hi = vox(h +. p_amp(g), scale) + 1
@@ -1542,7 +1636,7 @@ mod StrataViewer do
           let tx = int_to_float(wx - 4 * (i + i0)) *. 0.25
           let tz = int_to_float(wz - 4 * (k + k0)) *. 0.25
           let rows = box_rows(v, i + ni * (r0 - j0 + nj * k), ni, ni * nj, tx, tz, NativeArray.make_f32(cnt, 0.0), 0, cnt)
-          top_lazy(g, seed, 4 * (i + i0), 4 * (k + k0), tx, tz, r0, scale, cave_vals(g), rows, NativeArray.make_u8(cnt, 1), h, cm, hi, low)
+          top_rows(p_amp(g), p_squash(g), p_sea(g), r0, scale, rows, h, cm, hi, low)
         end
     end
   end
@@ -1569,6 +1663,12 @@ mod StrataViewer do
   end
   -- the noise a climb layer's walks ask for: the density's, the two tunnels' and the caverns'
   ptype WalkNoise = WalkNoise(NoiseBox, NoiseBox, NoiseBox, NoiseBox)
+  -- whether the entrance noise comes within 0.1 of opening a cave at any of nx x nz columns, four apart, from (x, z)
+  pfn entrance_near(g : Gp, seed : Int, scale : Float, x : Int, z : Int, nx : Int, nz : Int) : Bool do
+    let out = NativeArray.make_f32(nx * nz, 0.0)
+    if Ns.field2(single_s(), Strata.Seed.mix(seed, 9), p_entrance_freq(g), int_to_float(x) *. scale, int_to_float(z) *. scale, 4.0 *. scale, nx, nz, out) != nx * nz do true
+    else highest(out, 0, -1000000.0) > p_entrance(g) -. 0.02 end
+  end
   -- over the box of steep columns and as far as a walk goes from it
   pfn walk_noise(f : Strata.Population.Frozen, g : Gp, seed : Int, scale : Float, gx0 : Int, gz0 : Int, box : (Int, Int, Int, Int, Float, Float)) : WalkNoise do
     match box do
@@ -1576,11 +1676,17 @@ mod StrataViewer do
         if x1 < x0 do WalkNoise(no_box(), no_box(), no_box(), no_box())
         else
           let far = List.fold_left(List.range(0, Strata.Population.layer_count(f)), 0, fn (m, l) -> Math.max_int(m, Strata.Population.layer_walk(f, l))) + 2
+          let fh = Math.min_int(far, 3)
+          let fd = Math.min_int(far, 4)
           let low = vox(lo -. p_amp(g), scale) - 1
           let high = vox(hi +. p_amp(g), scale) + 1
-          let over = fn (s, sd, freq, q, y0, y1) -> noise_box(s, sd, freq, q, scale, gx0 + x0 - far, y0, gz0 + z0 - far, gx0 + x1 + far, y1, gz0 + z1 + far)
-          let cave = fn (s, n, freq) -> over(s, Strata.Seed.mix(seed, n), freq, 1.0, low - far, high)
-          WalkNoise(over(dens_s(g), Strata.Seed.mix(seed, 5), p_dens_freq(g), p_dens_squeeze(g), low - far, high), cave(tunnel_s(), 6, p_tunnel_freq(g)), cave(tunnel_s(), 7, p_tunnel_freq(g)), cave(single_s(), 8, p_cavern_freq(g)))
+          let over = fn (s, sd, freq, q, y0, y1) -> noise_box(s, sd, freq, q, scale, gx0 + x0 - fh, y0, gz0 + z0 - fh, gx0 + x1 + fh, y1, gz0 + z1 + fh)
+          -- The cave fields are read only where the entrance noise lets a cave through the roof, which is in few places:
+          -- they are sampled over the box where it comes near that at some fourth column, and elsewhere a voxel that
+          -- asks after all is given the same numbers one at a time (noise_in)
+          let opens = entrance_near(g, seed, scale, gx0 + x0 - fh, gz0 + z0 - fh, (x1 - x0 + 2 * fh) / 4 + 2, (z1 - z0 + 2 * fh) / 4 + 2)
+          let cave = fn (s, n, freq) -> if opens do over(s, Strata.Seed.mix(seed, n), freq, 1.0, low - fd, high) else no_box() end
+          WalkNoise(over(dens_s(g), Strata.Seed.mix(seed, 5), p_dens_freq(g), p_dens_squeeze(g), low - fd, high), cave(tunnel_s(), 6, p_tunnel_freq(g)), cave(tunnel_s(), 7, p_tunnel_freq(g)), cave(single_s(), 8, p_cavern_freq(g)))
         end
     end
   end
@@ -4376,8 +4482,17 @@ mod StrataViewer do
     let t1 = Authority.must(System.now_ms())
     Authority.must(println("strata_viewer: props listed for " ++ int_to_string(List.length(ks)) ++ " surface chunks in " ++ int_to_string(t1 - t0) ++ " ms: " ++ int_to_string(n) ++ " props, " ++ hundredths((t1 - t0) * 100 / List.length(ks)) ++ " ms a chunk"))
   end
+  -- one number for what the timed chunks hold: the same before and after a change that should only be faster
+  pfn chunks_print(gen : Strata.Terrain.Gen, land : Land, seed : Int, scale : Float, k : Int, acc : Int) : Int do
+    if k >= 200 do acc
+    else
+      let h = Ch.hash(Strata.Terrain.run(gen, surface_key(land, seed, scale, k, 0), seed))
+      chunks_print(gen, land, seed, scale, k + 1, Strata.Seed.cell(acc, k, h, 0, 0))
+    end
+  end
   pfn chunk_times(gen : Strata.Terrain.Gen, land : Land, seed : Int, scale : Float) : Unit do
     props_times(gen, land, seed, scale)
+    Authority.must(println("strata_viewer: the 200 surface chunks' fingerprint is " ++ int_to_string(chunks_print(gen, land, seed, scale, 0, 0))))
     let ts = List.sort_by(time_go(gen, land, seed, scale, 0, Nil), fn (p, q) -> p < q)
     Authority.must(println("strata_viewer: island chunks at " ++ float_to_string(scale) ++ " m, level " ++ int_to_string(Authority.must(Env.get_int("STRATA_CHUNK_LEVEL", 0))) ++ ": median " ++ hundredths(unwrap_or(List.nth_opt(ts, 100), 0)) ++ " ms, worst " ++ hundredths(unwrap_or(List.nth_opt(ts, 199), 0)) ++ " ms over 200 surface chunks, 10 runs each on one task"))
     -- the early-outs 224 m over and under the ground: 7 chunks at 1 m, 28 at 0.25 m
