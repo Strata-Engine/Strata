@@ -160,11 +160,12 @@ link = ["-I../strata/native", "-Wno-override-module", "-ffp-contract=off", "-fno
         "-Wl,-rpath,/opt/homebrew/lib"]
 ```
 
-A game that uses less lists less. `strata_noise.c` and `strata_vox.cpp`
-serve the core (noise, `.vox` import); `strata_audio.c`, `strata_anim.c` and
-`strata_ent.c` need no library beyond the system's and can be listed alone;
-only `strata_vk.c` (Vulkan, GLFW) and `strata_text.c` (FreeType, HarfBuzz)
-need Homebrew's.
+A game that uses less lists less. `strata_noise.c` (noise, and the water
+search) and `strata_vox.cpp` (`.vox` import) serve the core; a game whose
+code reaches `Strata.Fluid`, as `Strata.Sound` does, needs the first.
+`strata_audio.c`, `strata_anim.c` and `strata_ent.c` need no library beyond
+the system's; only `strata_vk.c` (Vulkan, GLFW) and `strata_text.c`
+(FreeType, HarfBuzz) need Homebrew's.
 
 A first world, in a few calls:
 
