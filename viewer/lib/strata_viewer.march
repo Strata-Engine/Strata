@@ -76,6 +76,7 @@
 --                   STRATA_COMBAT_WIN=n the kills that win (30), STRATA_COMBAT_REPEAT=n that many more matches after the first (scripted),
 --                   STRATA_COMBAT_SCENE=duel|trap|fire|channel and STRATA_COMBAT_SCRIPT=archer|victim|far the scripted checks' scenes and players,
 --                   STRATA_COMBAT_HOLD=1 a scripted run goes on to its last frame after a win (for the end screen's picture)
+-- STRATA_GROWTH=1  the example growth of viewer/assets/growth.pop: roots in the caves, moss on the trunks, ivy on steep faces (the growth scenes 155 to 157 turn it on)
 -- STRATA_SHORE=1  start on the shore nearest the origin, just above sea level, looking along it
 -- STRATA_FIG_ROW=r  r of those walkers a row (default 32)
 -- STRATA_TRACED=k  the first k of those walkers traced (seen by the light pass's rays; 64 at most at once)
@@ -165,7 +166,9 @@ mod StrataViewer do
         let burning_wood = woody(Bk.with_emission(Bk.with_faces(Bk.def(), 15, 15, 15), 255, 120, 40, 160))
         let burning_leaves = leafy(Bk.with_emission(Bk.with_faces(Bk.with_layer(Bk.with_opacity(Bk.def(), Strata.Blocks.SeeThrough), Strata.Blocks.Cutout), 16, 16, 16), 255, 120, 40, 160))
         match Bk.register_fluid(r13, water) do
-          Ok((r21, _)) -> barrier(add(add(steps(r21, 1), burning_wood), burning_leaves))
+          Ok((r21, _)) ->
+            let whole = barrier(add(add(steps(r21, 1), burning_wood), burning_leaves))
+            if growth_on() do growth_blocks(whole) else whole end
           Err(_) -> r13
         end
     end
@@ -189,18 +192,35 @@ mod StrataViewer do
       (r1, m) -> add(r1, Bk.with_style(Bk.with_opacity(Bk.def(), Strata.Blocks.Clear), Strata.Blocks.Model(m)))
     end
   end
+  doc "Whether this run has the example growth: STRATA_GROWTH=1, or one of its scenes (155 to 157). Without it no block, texture or layer of it is there."
+  fn growth_on() : Bool do
+    let scene = Authority.must(Env.get_int("STRATA_SCENE", 0))
+    if Authority.must(Env.get_int("STRATA_GROWTH", 0)) == 1 do true else scene >= 155 && scene <= 157 end
+  end
+  -- 28 a root and 29 its tip (crosses), 30..35 moss and 36..41 ivy, each a state for the face it lies on
+  pfn growth_blocks(r : Strata.Blocks.Registry) : Strata.Blocks.Registry do
+    let root = fn tex -> Bk.with_faces(Bk.with_collide(Bk.with_style(Bk.with_opacity(Bk.def(), Strata.Blocks.Clear), Strata.Blocks.Cross), false), tex, tex, tex)
+    grown_on(grown_on(add(add(r, root(17)), root(18)), 19), 20)
+  end
+  pfn grown_on(r : Strata.Blocks.Registry, tex : Int) : Strata.Blocks.Registry do
+    match Bk.register_growth(r, tex) do
+      Ok((r2, _)) -> r2
+      Err(_) -> r
+    end
+  end
   doc "The id of the stand-in block for a tree's trunk."
   fn barrier_id() : Int do lake_base() + 13 end
   doc "The id of the stone step [k] quarters of a voxel high (1..3)."
   fn step_id(k : Int) : Int do lake_base() + 7 + k end
 
   -- Upload the viewer's painted tiles and the registry's block table.
-  pfn tiles_go(i : Int, ok : Bool) : Bool do
-    if i >= StrataViewer.Textures.count() do ok
-    else tiles_go(i + 1, Strata.Ffi.Vk.texture_set(i, StrataViewer.Textures.tile(i)) && ok) end
+  pfn tile_count() : Int do if growth_on() do StrataViewer.Textures.grown_count() else StrataViewer.Textures.count() end end
+  pfn tiles_go(i : Int, n : Int, ok : Bool) : Bool do
+    if i >= n do ok
+    else tiles_go(i + 1, n, Strata.Ffi.Vk.texture_set(i, StrataViewer.Textures.tile(i)) && ok) end
   end
   pfn textures(reg : Strata.Blocks.Registry) : Bool do
-    Strata.Ffi.Vk.textures_create(StrataViewer.Textures.size(), StrataViewer.Textures.count()) && tiles_go(0, true) && Strata.Ffi.Vk.textures_commit() && Strata.Render.upload_blocks(reg) && Strata.Render.upload_models(reg)
+    Strata.Ffi.Vk.textures_create(StrataViewer.Textures.size(), tile_count()) && tiles_go(0, tile_count(), true) && Strata.Ffi.Vk.textures_commit() && Strata.Render.upload_blocks(reg) && Strata.Render.upload_models(reg)
   end
 
   -- ── The generator's settings ─────────────────────────────────────────────
@@ -509,9 +529,9 @@ mod StrataViewer do
     let nm = Strata.PopulationFile.named(Cons(("trees", coarse), Cons(("trees_fine", fine), Cons(("ruins", rs2), Nil))), Cons(("sites", pop_sites(a)), Nil))
     let propped = if List.is_empty(fine) do Cons(("props_shapes", ""), Cons(("forest_props", ""), Nil))
       else Cons(("props_shapes", "[shapes trees_fine] kind = templates from = trees_fine"), Cons(("forest_props", "props = trees_fine"), Nil)) end
-    let body = substitute(text, List.append(propped, pop_tokens(g, a)))
+    let body = substitute(if growth_on() do text ++ "\n" ++ growth_text() else text end, List.append(propped, pop_tokens(g, a)))
     -- read_into, not read: the file declares the ground fields it reads, and no other is evaluated
-    match Strata.PopulationFile.read_into(Strata.Population.new(), body, nm) do
+    match Strata.PopulationFile.read_into(Strata.Population.ground_solid(Strata.Population.ground_ceilings(Strata.Population.new())), body, nm) do
       Err(m) -> Err(m)
       Ok(p) ->
         match Strata.Population.freeze(p) do
@@ -524,6 +544,18 @@ mod StrataViewer do
                 if List.is_empty(miss) do Ok(DecorPop(f2, Strata.Populate.plan(f2)))
                 else Err("the population reads ground slots the viewer does not supply: " ++ String.join(List.map(miss, int_to_string), " ")) end
             end
+        end
+    end
+  end
+
+  doc "viewer/assets/growth.pop, found as island.pop is: the layers put after island.pop's own when growth_on. Empty when it is not there."
+  fn growth_text() : String do
+    match first_there(List.map(ruin_dirs(), fn d -> String.replace(d, "ruins/", "growth.pop"))) do
+      None -> ""
+      Some(p) ->
+        match Authority.must(File.read(p)) do
+          Ok(t) -> t
+          Err(_) -> ""
         end
     end
   end
@@ -1396,7 +1428,13 @@ mod StrataViewer do
   -- scatter layer its candidates' columns, a site layer none
   pfn layer_masks(f : Strata.Population.Frozen, chunk : NativeU8Arr, cand : NativeU8Arr, none : NativeU8Arr) : List(NativeU8Arr) do
     List.map(List.range(0, Strata.Population.layer_count(f)), fn l ->
-      if Strata.Population.is_cover(f, l) do chunk else if Strata.Population.is_scatter(f, l) do cand else none end end)
+      if Strata.Population.is_cover(f, l) do chunk
+      else if Strata.Population.is_scatter(f, l) do cand
+      -- every column a walk can start on or a cover field it reads can ask for
+      else if Strata.Population.is_climb(f, l) do NativeArray.make_u8(NativeArray.length_u8(chunk), 1)
+      else if !Strata.Population.is_hang(f, l) do none
+      else if Strata.Population.shape_set_kind(f, Strata.Population.layer_shape_set(f, l)) == 1 do NativeArray.make_u8(NativeArray.length_u8(chunk), 1)
+      else chunk end end end end end)
   end
   -- the columns where the population reads ground slot s (Strata.Populate.slots_read), none when it reads none
   pfn slot_mask(reads : List((Int, NativeU8Arr)), s : Int, none : NativeU8Arr) : NativeU8Arr do
@@ -1405,12 +1443,90 @@ mod StrataViewer do
       None -> none
     end
   end
+  -- ── What a climb layer asks (STRATA_GROWTH=1) ────────────────────────────
+  -- Ivy starts at the foot of a wall and walks over the ground from there,
+  -- past the chunk that asks. A start column's top and its neighbours' are
+  -- supplied wherever the slope passes steep_from, which every column the
+  -- ivy's zone (cliff, growth.pop) lets in does.
+  pfn steep_from() : Float do 0.9 end
+  pfn climbs(f : Strata.Population.Frozen) : Bool do List.any(List.range(0, Strata.Population.layer_count(f)), fn l -> Strata.Population.is_climb(f, l)) end
+  -- m with every steep column of the n x n slopes and its four neighbours marked
+  pfn mark_steep(m : NativeU8Arr, slope : NativeF32Arr, n : Int, c : Int) : NativeU8Arr do
+    if c >= n * n do m
+    else if NativeArray.get_f32(slope, c) < steep_from() do mark_steep(m, slope, n, c + 1)
+    else
+      let x = c % n
+      let z = c / n
+      let m1 = NativeArray.set_u8(m, c, 1)
+      let m2 = if x > 0 do NativeArray.set_u8(m1, c - 1, 1) else m1 end
+      let m3 = if x < n - 1 do NativeArray.set_u8(m2, c + 1, 1) else m2 end
+      let m4 = if z > 0 do NativeArray.set_u8(m3, c - n, 1) else m3 end
+      mark_steep(if z < n - 1 do NativeArray.set_u8(m4, c + n, 1) else m4 end, slope, n, c + 1)
+    end end
+  end
+  pfn lerp(a : Float, b : Float, t : Float) : Float do a +. (b -. a) *. t end
+  -- lattice noise at one voxel, as dens_field and lattice_field sample it and the chunk fills it: q squeezes its y
+  pfn noise_at(s : Strata.Noise.Settings, seed : Int, freq : Float, q : Float, scale : Float, x : Int, y : Int, z : Int) : Float do
+    let gx = fdiv(x, 4) * 4
+    let gy = fdiv(y, 8) * 8
+    let gz = fdiv(z, 4) * 4
+    let at = fn (i, j, k) -> Ns.sample3(s, seed, freq, int_to_float(gx + 4 * i) *. scale, q *. (int_to_float(gy + 8 * j) *. scale), int_to_float(gz + 4 * k) *. scale)
+    let tx = int_to_float(x - gx) *. 0.25
+    let ty = int_to_float(y - gy) *. 0.125
+    let row = fn (j, k) -> lerp(at(0, j, k), at(1, j, k), tx)
+    lerp(lerp(row(0, 0), row(1, 0), ty), lerp(row(0, 1), row(1, 1), ty), int_to_float(z - gz) *. 0.25)
+  end
+  pfn factor_point(a : Strata.Atlas.Atlas, g : Gp, scale : Float, x : Int, z : Int) : Float do
+    let gx = fdiv(x, 4) * 4
+    let gz = fdiv(z, 4) * 4
+    let at = fn (i, k) -> region_factor(g, Strata.Atlas.region_at(a, int_to_float(gx + 4 * i) *. scale, int_to_float(gz + 4 * k) *. scale))
+    let tx = int_to_float(x - gx) *. 0.25
+    lerp(lerp(at(0, 0), at(1, 0), tx), lerp(at(0, 1), at(1, 1), tx), int_to_float(z - gz) *. 0.25)
+  end
+  -- whether world voxel (x, y, z) at level 0 is ground, from the area na x na at (ax, az) alone: what island_of makes of it, but for the scraps drop_islands clears
+  pfn point_solid(a : Strata.Atlas.Atlas, g : Gp, seed : Int, scale : Float, ha : NativeF32Arr, ca : NativeF32Arr, ga : NativeIntArr, la : NativeIntArr, ra : NativeIntArr, na : Int, ax : Int, az : Int, x : Int, y : Int, z : Int) : Bool do
+    let i = x - ax
+    let j = z - az
+    if i < 0 || i >= na || j < 0 || j >= na do false
+    else
+      let c = i + na * j
+      if NativeArray.get_int(la, c) > 0 || NativeArray.get_int(ra, c) > 0 do y <= NativeArray.get_int(ga, c)
+      else
+        let h = NativeArray.get_f32(ha, c)
+        let ym = int_to_float(y) *. scale
+        -- over the highest the noise lifts the ground: most of what is asked is this air
+        if (h -. ym) *. p_squash(g) +. p_amp(g) < 0.0 do false
+        else
+          let cm = NativeArray.get_f32(ca, c)
+          let n = noise_at(dens_s(g), Strata.Seed.mix(seed, 5), p_dens_freq(g), p_dens_squeeze(g), scale, x, y, z)
+          let d = (h -. ym) *. p_squash(g) +. p_amp(g) *. cm *. shaped(p_amp(g), p_sea(g), n, h, cm, ym)
+          if d < 0.0 do false
+          else
+            let xm = int_to_float(x) *. scale
+            let zm = int_to_float(z) *. scale
+            -- caves cut under the roof, and through it where they open
+            let en = if d > p_roof(g) do 1000.0 else Ns.sample2(single_s(), Strata.Seed.mix(seed, 9), p_entrance_freq(g), xm, zm) end
+            if en <= p_entrance(g) do true
+            else
+              let ta = noise_at(tunnel_s(), Strata.Seed.mix(seed, 6), p_tunnel_freq(g), 1.0, scale, x, y, z)
+              let tb = noise_at(tunnel_s(), Strata.Seed.mix(seed, 7), p_tunnel_freq(g), 1.0, scale, x, y, z)
+              let cav = noise_at(single_s(), Strata.Seed.mix(seed, 8), p_cavern_freq(g), 1.0, scale, x, y, z)
+              match cave_vals(g) do
+                Cv(am, sq, sea, tw, co, roof, depth, ent) -> voxel_density(am, sq, sea, tw, co, roof, depth, ent, h, cm, en, factor_point(a, g, scale, x, z), n, ta, tb, cav, ym, p_sea(g) +. 1.0) >= 0.0
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
   -- The Ground and Table of population (f, p) over an area na x na of H ha, calm ca, lake and river lines la,
   -- ra, cut k columns in each side: n = na - 2 k columns from whole-voxel column (gx0, gz0) of level lvl, vs
   -- metres a voxel (s0 at level 0); ens the chunk's 32 x 32 of entrance noise at its column corners. Each
   -- ground slot is supplied wherever some layer reads it (Strata.Populate.slots_read over the layers' masks),
   -- the tops at every candidate's column (where an instance can stand).
-  pfn pop_ground(a : Strata.Atlas.Atlas, g : Gp, f : Strata.Population.Frozen, p : Strata.Populate.PopPlan, ha : NativeF32Arr, ca : NativeF32Arr, la : NativeIntArr, ra : NativeIntArr, ens : NativeF32Arr, na : Int, k : Int, gx0 : Int, gz0 : Int, s0 : Float, lvl : Int, vs : Float, seed : Int, full : Bool) : IslandPop do
+  pfn pop_ground(a : Strata.Atlas.Atlas, g : Gp, f : Strata.Population.Frozen, p : Strata.Populate.PopPlan, ha : NativeF32Arr, ca : NativeF32Arr, ga : NativeIntArr, la : NativeIntArr, ra : NativeIntArr, ens : NativeF32Arr, na : Int, k : Int, gx0 : Int, gz0 : Int, s0 : Float, lvl : Int, vs : Float, seed : Int, full : Bool) : IslandPop do
     let n = na - 2 * k
     let nn = n * n
     let pad = (n - 32) / 2
@@ -1432,10 +1548,12 @@ mod StrataViewer do
         RegionTab(i0, j0, w, tab) -> region_at_cols(slot_mask(reads, 7, none), tab, i0, j0, w, Strata.Atlas.step(a), Strata.Atlas.n(a), gx0, gz0, n, vs, NativeArray.make_f32(nn, 0.0), 0)
       end
     let en = entrance_at(g, seed, slot_mask(reads, 10, none), ens, gx0, gz0, n, pad, vs, NativeArray.make_f32(nn, 0.0), 0)
-    match stands_go(g, seed, cand, slot_mask(reads, 11, none), ha, ca, na, k, gx0, gz0, n, vs, deep, NativeArray.make_f32(nn, 0.0), 0) do
+    let walls = if climbs(f) && lvl == 0 do mark_steep(cand, slope, n, 0) else cand end
+    match stands_go(g, seed, walls, slot_mask(reads, 11, none), ha, ca, na, k, gx0, gz0, n, vs, deep, NativeArray.make_f32(nn, 0.0), 0) do
       (tops, st) ->
         let g1 = Strata.Populate.ground(gx0, gz0, n, s0, lvl, tops, waters)
-        let gr = Strata.Populate.with_field(Strata.Populate.with_field(Strata.Populate.with_field(Strata.Populate.with_field(Strata.Populate.with_field(g1, 1, slope), 2, wet), 7, reg), 10, en), 11, st)
+        let gr0 = Strata.Populate.with_field(Strata.Populate.with_field(Strata.Populate.with_field(Strata.Populate.with_field(Strata.Populate.with_field(g1, 1, slope), 2, wet), 7, reg), 10, en), 11, st)
+        let gr = if climbs(f) && lvl == 0 do Strata.Populate.with_density(gr0, fn (x, y, z) -> point_solid(a, g, seed, vs, ha, ca, ga, la, ra, na, gx0 - k, gz0 - k, x, y, z)) else gr0 end
         IslandPop(gr, if lvl == 0 do Strata.Populate.fields_for(p, seed, gr, masks) else Strata.Populate.table_for(p, gr) end, pad)
     end
   end
@@ -1560,6 +1678,71 @@ mod StrataViewer do
     end
   end
 
+  -- ── Ceilings ─────────────────────────────────────────────────────────────
+  -- What hangs in a chunk may start above it, so a population that hangs
+  -- anything is given every floor and ceiling of the chunk and of the first
+  -- [hang_rows] rows of the chunk above, whose density is made as that chunk
+  -- makes its own. Only read with a hang layer (STRATA_GROWTH=1): the island
+  -- as it ships keeps finish_go's floors.
+
+  -- the density chunk row y0m makes its blocks from, at level 0
+  pfn row_dens(col : IslandCol, g : Gp, scale : Float, x0m : Float, y0m : Float, z0m : Float, seed : Int) : NativeF32Arr do
+    match col do
+      IslandCol(hs, cms, _, _, _, ens, fs, _) ->
+        let ns = dens_field(g, seed, x0m, y0m, z0m, scale)
+        let ta = lattice_field(tunnel_s(), Strata.Seed.mix(seed, 6), p_tunnel_freq(g), x0m, y0m, z0m, scale)
+        let tb = lattice_field(tunnel_s(), Strata.Seed.mix(seed, 7), p_tunnel_freq(g), x0m, y0m, z0m, scale)
+        let cav = lattice_field(single_s(), Strata.Seed.mix(seed, 8), p_cavern_freq(g), x0m, y0m, z0m, scale)
+        let d = dens_go(cave_vals(g), Fields(hs, cms, ens, fs, lattice_fill(ns), lattice_fill(ta), lattice_fill(tb), lattice_fill(cav)), NativeArray.make_f32(32768, 0.0), y0m, scale, p_sea(g) +. 1.0)
+        if any_cut(d, 0) do drop_islands(d) else d end
+    end
+  end
+  -- whether row r of column c is ground: the chunk's blocks below row 32, the density of the chunk above from there
+  pfn row_solid(m : NativeI32Arr, up : NativeF32Arr, c : Int, r : Int) : Bool do
+    if r < 32 do NativeArray.get_i32(m, c + 1024 * r) != 0
+    else if NativeArray.length_f32(up) == 0 do false
+    else NativeArray.get_f32(up, c + 1024 * (r - 32)) >= 0.0 end end
+  end
+  -- column c's surfaces from row r down, at ys[at ..] and kinds[at ..]: a floor under air, a ceiling over it (a slab a voxel thick is both, the floor first); row 0's own ceiling belongs to the chunk below. [air] is whether row r + 1 is air
+  pfn surf_col(m : NativeI32Arr, up : NativeF32Arr, y0 : Int, c : Int, r : Int, air : Bool, ys : NativeIntArr, kinds : NativeIntArr, at : Int) : (NativeIntArr, NativeIntArr, Int) do
+    if r < 0 do (ys, kinds, at)
+    else if !row_solid(m, up, c, r) do surf_col(m, up, y0, c, r - 1, true, ys, kinds, at)
+    else
+      let ys1 = if air do NativeArray.set_int(ys, at, y0 + r) else ys end
+      let at1 = if air do at + 1 else at end
+      let hole_under = if r == 0 do false else !row_solid(m, up, c, r - 1) end
+      if hole_under do surf_col(m, up, y0, c, r - 1, false, NativeArray.set_int(ys1, at1, y0 + r), NativeArray.set_int(kinds, at1, 1), at1 + 1)
+      else surf_col(m, up, y0, c, r - 1, false, ys1, kinds, at1) end
+    end end
+  end
+  -- the chunk's columns in the Ground's order, each its surfaces but those of lakes and rivers, which hold none
+  pfn surf_go(m : NativeI32Arr, up : NativeF32Arr, ls : NativeIntArr, rs : NativeIntArr, y0 : Int, top : Int, n : Int, pad : Int, counts : NativeIntArr, ys : NativeIntArr, kinds : NativeIntArr, at : Int, c : Int) : (NativeIntArr, NativeIntArr, NativeIntArr, Int) do
+    if c >= 1024 do (counts, ys, kinds, at)
+    else if NativeArray.get_int(ls, c) > 0 || NativeArray.get_int(rs, c) > 0 do surf_go(m, up, ls, rs, y0, top, n, pad, counts, ys, kinds, at, c + 1)
+    else
+      -- the row over the last one read counts as ground: a floor there is only a floor if air is seen over it
+      match surf_col(m, up, y0, c, top, false, ys, kinds, at) do
+        (ys2, kinds2, at2) -> surf_go(m, up, ls, rs, y0, top, n, pad, NativeArray.set_int(counts, (c % 32 + pad) + n * (c / 32 + pad), at2 - at), ys2, kinds2, at2, c + 1)
+      end
+    end end
+  end
+  pfn cut_int(a : NativeIntArr, n : Int, out : NativeIntArr, i : Int) : NativeIntArr do if i >= n do out else cut_int(a, n, NativeArray.set_int(out, i, NativeArray.get_int(a, i)), i + 1) end end
+  pfn highest(a : NativeF32Arr, i : Int, best : Float) : Float do if i >= NativeArray.length_f32(a) do best else highest(a, i + 1, fmax(best, NativeArray.get_f32(a, i))) end end
+  -- the Ground with the floors and ceilings of chunk row y0's blocks m and [rows] rows over them
+  pfn with_ceilings(gr : Strata.Populate.Ground, col : IslandCol, g : Gp, m : NativeI32Arr, rows : Int, scale : Float, x0m : Float, y0 : Int, z0m : Float, pad : Int, seed : Int) : Strata.Populate.Ground do
+    match col do
+      IslandCol(hs, _, _, ls, rs, _, _, _) ->
+        let y1m = int_to_float(y0 + 32) *. scale
+        -- over the highest ground there can be, the chunk above is all air
+        let up = if y1m > highest(hs, 0, -1000000.0) +. p_amp(g) /. p_squash(g) do NativeArray.make_f32(0, 0.0) else row_dens(col, g, scale, x0m, y1m, z0m, seed) end
+        let n = 32 + 2 * pad
+        let room = 1024 * (33 + rows)
+        match surf_go(m, up, ls, rs, y0, 31 + rows, n, pad, NativeArray.make_int(n * n, 0), NativeArray.make_int(room, 0), NativeArray.make_int(room, 0), 0, 0) do
+          (counts, ys, kinds, total) -> Strata.Populate.with_surfaces(gr, counts, cut_int(ys, total, NativeArray.make_int(total, 0), 0), cut_int(kinds, total, NativeArray.make_int(total, 0), 0))
+        end
+    end
+  end
+
   -- the early-out bounds from the atlas samples over a chunk's footprint, its
   -- thermal halo and one sample beyond: (lowest H, highest H, highest water),
   -- metres. Every column of the thermal patch lies within detail_amplitude
@@ -1601,7 +1784,8 @@ mod StrataViewer do
   -- floor(reach / scale) columns, so the outer pad - floor(reach / scale) - 1 columns need none
   pfn ring_cols(f : Strata.Population.Frozen, pad : Int, scale : Float) : Int do
     let spare = pad - float_to_int(Math.floor(Strata.Population.reach(f) /. scale)) - 1
-    let need = slope_cols(scale) - spare
+    -- ivy's start columns reach the Ground's edge, whatever the pad
+    let need = if climbs(f) do slope_cols(scale) else slope_cols(scale) - spare end
     if need > 0 do need else 0 end
   end
 
@@ -1652,7 +1836,7 @@ mod StrataViewer do
         let fac = factors_go(a, g, x0m, z0m, scale, NativeArray.make_f32(81, 0.0), 0)
         let fs = factor_cols(fac, NativeArray.make_f32(1024, 0.0), 0)
         let ip = match pop do
-            Some(DecorPop(f, p)) -> Some(pop_ground(a, g, f, p, hp, cp, lp, rp, ens, na, k, x0 - pad, z0 - pad, s0, lvl, scale, seed, decor_full(d)))
+            Some(DecorPop(f, p)) -> Some(pop_ground(a, g, f, p, hp, cp, gp, lp, rp, ens, na, k, x0 - pad, z0 - pad, s0, lvl, scale, seed, decor_full(d)))
             None -> None
           end
         IslandCol(hs, cms, gs, ls, rs, ens, fs, ip)
@@ -1697,7 +1881,9 @@ mod StrataViewer do
             let land = Ch.from_flat(m)
             match (ip, decor_pop(d)) do
               (Some(IslandPop(gr, t, pad)), Some(DecorPop(_, p))) ->
-                let gr2 = if floors do with_floors(gr, cnt, buf, pad) else gr end
+                let gr2 = if !floors do gr
+                  else if Strata.Populate.hang_rows(p) > 0 do with_ceilings(gr, col, g, m, Strata.Populate.hang_rows(p), scale, x0m, y0, z0m, pad, seed)
+                  else with_floors(gr, cnt, buf, pad) end end
                 Strata.Populate.place_with(p, seed, Strata.Coord.key_at(cx, cy, cz, lvl), land, gr2, t)
               _ -> land
             end
@@ -1855,7 +2041,7 @@ mod StrataViewer do
   -- ── The structure layer ──────────────────────────────────────────────────
   -- The ruins' replay: the population placed into an empty chunk over a
   -- Ground nothing else can stand on (every top far below the chunk, no
-  -- floor), so only its site layers write and every voxel a ruin template
+  -- floor, nothing solid), so only its site layers write and every voxel a ruin template
   -- wrote is known. Ruins are placed after the trees and cover never
   -- overwrites, so in the generated chunk each of these voxels holds the
   -- ruin's block; an edit that removes one leaves it in the replay and air
@@ -1872,7 +2058,7 @@ mod StrataViewer do
           let pad = Strata.Populate.plan_pad(p, scale)
           let n = 32 + 2 * pad
           let deep = NativeArray.make_int(n * n, 0 - 1099511627776)
-          let gr = Strata.Populate.with_surfaces(Strata.Populate.ground(cx * 32 - pad, cz * 32 - pad, n, scale, 0, deep, deep), NativeArray.make_int(n * n, 0), NativeArray.make_int(0, 0), NativeArray.make_int(0, 0))
+          let gr = Strata.Populate.with_density(Strata.Populate.with_surfaces(Strata.Populate.ground(cx * 32 - pad, cz * 32 - pad, n, scale, 0, deep, deep), NativeArray.make_int(n * n, 0), NativeArray.make_int(0, 0), NativeArray.make_int(0, 0)), fn (_, _, _) -> false)
           let c = Strata.Populate.place_with(p, seed, Strata.Coord.key(cx, cy, cz), Ch.uniform(0), gr, Strata.Populate.fields_with(p, seed, gr))
           stamp_go(c, Strata.Atlas.s_index(s) + 1, none, 0)
         _ -> none
@@ -3876,6 +4062,11 @@ mod StrataViewer do
     -- found by a scripted search of the island at seed 7
     else if scene == 24 do facing(land, seed, -180, -200, 45, 14, 2)
     else if scene == 29 do facing(land, seed, 44, 78, 20, 8, 8)
+    -- 155 to 157, the example growth (growth_on): roots under a cave's roof, lit by the lanterns scene_edits stands on its
+    -- floor; a mossy trunk; ivy on a steep bank. Found by a scripted search of the island's chunks at seed 7
+    else if scene == 155 do (96.8, 50.6, -37.0, -2.02, 0.114)
+    else if scene == 156 do (170.1, 91.4, -64.2, -2.602, -0.219)
+    else if scene == 157 do (35.5, 87.0, -47.5, -0.98, 0.03)
     -- the far field (STRATA_LEVELS): 135 the island from its highest hill, 14 m over the summit, looking over the
     -- island's middle to its far shore and the sea; 136 a ring boundary crossing the ground, 12 m over the meadow, looking toward that hill
     else if scene == 135 do hill_pose(land, seed)
@@ -3895,7 +4086,7 @@ mod StrataViewer do
           let ey = int_to_float(land_height(land, bx, bz, seed)) +. 5.0
           (int_to_float(bx) +. 0.5, ey, int_to_float(bz) +. 0.5, int_to_float(d) *. 0.39269908, 0.0 -. Math.atan2(ey -. int_to_float(line), int_to_float(2 * rad + 8)))
       end
-    else overview_pose(land, seed) end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
+    else overview_pose(land, seed) end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
   end
 
   -- ── Timing the generator ─────────────────────────────────────────────────
@@ -4013,9 +4204,12 @@ mod StrataViewer do
       settle(hollow, Strata.Edit.set_many(Strata.Stream.world(hollow), stairs(mx - 5, mz - 1, gy + 4, 0, Nil)))
     -- 12: the slab in place unless a run asks for it to appear later
     else if scene == 12 && Authority.must(Env.get_int("STRATA_SLAB_AT", -1)) < 0 do settle(s, slab_edit(w, mx, mz, gy, 1))
+    -- 155: lanterns on the cave's floor
+    else if scene == 155 do
+      settle(s, Strata.Edit.set_many(w, List.map([(89, 47, -28), (90, 47, -33), (85, 49, -32)], fn v -> match v do (x, y, z) -> (x, y, z, 12) end)))
     -- 15: a patch of ice 10 x 10 on the high ground it looks at, its top voxel each column: a solid mirror
     else if scene == 15 do settle(s, Strata.Edit.set_many(w, ice_patch(land, seed)))
-    else s end end end end end end end end
+    else s end end end end end end end end end
   end
 
   -- the 10 cm world's poses: 27 the overview (tower, wall and cliff); anything else stands near the middle
