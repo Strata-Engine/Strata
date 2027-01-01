@@ -1,0 +1,226 @@
+-- Paint — block textures made from a pattern, two colours and a seed, so a
+-- game needs no image files and can have as many looks as it likes.
+--
+-- A pattern answers how light each pixel is, from about -1 to 1, and which
+-- of the two colours it takes. The tone is cut to a few steps, and the
+-- steps lean cool in the dark and warm in the light, which reads as painted
+-- rather than as noise. Every pattern wraps, so a tile meets itself on all
+-- sides.
+mod StrataTiles.Paint do
+
+  -- A tile: a pattern's name (one of names()), its main colour, the other colour some patterns use, and how strong the light and dark are (1 as designed).
+  type TlTile = { tl_pattern : String, tl_main : (Int, Int, Int), tl_other : (Int, Int, Int), tl_strength : Float }
+
+  doc "A tile of one colour."
+  fn plain(pattern : String, colour : (Int, Int, Int)) : TlTile do { tl_pattern: pattern, tl_main: colour, tl_other: colour, tl_strength: 1.0 } end
+  doc "A tile of two colours: the earth under turf, the metal in ore, a window's frame, the stars in night stone."
+  fn two(pattern : String, colour : (Int, Int, Int), other : (Int, Int, Int)) : TlTile do { tl_pattern: pattern, tl_main: colour, tl_other: other, tl_strength: 1.0 } end
+  doc "The same tile with its light and dark this strong."
+  fn strength(t : TlTile, by_ : Float) : TlTile do { t with tl_strength: by_ } end
+
+  doc "Every pattern there is."
+  fn names() : List(String) do
+    ["blades", "turf", "leaves", "needles", "earth", "furrows", "sand", "snow", "rock", "ore", "cobble", "cut", "brick", "planks", "bark", "rings", "thatch", "scales", "plaster", "cloth", "bone", "metal", "corn", "cap", "gills", "glow", "window", "night", "water"]
+  end
+
+  -- ── Noise that wraps ─────────────────────────────────────────────────────
+  pfn mag(a : Int) : Int do if a < 0 do 0 - a else a end end
+  pfn wrap(a : Int, n : Int) : Int do (a % n + n) % n end
+  pfn at(seed : Int, salt : Int, x : Int, y : Int) : Float do Strata.Seed.unit(Strata.Seed.cell(seed, salt, x, y, 0)) end
+  pfn ease(t : Float) : Float do t *. t *. (3.0 -. 2.0 *. t) end
+  -- smooth noise, 0 to 1, with cells cx by cy pixels
+  pfn soft(seed : Int, salt : Int, n : Int, cx : Int, cy : Int, x : Int, y : Int) : Float do
+    let nx = Math.max_int(1, n / cx)
+    let ny = Math.max_int(1, n / cy)
+    let i = x / cx
+    let j = y / cy
+    let u = ease(int_to_float(x % cx) /. int_to_float(cx))
+    let v = ease(int_to_float(y % cy) /. int_to_float(cy))
+    let a = at(seed, salt, wrap(i, nx), wrap(j, ny))
+    let b = at(seed, salt, wrap(i + 1, nx), wrap(j, ny))
+    let c = at(seed, salt, wrap(i, nx), wrap(j + 1, ny))
+    let d = at(seed, salt, wrap(i + 1, nx), wrap(j + 1, ny))
+    (a +. (b -. a) *. u) *. (1.0 -. v) +. (c +. (d -. c) *. u) *. v
+  end
+  -- scattered stones: how far to the nearest centre and how much further to the next (in cells), the nearest's own number, and the way to it
+  pfn stones(seed : Int, salt : Int, n : Int, cx : Int, cy : Int, x : Int, y : Int) : (Float, Float, Float, Float, Float) do
+    let nx = Math.max_int(1, n / cx)
+    let ny = Math.max_int(1, n / cy)
+    let fx = (int_to_float(x) +. 0.5) /. int_to_float(cx)
+    let fy = (int_to_float(y) +. 0.5) /. int_to_float(cy)
+    let ci = x / cx
+    let cj = y / cy
+    match List.fold_left(List.range(0, 9), (9.0, 9.0, 0.0, 0.0, 0.0), fn (b, k) ->
+      let i = ci + k % 3 - 1
+      let j = cj + k / 3 - 1
+      let wi = wrap(i, nx)
+      let wj = wrap(j, ny)
+      let dx = fx -. int_to_float(i) -. 0.15 -. 0.7 *. at(seed, salt, wi, wj)
+      let dy = fy -. int_to_float(j) -. 0.15 -. 0.7 *. at(seed, salt + 1, wi, wj)
+      let d = Math.sqrt(dx *. dx +. dy *. dy)
+      match b do (d1, d2, id, ox, oy) ->
+        if d < d1 do (d, d1, at(seed, salt + 2, wi, wj), dx, dy) else if d < d2 do (d1, d, id, ox, oy) else b end end
+      end) do (d1, d2, id, ox, oy) -> (d1, d2 -. d1, id, ox, oy) end
+  end
+
+  -- ── Patterns ─────────────────────────────────────────────────────────────
+  -- each answers a pixel's tone and whether it takes the other colour
+  pfn blades(s : Int, n : Int, x : Int, y : Int) : Float do
+    let y2 = y + float_to_int(at(s, 1, x, 0) *. 32.0)
+    let k = wrap(y2, n) / 8
+    let along = int_to_float(wrap(y2, n) % 8) /. 8.0
+    0.5 *. at(s, 2, x, k) +. 0.45 *. (1.0 -. along) -. 0.55 +. 0.35 *. (soft(s, 3, n, 8, 8, x, y) -. 0.5)
+  end
+  pfn earth(s : Int, n : Int, x : Int, y : Int) : Float do
+    match stones(s, 4, n, 8, 8, x, y) do (d, _, id, ox, oy) ->
+      let pebble = id > 0.62 && d < 0.3
+      if pebble do 0.5 -. 1.3 *. (ox +. oy) else 0.7 *. (soft(s, 5, n, 4, 4, x, y) -. 0.5) +. 0.3 *. (at(s, 6, x, y) -. 0.5) -. (if id > 0.62 && d < 0.4 do 0.35 else 0.0 end) end
+    end
+  end
+  pfn rock(s : Int, n : Int, x : Int, y : Int) : Float do
+    match stones(s, 7, n, 16, 16, x, y) do (_, gap, id, ox, oy) ->
+      let crack = if gap < 0.07 do -0.55 else if gap < 0.13 do 0.18 else 0.0 end end
+      crack +. 0.45 *. (id -. 0.5) -. 0.35 *. (ox +. oy) +. 0.4 *. (soft(s, 8, n, 8, 4, x, y) -. 0.5) +. 0.16 *. (at(s, 9, x, y) -. 0.5)
+    end
+  end
+  pfn leaves(s : Int, n : Int, x : Int, y : Int) : Float do
+    match stones(s, 10, n, 8, 8, x, y) do (d, gap, id, ox, oy) ->
+      if gap < 0.1 do -0.75 else 0.5 -. 0.75 *. d -. 0.75 *. (ox +. oy) +. 0.6 *. (id -. 0.6) -. (if Math.abs(ox -. oy) < 0.07 do 0.2 else 0.0 end) end
+    end
+  end
+  pfn masonry(s : Int, n : Int, x : Int, y : Int, w : Int, h : Int, rough : Float) : Float do
+    let j = y / h
+    let x2 = wrap(x + (if j % 2 == 1 do w / 2 else 0 end), n)
+    let u = x2 % w
+    let v = y % h
+    if v == h - 1 || u == w - 1 do -0.8
+    else
+      (if v == 0 || u == 0 do 0.35 else if v == h - 2 || u == w - 2 do -0.25 else 0.0 end end)
+        +. 0.5 *. (at(s, 11, x2 / w, j) -. 0.5) +. rough *. (soft(s, 12, n, 4, 4, x, y) -. 0.5) +. 0.5 *. rough *. (at(s, 13, x, y) -. 0.5)
+    end
+  end
+  pfn planks(s : Int, n : Int, x : Int, y : Int) : Float do
+    let h = n / 4
+    let j = y / h
+    let v = y % h
+    let butt = float_to_int(at(s, 14, j, 0) *. int_to_float(n))
+    let nail = (wrap(x - butt, n) == 2 || wrap(butt - x, n) == 2) && (v == 2 || v == h - 3)
+    if v == h - 1 || x == butt do -0.8 else if nail do -0.6
+    else 0.4 *. (at(s, 15, j, 0) -. 0.5) +. 0.7 *. (soft(s, 16 + j, n, 16, 2, x, y) -. 0.5) +. 0.25 *. (at(s, 17, x / 4, y) -. 0.5) +. (if v == 0 do 0.3 else 0.0 end) end end
+  end
+  pfn bark(s : Int, n : Int, x : Int, y : Int) : Float do
+    match stones(s, 18, n, 8, 16, x, y) do (_, gap, id, ox, _) ->
+      (if gap < 0.16 do -0.75 else 0.25 -. 0.7 *. ox +. 0.3 *. (id -. 0.5) end) +. 0.4 *. (soft(s, 19, n, 2, 8, x, y) -. 0.5)
+    end
+  end
+  pfn thatch(s : Int, n : Int, x : Int, y : Int) : Float do
+    let h = n / 2
+    let v = wrap(y + float_to_int(3.0 *. at(s, 20, x, 0)), n)
+    let down = int_to_float(v % h) /. int_to_float(h)
+    0.9 *. (at(s, 21, x, v / h) -. 0.5) +. 0.35 -. 0.75 *. ease(1.0 -. Math.min_float(1.0, down *. 2.6)) -. (if down > 0.93 do 0.2 else 0.0 end) +. 0.25 *. (at(s, 22, x, y / 3) -. 0.5)
+  end
+  pfn scales(s : Int, n : Int, x : Int, y : Int) : Float do
+    let w = n / 4
+    let j = y / w
+    let x2 = wrap(x + (if j % 2 == 1 do w / 2 else 0 end), n)
+    let u = (int_to_float(x2 % w) +. 0.5) /. int_to_float(w) *. 2.0 -. 1.0
+    let v = (int_to_float(y % w) +. 0.5) /. int_to_float(w)
+    -- a round lower edge, and the next tile's shadow below it
+    let edge = 0.62 +. 0.38 *. Math.sqrt(Math.max_float(0.0, 1.0 -. u *. u))
+    if v > edge -. 0.06 || Math.abs(u) > 0.9 do -0.75 else 0.5 *. v -. 0.2 *. u -. 0.15 +. 0.4 *. (at(s, 23, x2 / w, j) -. 0.5) -. (if v < 0.16 do 0.4 else 0.0 end) end
+  end
+  pfn rings(s : Int, n : Int, x : Int, y : Int) : Float do
+    let c = int_to_float(n) /. 2.0 -. 0.5
+    let dx = int_to_float(x) -. c
+    let dy = int_to_float(y) -. c
+    let d = Math.sqrt(dx *. dx +. dy *. dy) +. 2.0 *. soft(s, 24, n, 8, 8, x, y)
+    0.3 *. Math.sin(d *. 1.7) +. 0.2 *. (at(s, 25, x, y) -. 0.5)
+  end
+  pfn cloth(s : Int, n : Int, x : Int, y : Int) : Float do
+    let over = (x / 2 + y / 2) % 2 == 0
+    (if over do 0.14 else -0.14 end) +. (if over && y % 2 == 0 || !over && x % 2 == 0 do 0.1 else 0.0 end) +. 0.22 *. Math.sin(int_to_float(x) /. int_to_float(n) *. 12.566) +. 0.25 *. (soft(s, 26, n, 16, 16, x, y) -. 0.5)
+  end
+  pfn corn(s : Int, n : Int, x : Int, y : Int) : Float do
+    let u = x % 8 - 4
+    let v = wrap(y + x / 8 * 5, n) % 8
+    let grain_ = mag(u) * 2 + v
+    if u == -4 do -0.8 else if u == 0 do -0.15 else (if grain_ % 8 < 2 do -0.45 else 0.25 end) +. 0.5 *. (at(s, 27, x / 8, y / 4) -. 0.5) end end
+  end
+  pfn glow(s : Int, n : Int, x : Int, y : Int) : Float do
+    match stones(s, 28, n, 16, 16, x, y) do (d, gap, id, _, _) -> if gap < 0.1 do 0.9 else 0.35 -. 0.6 *. d +. 0.35 *. (id -. 0.5) end end
+  end
+
+  pfn pixel(p : String, s : Int, n : Int, x : Int, y : Int) : (Float, Bool) do
+    let fine = at(s, 30, x, y) -. 0.5
+    if p == "blades" do (blades(s, n, x, y), false)
+    else if p == "turf" do
+      -- grass hanging over the edge of the earth below it, in tufts
+      let hang = int_to_float(n) *. (0.42 +. 0.3 *. soft(s, 31, n, 4, 4, x, 0) +. 0.2 *. at(s, 32, x, 0))
+      let fy = int_to_float(y)
+      if fy < hang do (blades(s, n, x, y) -. (if fy > hang -. 2.0 do 0.3 else 0.0 end), false) else (earth(s, n, x, y) -. (if fy < hang +. 2.0 do 0.5 else 0.0 end), true) end
+    else if p == "leaves" do (leaves(s, n, x, y), false)
+    else if p == "needles" do
+      let k = wrap(x + y, 8) - 4
+      (0.55 *. (at(s, 33, wrap(x + y, n) / 2, y / 4) -. 0.5) +. (if k == 0 do -0.55 else 0.25 -. 0.12 *. int_to_float(mag(k)) end), false)
+    else if p == "earth" do (earth(s, n, x, y), false)
+    else if p == "furrows" do (0.45 *. Math.sin(int_to_float(y) /. int_to_float(n) *. 25.133) +. 0.8 *. earth(s, n, x, y), false)
+    else if p == "sand" do (0.16 *. Math.sin(int_to_float(y) /. int_to_float(n) *. 18.85 +. 3.0 *. soft(s, 34, n, 16, 16, x, y)) +. 0.3 *. fine, false)
+    else if p == "snow" do (0.3 *. (soft(s, 35, n, 8, 8, x, y) -. 0.55) +. (if fine > 0.47 do 0.3 else 0.0 end), false)
+    else if p == "rock" do (rock(s, n, x, y), false)
+    else if p == "ore" do
+      match stones(s, 36, n, 8, 8, x, y) do (d, _, id, ox, oy) -> if id > 0.55 && d < 0.36 do (0.35 -. 1.6 *. (ox +. oy), true) else (rock(s, n, x, y) -. (if id > 0.55 && d < 0.46 do 0.4 else 0.0 end), false) end end
+    else if p == "cobble" do
+      match stones(s, 37, n, 8, 8, x, y) do (d, gap, id, ox, oy) -> (if gap < 0.15 do -0.8 else 0.3 -. 0.3 *. d -. 0.6 *. (ox +. oy) +. 0.55 *. (id -. 0.5) +. 0.2 *. fine end, false) end
+    else if p == "cut" do (masonry(s, n, x, y, n, n / 2, 0.35), false)
+    else if p == "brick" do (masonry(s, n, x, y, n / 2, n / 4, 0.3), false)
+    else if p == "planks" do (planks(s, n, x, y), false)
+    else if p == "bark" do (bark(s, n, x, y), false)
+    else if p == "rings" do (rings(s, n, x, y), false)
+    else if p == "thatch" do (thatch(s, n, x, y), false)
+    else if p == "scales" do (scales(s, n, x, y), false)
+    else if p == "plaster" do (0.3 *. (soft(s, 38, n, 8, 8, x, y) -. 0.5) +. 0.18 *. (soft(s, 39, n, 8, 2, x, y) -. 0.5) +. 0.08 *. fine, false)
+    else if p == "cloth" do (cloth(s, n, x, y), false)
+    else if p == "bone" do
+      match stones(s, 40, n, 8, 8, x, y) do (d, _, id, _, _) -> ((if id > 0.7 && d < 0.2 do -0.6 else 0.0 end) +. 0.5 *. (soft(s, 41, n, 4, 16, x, y) -. 0.5) +. 0.15 *. fine, false) end
+    else if p == "metal" do (0.5 *. (soft(s, 42, n, 16, 2, x, y) -. 0.5) +. (if x % 16 > 1 && x % 16 < 4 && y % 16 > 1 && y % 16 < 4 do 0.6 else 0.0 end) +. 0.15 *. fine, false)
+    else if p == "corn" do (corn(s, n, x, y), false)
+    else if p == "cap" do (0.45 *. (soft(s, 43, n, 8, 8, x, y) -. 0.4) +. 0.2 *. fine, false)
+    else if p == "gills" do (if x % 4 == 0 do -0.5 else 0.3 -. 0.12 *. int_to_float(x % 4) end, false)
+    else if p == "glow" do (glow(s, n, x, y), false)
+    else if p == "window" do
+      let edge = x < 2 || y < 2 || x >= n - 2 || y >= n - 2
+      let bar = mag(x - n / 2) < 2 || mag(y - n / 2) < 2
+      if edge || bar do (0.2 *. fine -. 0.1, true) else (0.25 -. 0.5 *. int_to_float(y % (n / 2)) /. int_to_float(n / 2) +. 0.3 *. (soft(s, 44, n, 4, 4, x, y) -. 0.5), false) end
+    else if p == "night" do (if fine > 0.478 do (0.8, true) else (rock(s, n, x, y), false) end)
+    else if p == "water" do
+      match stones(s, 45, n, 16, 16, x, y) do (_, gap, _, _, _) -> (if gap < 0.08 do 0.3 else 0.12 *. (soft(s, 46, n, 8, 8, x, y) -. 0.5) end, false) end
+    else (0.0, false)
+    end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
+  end
+
+  pfn byte(v : Float) : Int do Math.max_int(0, Math.min_int(255, float_to_int(v +. 0.5))) end
+  pfn painted(a : NativeU8Arr, i : Int, t : TlTile, n : Int, seed : Int) : NativeU8Arr do
+    if i >= n * n do a
+    else match pixel(t.tl_pattern, seed, n, i % n, i / n) do
+      (tone, second) -> match if second do t.tl_other else t.tl_main end do
+        (r, g, b) ->
+          let k = Math.max_float(-1.0, Math.min_float(1.0, tone *. t.tl_strength))
+          -- steps of an eighth
+          let q = Math.floor(k *. 8.0 +. 0.5) /. 8.0
+          let a1 = NativeArray.set_u8(a, i * 4, byte(int_to_float(r) *. (1.0 +. 0.50 *. q)))
+          let a2 = NativeArray.set_u8(a1, i * 4 + 1, byte(int_to_float(g) *. (1.0 +. 0.44 *. q)))
+          let a3 = NativeArray.set_u8(a2, i * 4 + 2, byte(int_to_float(b) *. (1.0 +. 0.34 *. q)))
+          painted(NativeArray.set_u8(a3, i * 4 + 3, 255), i + 1, t, n, seed)
+      end
+    end end
+  end
+  doc "The tile's pixels, [n] on a side (16, 32 or 64), as the renderer wants them: n * n * 4 bytes, rows running down. The same tile, size and seed always give the same pixels."
+  fn pixels(t : TlTile, n : Int, seed : Int) : NativeU8Arr do painted(NativeArray.make_u8(n * n * 4, 0), 0, t, n, seed) end
+
+  doc "Send the tiles to the renderer, the first as texture 0. Strata.Render.upload_blocks goes after it. False if the renderer refuses."
+  fn upload(tiles : List(TlTile), n : Int) : Bool do
+    let made = Strata.Ffi.Vk.textures_create(n, List.length(tiles))
+    let set_ = List.fold_left(List.enumerate(tiles), made, fn (ok, e) -> match e do (i, t) -> if Strata.Ffi.Vk.texture_set(i, pixels(t, n, i)) do ok else false end end)
+    if set_ do Strata.Ffi.Vk.textures_commit() else false end
+  end
+end

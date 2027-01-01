@@ -90,6 +90,7 @@ parts that open a window.
 | `plugins/strata_maps` | bounded procedural battle maps: terrain, water, buildings, ruins, hazards |
 | `plugins/strata_tech` | tech trees: a tree from text, study that runs, queues and spreads; needs nothing else |
 | `plugins/strata_land` | strategy maps: an island's heights, start places, resources |
+| `plugins/strata_tiles` | block textures painted from a pattern, two colours and a seed |
 | `plugins/strata_command` | RTS hands: selection, control groups, formations, orders, a camera |
 | `plugins/strata_army` | soldiers in the field: marching, fighting, shots, sieges |
 | `plugins/strata_creature` | giant animals with needs, habits that praise and blame shape, and a leash |

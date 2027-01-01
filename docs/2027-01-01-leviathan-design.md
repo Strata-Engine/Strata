@@ -23,6 +23,7 @@ others' rules, and none edits the world. The game joins them.
 |---|---|---|
 | `strata_tech` | a tree read from text, and one side's study | nothing |
 | `strata_land` | heights, start places, resource nodes, ways to walk | Strata |
+| `strata_tiles` | block textures from a pattern, two colours and a seed | Strata |
 | `strata_command` | the selection, control groups, formations, the camera | Strata |
 | `strata_army` | kinds of soldier, and soldiers in the field | `strata_land` |
 | `strata_creature` | a creature's mind, and its body and clips | `strata_land` |
@@ -80,6 +81,8 @@ The world is a strange myth, not low fantasy.
 - Each god is a domain (the Tide, the Ember Below, the Patient Bloom, the
   Unblinking Sun, the Dream with Teeth) with its own light and a sigil that
   turns over its villages.
+- Block textures come from `strata_tiles`, at 32 pixels a side. `lib/look.march`
+  names each block's pattern and colours.
 - Woods grow in groves: green, blossom, gold, or teal with giant mushrooms.
 - Off the shore stand older things: leviathan bones, stone hands that hold a
   light, and isles in the air. No one walks there, so they block nothing.

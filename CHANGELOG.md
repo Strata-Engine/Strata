@@ -5,6 +5,9 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Block textures without image files.** `strata_tiles` paints 29 patterns
+(grass, turf, bark, brick, thatch and so on) from two colours and a seed.
+
 **Seven strategy plugins, and a game on them.** `strata_tech`, `strata_land`,
 `strata_command`, `strata_army`, `strata_creature`, `strata_faith` and
 `strata_towns`, each usable alone. `games/leviathan` is a god game built from
