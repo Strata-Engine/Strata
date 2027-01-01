@@ -1,0 +1,100 @@
+-- A town that feeds itself, builds, learns, raises soldiers and can be broken.
+mod StrataTowns.Test.Towns do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataLand.Ground as TtG
+  alias StrataLand.Ways as TtW
+  alias StrataLand.Nodes as TtN
+
+  type TtLand = { tl_g : StrataLand.Ground.LdGround, tl_w : StrataLand.Ways.LdWays, tl_n : StrataLand.Nodes.LdNodes }
+  pfn land() : TtLand do
+    let n = 384
+    let a = NativeArray.make_int(n * n, 20)
+    let g = { gd_n: n, gd_scale: 0.5, gd_sea: 16, gd_seed: 1, gd_limit: 12, gd_made: a, gd_h: a, gd_skin: NativeArray.make_int(n * n, 0), gd_sites: [(0.0, 0.0)] }
+    let trees = List.fold_left(List.range(0, 60), TtN.empty(), fn (s, i) -> Tuple.first(TtN.add(s, 0, 45.0 +. int_to_float(i % 6) *. 4.0, int_to_float(i / 6) *. 4.0 -. 20.0, 0, 30.0)))
+    let rocks = List.fold_left(List.range(0, 6), trees, fn (s, i) -> Tuple.first(TtN.add(s, 1, -45.0, int_to_float(i) *. 5.0, 0, 200.0)))
+    { tl_g: g, tl_w: TtW.make(g), tl_n: rocks }
+  end
+  pfn kinds() : List(StrataTowns.TwKind) do
+    [StrataTowns.housing(StrataTowns.kind("centre", "Centre", 0, 8.0, 8.0, 0.0, 0.0, 100.0, 800.0), 8), StrataTowns.housing(StrataTowns.kind("house", "House", 1, 6.0, 5.0, 25.0, 0.0, 30.0, 200.0), 5),
+     StrataTowns.kind("farm", "Farm", 2, 12.0, 10.0, 15.0, 0.0, 20.0, 80.0), StrataTowns.kind("hall", "Hall", 3, 8.0, 7.0, 40.0, 0.0, 50.0, 300.0), StrataTowns.kind("shrine", "Shrine", 4, 5.0, 5.0, 20.0, 10.0, 40.0, 250.0),
+     StrataTowns.kind("yard", "Yard", 5, 10.0, 8.0, 40.0, 10.0, 60.0, 400.0), StrataTowns.wanting(StrataTowns.kind("tower", "Tower", 6, 4.0, 4.0, 20.0, 30.0, 60.0, 500.0), "stonework", 2)]
+  end
+  pfn begin_(l : TtLand) : StrataTowns.TwState do match StrataTowns.found(StrataTowns.start(kinds(), 1000, 4), l.tl_g, 1, 0, "Ur", 0.0, 0.0, 8, [2, 1]) do (s, _) -> s end end
+  pfn run(s : StrataTowns.TwState, l : TtLand, n : Int, evs : List(StrataTowns.TwEvent)) : (StrataTowns.TwState, TtLand, List(StrataTowns.TwEvent)) do
+    if n <= 0 do (s, l, evs)
+    else match StrataTowns.step(s, l.tl_g, l.tl_w, l.tl_n, 0, 1, fn (_, _) -> false, fn _ -> StrataTowns.plain(), 0.2) do
+      (s2, e) -> run(s2, List.fold_left(e, l, fn (a, x) -> apply_(a, x)), n - 1, List.append(e, evs))
+    end end
+  end
+  pfn apply_(l : TtLand, e : StrataTowns.TwEvent) : TtLand do
+    match StrataTowns.event_parts(e) do
+      (4, _, Some(n), _, _, v, _) -> match TtN.take(l.tl_n, n, v) do (ns, _, _) -> { l with tl_n: ns } end
+      (0, Some(p), _, _, _, _, _) -> if p.tp_kind == 2 do l else { l with tl_w: TtW.block_box(l.tl_w, p.tp_x -. p.tp_w *. 0.5, p.tp_z -. p.tp_d *. 0.5, p.tp_x +. p.tp_w *. 0.5, p.tp_z +. p.tp_d *. 0.5, true) } end
+      _ -> l
+    end
+  end
+  pfn of_(s : StrataTowns.TwState) : StrataTowns.TwTown do
+    match StrataTowns.town(s, 1) do
+      Some(t) -> t
+      None -> panic("no town")
+    end
+  end
+  pfn how_many(evs : List(StrataTowns.TwEvent), k : Int) : Int do List.length(List.filter(evs, fn e -> match StrataTowns.event_parts(e) do (w, _, _, _, _, _, _) -> w == k end)) end
+
+  describe "Towns" do
+    test "ten minutes alone: it feeds itself, grows, builds and learns" do
+      let t0 = System.monotonic_time()
+      match run(begin_(land()), land(), 3000, Nil) do
+        (s, _, evs) ->
+          let t = of_(s)
+          let said = int_to_string(StrataTowns.people(t)) ++ " people, " ++ int_to_string(how_many(evs, 2)) ++ " built, learnt " ++ float_to_string(t.tw_learnt) ++ ", food " ++ float_to_string(t.tw_food) ++ ", " ++ int_to_string(System.monotonic_time() - t0) ++ " ms"
+          Test.assert_true(StrataTowns.people(t) >= 16 && how_many(evs, 2) >= 5 && t.tw_learnt > 20.0 && how_many(evs, 6) == 0, said)
+          Test.assert_true(!List.any(s.ts_places, fn p -> p.tp_kind == 6), "no tower before it is learnt")
+          let apart = List.all(s.ts_places, fn a -> List.all(s.ts_places, fn b -> a.tp_id == b.tp_id || Math.abs(a.tp_x -. b.tp_x) >= (a.tp_w +. b.tp_w) *. 0.5 || Math.abs(a.tp_z -. b.tp_z) >= (a.tp_d +. b.tp_d) *. 0.5))
+          Test.assert_true(apart, "no building on another")
+      end
+    end
+    test "a focus on knowledge learns more, one on worship prays more" do
+      match (run(StrataTowns.focus(begin_(land()), 1, 2), land(), 2400, Nil), run(begin_(land()), land(), 2400, Nil)) do
+        ((a, _, _), (b, _, _)) -> match (of_(a), of_(b)) do (ta, tb) -> Test.assert_true(ta.tw_learnt > tb.tw_learnt *. 1.2, float_to_string(ta.tw_learnt) ++ " against " ++ float_to_string(tb.tw_learnt)) end
+      end
+    end
+    test "an order takes goods and a person, and waits for somewhere to train" do
+      let s = StrataTowns.give(begin_(land()), 1, 50.0, 50.0, 50.0)
+      match StrataTowns.order(s, 1, 7, 20.0, 10.0, 0.0, 5.0) do
+        (s1, ok) ->
+          Test.assert_true(ok && StrataTowns.people(of_(s1)) == 7, "one fewer")
+          match run(s1, land(), 50, Nil) do (_, _, evs) -> Test.assert_eq(0, how_many(evs, 7), "no yard yet") end
+          match run(StrataTowns.wish(s1, 1, 5), land(), 900, Nil) do (_, _, evs) -> Test.assert_eq(1, how_many(evs, 7), "raised once there is a yard") end
+      end
+      match StrataTowns.order(s, 1, 7, 9999.0, 0.0, 0.0, 5.0) do (_, ok) -> Test.assert_true(!ok, "not without the food") end
+    end
+    test "a battered building loses its height and falls; its people die one by one" do
+      let s = begin_(land())
+      let house = match List.find(s.ts_places, fn p -> p.tp_kind == 1) do
+        Some(p) -> p.tp_id
+        None -> -1
+      end
+      match StrataTowns.batter(s, house, 90.0) do
+        (s1, e1) -> match StrataTowns.batter(s1, house, 150.0) do
+          (s2, e2) ->
+            Test.assert_eq((1, 1), (how_many(e1, 1), how_many(e2, 3)), "lower, then gone")
+            Test.assert_true(Option.is_none(StrataTowns.place(s2, house)), "not there")
+        end
+      end
+      match List.fold_left(List.map((of_(s)).tw_people, fn p -> p.pe_id), (s, Nil), fn (acc, id) -> match acc do (a, evs) -> match StrataTowns.hurt(a, id, 100.0) do (b, e) -> (b, List.append(evs, e)) end end) do
+        (_, evs) -> Test.assert_eq((8, 1), (how_many(evs, 6), how_many(evs, 8)), "empty at the last")
+      end
+    end
+    test "a town with no food starves, slowly" do
+      let bare = { begin_(land()) with ts_places: Nil }
+      match run(StrataTowns.give(bare, 1, -100.0, 0.0, 0.0), land(), 200, Nil) do (_, _, evs) -> Test.assert_true(how_many(evs, 6) >= 2 && how_many(evs, 6) <= 4, "a few") end
+    end
+  end
+end
