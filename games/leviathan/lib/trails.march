@@ -1,0 +1,95 @@
+-- Trails — the signs of miracles, drawn in the air as light.
+--
+-- A sign hangs in the world where the hand passed, brightest at the hand and
+-- thinning behind it, and turns gold once it looks like a shape. Let go, it
+-- flares and falls on the land it was drawn over if the miracle works, and
+-- goes red, sags and comes apart if it does not.
+mod Leviathan.Trails do
+
+  alias Strata.Overlay as TrO
+
+  -- a sign let go: its points latest first, its width, how long ago, whether it worked, and where it falls
+  type TrSign = { tr_points : List((Float, Float, Float)), tr_wide : Float, tr_age : Float, tr_works : Bool, tr_to : (Float, Float, Float) }
+  -- the one being drawn, those let go, the time, and the sparks due: a place, how many, how wide
+  type TrAir = { ta_points : List((Float, Float, Float)), ta_wide : Float, ta_gold : Bool, ta_loose : List(TrSign), ta_time : Float, ta_sparks : List((Float, Float, Float, Int, Float)) }
+
+  pfn flare() : Float do 0.28 end
+  pfn fall() : Float do 0.5 end
+  pfn fade() : Float do 1.1 end
+
+  doc "Nothing in the air."
+  fn air() : TrAir do { ta_points: Nil, ta_wide: 0.3, ta_gold: false, ta_loose: Nil, ta_time: 0.0, ta_sparks: Nil } end
+  doc "The sign gone on to a point, [wide] metres across there; [gold] once it looks like a shape."
+  fn on(a : TrAir, p : (Float, Float, Float), wide : Float, gold : Bool) : TrAir do
+    match p do (x, y, z) -> { a with ta_points: Cons(p, a.ta_points), ta_wide: wide, ta_gold: gold, ta_sparks: Cons((x, y, z, 5, wide), a.ta_sparks) } end
+  end
+  doc "The sign let go, to fall at a place if the miracle [works]."
+  fn let_go(a : TrAir, works : Bool, to : (Float, Float, Float)) : TrAir do
+    if List.is_empty(a.ta_points) do a
+    else { a with ta_points: Nil, ta_gold: false, ta_loose: Cons({ tr_points: a.ta_points, tr_wide: a.ta_wide, tr_age: 0.0, tr_works: works, tr_to: to }, a.ta_loose) } end
+  end
+  doc "The sign being drawn, forgotten."
+  fn dropped(a : TrAir) : TrAir do { a with ta_points: Nil, ta_gold: false } end
+
+  doc "A frame on: signs let go fall or fade, and the last are gone."
+  fn step(a : TrAir, dt : Float) : TrAir do
+    let older = List.map(a.ta_loose, fn s -> { s with tr_age: s.tr_age +. dt })
+    let lands = flare() +. fall()
+    let here = List.filter_map(older, fn s -> if s.tr_works && s.tr_age >= lands do (match s.tr_to do (x, y, z) -> Some((x, y +. 0.5, z, 90, s.tr_wide *. 6.0)) end) else None end)
+    -- a few fall from it as it goes
+    let shed = List.flat_map(List.filter(older, fn s -> s.tr_age < lands), fn s ->
+      List.filter_map(List.enumerate(List.map(s.tr_points, fn p -> p)), fn e -> match e do (i, p) ->
+        if (i + float_to_int(s.tr_age *. 60.0)) % 11 != 0 do None else match moved(s, p, i) do (x, y, z) -> Some((x, y, z, 1, s.tr_wide)) end end end))
+    { a with ta_loose: List.filter(older, fn s -> s.tr_age < (if s.tr_works do lands else fade() end)), ta_time: a.ta_time +. dt, ta_sparks: List.append(a.ta_sparks, List.append(here, shed)) }
+  end
+  doc "The sparks due since this was last asked."
+  fn take_sparks(a : TrAir) : (TrAir, List((Float, Float, Float, Int, Float))) do ({ a with ta_sparks: Nil }, a.ta_sparks) end
+
+  -- where a point of a sign let go is by now
+  pfn moved(s : TrSign, p : (Float, Float, Float), i : Int) : (Float, Float, Float) do
+    match (p, s.tr_to) do
+      ((x, y, z), (tx, ty, tz)) ->
+        if s.tr_works do
+          let k0 = (s.tr_age -. flare()) /. fall()
+          let k = if k0 < 0.0 do 0.0 else if k0 > 1.0 do 1.0 else k0 *. k0 end end
+          (x +. (tx -. x) *. k, y +. (ty -. y) *. k, z +. (tz -. z) *. k)
+        else
+          let t = s.tr_age
+          let w = s.tr_wide *. 9.0 *. t *. t
+          (x +. w *. Math.sin(int_to_float(i) *. 0.9), y -. s.tr_wide *. (6.0 +. 5.0 *. Math.sin(int_to_float(i) *. 1.7)) *. t *. t, z +. w *. Math.cos(int_to_float(i) *. 1.3))
+        end
+    end
+  end
+
+  -- a ribbon through points: a soft wide glow, a bright one, and a white thread
+  pfn ribbon(ps : List((Float, Float, Float)), wide : Float, rgb : (Float, Float, Float), alpha : Float, time : Float, tapers : Bool) : List(Strata.Overlay.Item) do
+    let n = Math.max_int(1, List.length(ps) - 1)
+    ribbon_go(ps, 0, int_to_float(n), wide, rgb, alpha, time, tapers, Nil)
+  end
+  pfn ribbon_go(ps : List((Float, Float, Float)), i : Int, n : Float, wide : Float, rgb : (Float, Float, Float), alpha : Float, time : Float, tapers : Bool, out : List(Strata.Overlay.Item)) : List(Strata.Overlay.Item) do
+    match ps do
+      Cons(a, Cons(b, rest)) ->
+        -- from 1 at the hand to a third at the start; light runs along it to the hand
+        let k = if tapers do 1.0 -. 0.67 *. int_to_float(i) /. n else 1.0 end
+        let w = wide *. k
+        let lit = alpha *. (0.55 +. 0.45 *. k) *. (0.82 +. 0.18 *. Math.sin(int_to_float(i) *. 0.55 +. time *. 11.0))
+        match rgb do (r, g, bl) ->
+          let pale = fn c -> c +. (1.0 -. c) *. 0.75
+          let more = [TrO.line(a, b, w *. 4.2, (r, g, bl, lit *. 0.16), true), TrO.line(a, b, w *. 1.9, (r, g, bl, lit *. 0.45), true), TrO.line(a, b, w *. 0.7, (pale(r), pale(g), pale(bl), lit), true)]
+          ribbon_go(Cons(b, rest), i + 1, n, wide, rgb, alpha, time, tapers, List.append(more, out))
+        end
+      _ -> out
+    end
+  end
+  doc "Every sign in the air, as lines to draw over the world."
+  fn lines(a : TrAir) : List(Strata.Overlay.Item) do
+    let now = ribbon(a.ta_points, a.ta_wide, if a.ta_gold do (1.0, 0.72, 0.18) else (0.35, 0.75, 1.0) end, 1.0, a.ta_time, true)
+    List.fold_left(a.ta_loose, now, fn (out, s) ->
+      let ps = List.map(List.enumerate(s.tr_points), fn e -> match e do (i, p) -> moved(s, p, i) end)
+      let more = if s.tr_works do
+          let f = Math.min_float(1.0, s.tr_age /. flare())
+          ribbon(ps, s.tr_wide *. (1.0 +. 1.2 *. Math.sin(f *. 3.14159)), (1.0, 0.8, 0.3), 1.0, a.ta_time, false)
+        else ribbon(ps, s.tr_wide *. 0.7, (1.0, 0.3, 0.2), 1.0 -. s.tr_age /. fade(), a.ta_time, false) end
+      List.append(more, out))
+  end
+end

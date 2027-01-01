@@ -5,6 +5,12 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Miracles are drawn.** `strata_gesture` is a new plugin that tells shapes
+drawn in one stroke apart. In Leviathan each miracle has a shape, drawn in the
+air over the land. In `strata_command` the right button now points as it comes
+up, and not at all if it was dragged; `CmHand` has a new field, and
+`View.in_air` gives a place in the air under the pointer.
+
 **Rivers, walls and bridges.** `strata_land` can cut rivers with fords into an
 island, lay bridge decks over the ground, and mark its ways with walls, gates
 and rough ground. `strata_works` is a new plugin for long things built of

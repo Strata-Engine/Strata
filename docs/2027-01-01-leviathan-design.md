@@ -28,6 +28,7 @@ others' rules, and none edits the world. The game joins them.
 | `strata_army` | kinds of soldier, and soldiers in the field | `strata_land` |
 | `strata_creature` | a creature's mind, and its body and clips | `strata_land` |
 | `strata_faith` | mana, influence, belief | Strata |
+| `strata_gesture` | strokes, and which shape one is | nothing |
 | `strata_works` | the pieces of walls and ditches, and how they join | nothing |
 | `strata_towns` | people, goods, buildings | `strata_land` |
 
@@ -162,6 +163,24 @@ cannot swim. Swimming is learnt: time in the water adds to it, praise given
 there adds more, and each bit learnt lets it go a little deeper. It takes a
 usual one about two minutes, and the Tarasque a third of that. A river has a
 ford every 45 m, and a bridge is refused where it would save no one a walk.
+
+## Drawing miracles
+
+Each miracle has a shape (`signs.march`), and drawing it works the miracle on
+the land behind the middle of the shape. A right drag draws at any time. The
+left button draws after C or the "Draw one" button, which is how a finger on a
+touchscreen does it, as GLFW gives a finger as the left button. A miracle can
+still be chosen from the list and clicked.
+
+`strata_gesture` stretches a stroke and every known shape to the same square
+and takes the mean distance between them. Size, direction and a slant of up to
+20 degrees do not matter. A stroke like no shape, or as like two, is refused,
+as a wrong meteor is worse than none.
+
+The sign hangs in the air on a sheet that faces the eye, a little over half
+way to the land (`trails.march`). It is blue until it looks like a shape, then
+gold. It falls on the land if the miracle works, and goes red and comes apart
+if not.
 
 ## Not done
 
