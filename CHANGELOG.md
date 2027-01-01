@@ -13,7 +13,7 @@ values into a checksummed file and back. The land, army, creature, faith and
 towns plugins each have a `Saved` module that gives their state as such a
 tree. Leviathan has a save menu, quick saves and autosaves built on them.
 
-**Block textures without image files.** `strata_tiles` paints 29 patterns
+**Block textures without image files.** `strata_tiles` paints 36 patterns
 (grass, turf, bark, brick, thatch and so on) from two colours and a seed.
 
 **Seven strategy plugins, and a game on them.** `strata_tech`, `strata_land`,

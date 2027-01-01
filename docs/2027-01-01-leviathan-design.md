@@ -81,6 +81,13 @@ The world is a strange myth, not low fantasy.
 - Each god is a domain (the Tide, the Ember Below, the Patient Bloom, the
   Unblinking Sun, the Dream with Teeth) with its own light and a sigil that
   turns over its villages.
+- One made-up culture, drawn from old Persia and the Classic Maya cities:
+  terraces, roof combs and painted stucco with halls of columns, stepped
+  merlons and glazed brick. Stone is thatch on daub, Bronze white stucco with
+  a red foot, Iron red stucco carved in cream, Powder cream brick under
+  turquoise. A god's colour is kept for cloth, light and dress. Carved signs
+  are invented and spell nothing. `lib/style.march` carves the menus.
+  `STRATA_SHOW=6` lays out every building in every age.
 - Block textures come from `strata_tiles`, at 32 pixels a side. `lib/look.march`
   names each block's pattern and colours.
 - Woods grow in groves: green, blossom, gold, or teal with giant mushrooms.
