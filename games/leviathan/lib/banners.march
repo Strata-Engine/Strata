@@ -18,34 +18,75 @@ mod Leviathan.Banners do
   doc "Where a regiment's banner is: over the middle of its men."
   fn place(r : Leviathan.Realm.Realm, b : StrataArmy.Field.ArBand) : (Float, Float, Float) do (b.ab_mx, up(r.rm_land, b.ab_mx, b.ab_mz) +. high(), b.ab_mz) end
 
-  doc "Every regiment's banner on the window. Those of [picked] have a gold edge; [time] makes the banners of those who run blink."
+  -- a banner to be drawn: its regiments (the first gives the icon), the foot of it on the window, and its men and worst mood
+  type BaFlag = { bf_bands : List(StrataArmy.Field.ArBand), bf_x : Float, bf_y : Float, bf_side : Int, bf_men : Int, bf_mood : Int, bf_picked : Bool, bf_small : Bool }
+
+  doc "How large a banner is from [dist] metres away: across and down, in pixels. They shrink with distance, and are only a cloth with a bar from far off."
+  fn size(dist : Float) : (Float, Float) do
+    if dist > 150.0 do (18.0, 12.0)
+    else match Math.max_float(0.7, Math.min_float(1.0, 1.15 -. dist *. 0.0035)) do s -> (32.0 *. s, 42.0 *. s) end end
+  end
+  -- would a banner here lie over that one?
+  pfn over(f : BaFlag, x : Float, y : Float, w : Float, h : Float) : Bool do Math.abs(f.bf_x -. x) < w +. 3.0 && Math.abs(f.bf_y -. y) < h +. 2.0 end
+  doc "Banners laid out so that none lies over another: regiments of one side whose banners would meet share one, which counts them, and an enemy's is moved up, or made small where there is no room. Those picked come first, and then the strongest."
+  fn laid(rows : List((StrataArmy.Field.ArBand, Float, Float)), picked : List(Int), w : Float, h : Float) : List(BaFlag) do
+    let weight = fn r -> match r do (b, _, _) -> b.ab_men + (if List.member(picked, b.ab_id) do 1000 else 0 end) end
+    List.reverse(List.fold_left(List.sort_by(rows, fn (a, b) -> weight(a) > weight(b)), Nil, fn (fs, r) -> match r do (b, x, y) -> hung(fs, b, x, y, List.member(picked, b.ab_id), w, h) end))
+  end
+  pfn hung(fs : List(BaFlag), b : StrataArmy.Field.ArBand, x : Float, y : Float, mine : Bool, w : Float, h : Float) : List(BaFlag) do
+    let one = { bf_bands: [b], bf_x: x, bf_y: y, bf_side: b.ab_side, bf_men: b.ab_men, bf_mood: b.ab_mood, bf_picked: mine, bf_small: false }
+    match List.find(fs, fn f -> f.bf_side == b.ab_side && f.bf_picked == mine && !f.bf_small && over(f, x, y, w, h)) do
+      Some(g) -> List.map(fs, fn f -> if f.bf_x == g.bf_x && f.bf_y == g.bf_y && f.bf_side == g.bf_side do { f with bf_bands: List.append(f.bf_bands, [b]), bf_men: f.bf_men + b.ab_men, bf_mood: Math.max_int(f.bf_mood, b.ab_mood) } else f end)
+      None ->
+        let free = fn y1 -> !List.any(fs, fn f -> over(f, x, y1, w, h))
+        if free(y) do Cons(one, fs)
+        else match List.find([y -. h *. 0.55, y -. h *. 1.1], free) do
+          Some(y1) -> Cons({ one with bf_y: y1 }, fs)
+          None -> Cons({ one with bf_small: true }, fs)
+        end end
+    end
+  end
+  doc "Every regiment's banner on the window. Those of [picked] have a gold edge; [time] makes the banners of those who run blink. Up close, the banners of those not picked let the men show through."
   fn paint(u0 : Strata.Ui.Ui, r : Leviathan.Realm.Realm, v : StrataCommand.View.CmView, picked : List(Int), time : Float) : Strata.Ui.Ui do
     -- those on parade (home below -1) have none
-    List.fold_left(List.filter(r.rm_army.af_bands, fn b -> b.ab_home >= -1), u0, fn (u, b) -> match place(r, b) do (x, y, z) -> match BaV.to_window(v, x, y, z) do
-      Some((sx, sy)) -> if b.ab_mood == 3 && time *. 2.0 -. Math.floor(time *. 2.0) > 0.6 do u else banner(u, b, sx, sy, List.member(picked, b.ab_id), v.cv_dist > 150.0) end
-      None -> u
+    let rows = List.filter_map(List.filter(r.rm_army.af_bands, fn b -> b.ab_home >= -1), fn b -> match place(r, b) do (x, y, z) -> match BaV.to_window(v, x, y, z) do
+      Some((sx, sy)) -> Some((b, sx, sy))
+      None -> None
     end end)
+    let blink = time *. 2.0 -. Math.floor(time *. 2.0) > 0.6
+    let (w, h) = size(v.cv_dist)
+    List.fold_left(laid(rows, picked, w, h), u0, fn (u, f) -> if f.bf_mood == 3 && blink && List.length(f.bf_bands) == 1 do u else banner(u, f, w, h, v.cv_dist > 150.0 || f.bf_small, if f.bf_picked || v.cv_dist > 45.0 do 1.0 else 0.6 end) end)
   end
-  pfn banner(u : Strata.Ui.Ui, b : StrataArmy.Field.ArBand, sx : Float, sy : Float, picked : Bool, small : Bool) : Strata.Ui.Ui do
-    let w = if small do 20.0 else 32.0 end
-    let h = if small do 14.0 else 44.0 end
-    let x = sx -. w *. 0.5
-    let y = sy -. h
-    let running = b.ab_mood == 3
-    let cloth = match Leviathan.Rules.colour(b.ab_side) do (p, q, s) -> if running do (0.82, 0.82, 0.80, 0.92) else (Math.sqrt(p) *. 0.62, Math.sqrt(q) *. 0.62, Math.sqrt(s) *. 0.62, 0.95) end end
-    let edge = if picked do (1.0, 0.82, 0.30, 1.0) else (0.03, 0.03, 0.05, 0.9) end
-    let u1 = BaU.rect(BaU.rect(u, 0, x -. 2.0, y -. 2.0, w +. 4.0, h +. 4.0, edge), 0, x, y, w, h, cloth)
+  pfn banner(u : Strata.Ui.Ui, f : BaFlag, w0 : Float, h0 : Float, small : Bool, a : Float) : Strata.Ui.Ui do
+    let w = if small do 18.0 else w0 end
+    let h = if small do 12.0 else h0 end
+    let x = f.bf_x -. w *. 0.5
+    let y = f.bf_y -. h
+    let many = List.length(f.bf_bands)
+    let running = f.bf_mood == 3 && many == 1
+    let share = List.fold_left(f.bf_bands, 0.0, fn (s, b) -> s +. b.ab_nerve) /. int_to_float(Math.max_int(1, many)) /. 100.0
+    let tired = List.fold_left(f.bf_bands, 0.0, fn (s, b) -> Math.max_float(s, b.ab_tired))
+    let cloth = match Leviathan.Rules.colour(f.bf_side) do (p, q, s) -> if running do (0.82, 0.82, 0.80, 0.92 *. a) else (Math.sqrt(p) *. 0.62, Math.sqrt(q) *. 0.62, Math.sqrt(s) *. 0.62, 0.95 *. a) end end
+    let edge = if f.bf_picked do (1.0, 0.82, 0.30, 1.0) else (0.03, 0.03, 0.05, 0.9 *. a) end
+    -- several together look like a pile of cloths
+    let u0 = if many > 1 && !small do BaU.rect(BaU.rect(u, 0, x +. 3.0, y -. 6.0, w, 6.0, edge), 0, x +. 4.0, y -. 5.0, w -. 2.0, 4.0, cloth) else u end
+    let u1 = BaU.rect(BaU.rect(u0, 0, x -. 2.0, y -. 2.0, w +. 4.0, h +. 4.0, edge), 0, x, y, w, h, cloth)
     -- the pole it hangs on, down toward them
-    let u2 = BaU.rect(u1, 0, sx -. 1.0, y +. h +. 2.0, 2.0, if small do 5.0 else 9.0 end, (0.12, 0.08, 0.05, 0.9))
+    let u2 = BaU.rect(u1, 0, f.bf_x -. 1.0, y +. h +. 2.0, 2.0, if small do 4.0 else 8.0 end, (0.12, 0.08, 0.05, 0.9 *. a))
     -- how steady they are along the foot of it, in the colour of their mood
-    let bar = fn (a, by_, share, c) -> BaU.rect(BaU.rect(a, 0, x, by_, w, 3.0, (0.0, 0.0, 0.0, 0.75)), 0, x, by_, w *. Math.max_float(0.0, Math.min_float(1.0, share)), 3.0, c)
-    let u3 = bar(u2, y +. h -. 3.0, b.ab_nerve /. 100.0, BaW.mood_colour(b.ab_mood))
-    if small do u3
-    else
-      let u4 = if b.ab_tired > 0.3 do bar(u3, y +. h -. 6.0, 1.0 -. b.ab_tired, (0.45, 0.68, 0.95, 1.0)) else u3 end
-      let words = int_to_string(b.ab_men)
-      let wide = match BaT.measure(BaT.default_font(), 12.0, words, 0.0) do (t, _, _) -> t end
-      BaT.text(Leviathan.Icons.draw(u4, BaW.icon(b.ab_kind), x +. 4.0, y +. 2.0, 24.0, 1.0), 0, sx -. wide *. 0.5, y +. 25.0, BaT.default_font(), 12.0, if running do (0.1, 0.05, 0.05, 1.0) else (1.0, 0.97, 0.88, 1.0) end, words)
+    let bar = fn (t, by_, part, c) -> BaU.rect(BaU.rect(t, 0, x, by_, w, 3.0, (0.0, 0.0, 0.0, 0.75 *. a)), 0, x, by_, w *. Math.max_float(0.0, Math.min_float(1.0, part)), 3.0, c)
+    let u3 = bar(u2, y +. h -. 3.0, share, BaW.mood_colour(f.bf_mood))
+    match f.bf_bands do
+      Nil -> u3
+      Cons(b, _) -> if small do u3 else
+        let u4 = if tired > 0.3 do bar(u3, y +. h -. 6.0, 1.0 -. tired, (0.45, 0.68, 0.95, 1.0)) else u3 end
+        let words = int_to_string(f.bf_men)
+        let wide = match BaT.measure(BaT.default_font(), 12.0, words, 0.0) do (t, _, _) -> t end
+        let pic = w *. 0.75
+        let ink = if running do (0.1, 0.05, 0.05, 1.0) else (1.0, 0.97, 0.88, 1.0) end
+        let u5 = BaT.text(Leviathan.Icons.draw(u4, BaW.icon(b.ab_kind), f.bf_x -. pic *. 0.5, y +. 1.0, pic, a), 0, f.bf_x -. wide *. 0.5, y +. h -. 19.0, BaT.default_font(), 12.0, ink, words)
+        if many > 1 do BaT.text(u5, 0, x +. w -. 7.0, y -. 1.0, BaT.default_font(), 11.0, (1.0, 0.85, 0.35, 1.0), int_to_string(many)) else u5 end
+      end
     end
   end
 
