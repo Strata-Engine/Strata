@@ -1,0 +1,155 @@
+-- View — a commander's camera over a land.
+--
+-- It looks at a point on the ground from a distance, turned by a yaw. Close
+-- in it looks across the land; far out it looks down. Pans, turns and zooms
+-- are eased. It is driven by named input actions (StrataCommand.Hand gives
+-- their bindings), the pointer at the window's edge, and the wheel, which
+-- zooms toward what the pointer is over.
+mod StrataCommand.View do
+
+  alias Strata.Math.Mat4 as CvM
+  alias Strata.Math.Vec3 as CvV
+
+  type CmView = { cv_x : Float, cv_z : Float, cv_y : Float, cv_dist : Float, cv_yaw : Float, cv_to_x : Float, cv_to_z : Float, cv_to_dist : Float, cv_to_yaw : Float,
+                  cv_near : Float, cv_far : Float, cv_half : Float, cv_fov : Float, cv_w : Float, cv_h : Float }
+
+  doc "A view of (x, z) metres from [dist] metres, over a square reaching [half] metres each way; it comes as near as 14 m and goes as far as 260 m."
+  fn view(x : Float, z : Float, dist : Float, half : Float) : CmView do
+    { cv_x: x, cv_z: z, cv_y: 0.0, cv_dist: dist, cv_yaw: 0.6, cv_to_x: x, cv_to_z: z, cv_to_dist: dist, cv_to_yaw: 0.6, cv_near: 14.0, cv_far: 260.0, cv_half: half, cv_fov: 0.82, cv_w: 1280.0, cv_h: 800.0 }
+  end
+  doc "The view sent to look at (x, z), easing there."
+  fn look(v : CmView, x : Float, z : Float) : CmView do { v with cv_to_x: clampf(x, v.cv_half), cv_to_z: clampf(z, v.cv_half) } end
+  doc "The view at (x, z), distance and yaw at once, without easing."
+  fn jump(v : CmView, x : Float, z : Float, dist : Float, yaw : Float) : CmView do
+    { v with cv_x: x, cv_z: z, cv_to_x: x, cv_to_z: z, cv_dist: dist, cv_to_dist: dist, cv_yaw: yaw, cv_to_yaw: yaw }
+  end
+  pfn clampf(v : Float, h : Float) : Float do if v < 0.0 -. h do 0.0 -. h else if v > h do h else v end end end
+
+  doc "How far it looks down, in radians: about 33 degrees close in, 62 far out."
+  fn pitch(v : CmView) : Float do
+    let t = Math.min_float(1.0, Math.max_float(0.0, (Math.log(v.cv_dist) -. Math.log(v.cv_near)) /. (Math.log(v.cv_far) -. Math.log(v.cv_near))))
+    0.55 +. 0.54 *. t
+  end
+  doc "Where the eye is."
+  fn eye(v : CmView) : (Float, Float, Float) do
+    let p = pitch(v)
+    let flat = v.cv_dist *. Math.cos(p)
+    (v.cv_x -. flat *. Math.sin(v.cv_yaw), v.cv_y +. v.cv_dist *. Math.sin(p), v.cv_z -. flat *. Math.cos(v.cv_yaw))
+  end
+  doc "The view's matrix for a window of this shape (width over height)."
+  fn view_proj(v : CmView, aspect : Float) : NativeFloatArr do
+    match eye(v) do
+      (ex, ey, ez) -> CvM.mul(CvM.perspective(v.cv_fov, aspect, 0.5, 2400.0), CvM.look_at(CvV.new(ex, ey, ez), CvV.new(v.cv_x, v.cv_y, v.cv_z), CvV.new(0.0, 1.0, 0.0)))
+    end
+  end
+
+  doc "One frame: [pan_x] and [pan_z] (-1 to 1: right, ahead), [turn], the wheel's clicks, the pointer (window points; None when it is not over the land), the window's size, and the ground's height under a place. The pointer at the window's edge pans when [edges]."
+  fn step(v : CmView, pan_x : Float, pan_z : Float, turn : Float, wheel : Float, pointer : Option((Float, Float)), edges : Bool, w : Float, h : Float, dt : Float, ground : Float -> Float -> Float needs c) : CmView needs c do
+    let v0 = { v with cv_w: Math.max_float(1.0, w), cv_h: Math.max_float(1.0, h) }
+    let edge = match pointer do
+      Some((px, py)) -> if edges do (edge_of(px, w), 0.0 -. edge_of(py, h)) else (0.0, 0.0) end
+      None -> (0.0, 0.0)
+    end
+    match edge do
+      (ex, ez) ->
+        let speed = (8.0 +. v0.cv_dist *. 0.85) *. dt
+        let mx = clampf(pan_x +. ex, 1.0) *. speed
+        let mz = clampf(pan_z +. ez, 1.0) *. speed
+        let s = Math.sin(v0.cv_yaw)
+        let c = Math.cos(v0.cv_yaw)
+        -- right of the view is (-cos, sin) here: the yaw turns +z toward +x and x grows to the left of +z
+        let v1 = { v0 with cv_to_x: clampf(v0.cv_to_x +. mz *. s -. mx *. c, v0.cv_half), cv_to_z: clampf(v0.cv_to_z +. mz *. c +. mx *. s, v0.cv_half), cv_to_yaw: v0.cv_to_yaw +. turn *. dt *. 1.8 }
+        let v2 = if wheel == 0.0 do v1 else zoom(v1, wheel, pointer, ground) end
+        let k = 1.0 -. Math.exp(0.0 -. 11.0 *. dt)
+        let x = v2.cv_x +. (v2.cv_to_x -. v2.cv_x) *. k
+        let z = v2.cv_z +. (v2.cv_to_z -. v2.cv_z) *. k
+        { v2 with cv_x: x, cv_z: z, cv_y: v2.cv_y +. (ground(x, z) -. v2.cv_y) *. Math.min_float(1.0, k *. 0.7), cv_dist: v2.cv_dist +. (v2.cv_to_dist -. v2.cv_dist) *. k, cv_yaw: v2.cv_yaw +. (v2.cv_to_yaw -. v2.cv_yaw) *. k }
+    end
+  end
+  pfn edge_of(p : Float, size : Float) : Float do if p < 3.0 do -1.0 else if p > size -. 4.0 do 1.0 else 0.0 end end end
+  -- a wheel click scales the distance; zooming in also moves toward what the pointer is over
+  pfn zoom(v : CmView, wheel : Float, pointer : Option((Float, Float)), ground : Float -> Float -> Float) : CmView do
+    let d = Math.max_float(v.cv_near, Math.min_float(v.cv_far, v.cv_to_dist *. Math.exp(0.0 -. wheel *. 0.16)))
+    let moved = { v with cv_to_dist: d }
+    if wheel <= 0.0 do moved
+    else
+      match pointer do
+        None -> moved
+        Some((px, py)) -> match ground_under(v, px, py, ground) do
+          None -> moved
+          Some((gx, _, gz)) ->
+            let k = 1.0 -. d /. v.cv_to_dist
+            { moved with cv_to_x: clampf(v.cv_to_x +. (gx -. v.cv_to_x) *. k, v.cv_half), cv_to_z: clampf(v.cv_to_z +. (gz -. v.cv_to_z) *. k, v.cv_half) }
+        end
+      end
+    end
+  end
+
+  -- ── Between the window and the land ──────────────────────────────────────
+  doc "The ray under a window point: where the eye is, and a unit direction."
+  fn ray(v : CmView, px : Float, py : Float) : ((Float, Float, Float), (Float, Float, Float)) do
+    let p = pitch(v)
+    let t = Math.tan(v.cv_fov /. 2.0)
+    let a = (2.0 *. px /. v.cv_w -. 1.0) *. t *. v.cv_w /. v.cv_h
+    let b = (1.0 -. 2.0 *. py /. v.cv_h) *. t
+    let s = Math.sin(v.cv_yaw)
+    let c = Math.cos(v.cv_yaw)
+    let cp = Math.cos(p)
+    let sp = Math.sin(p)
+    -- ahead (s cp, -sp, c cp), right (-c, 0, s), up (s sp, cp, c sp)
+    let dx = s *. cp -. a *. c +. b *. s *. sp
+    let dy = b *. cp -. sp
+    let dz = c *. cp +. a *. s +. b *. c *. sp
+    let l = Math.sqrt(dx *. dx +. dy *. dy +. dz *. dz)
+    (eye(v), (dx /. l, dy /. l, dz /. l))
+  end
+  doc "Where the ray under a window point meets the land, if it does within 900 m."
+  fn ground_under(v : CmView, px : Float, py : Float, ground : Float -> Float -> Float needs c) : Option((Float, Float, Float)) needs c do
+    match ray(v, px, py) do
+      (o, d) -> walk_ray(o, d, ground, 0.0, 1.0)
+    end
+  end
+  pfn walk_ray(o : (Float, Float, Float), d : (Float, Float, Float), ground : Float -> Float -> Float, t : Float, by_ : Float) : Option((Float, Float, Float)) do
+    if t > 900.0 do None
+    else match (o, d) do
+      ((ox, oy, oz), (dx, dy, dz)) ->
+        let u = t +. by_
+        let gap = oy +. dy *. u -. ground(ox +. dx *. u, oz +. dz *. u)
+        if gap > 0.0 do walk_ray(o, d, ground, u, Math.max_float(0.5, gap *. 0.4))
+        else
+          let m = halve(o, d, ground, t, u, 14)
+          Some((ox +. dx *. m, oy +. dy *. m, oz +. dz *. m))
+        end
+    end end
+  end
+  pfn halve(o : (Float, Float, Float), d : (Float, Float, Float), ground : Float -> Float -> Float, a : Float, b : Float, n : Int) : Float do
+    if n <= 0 do b
+    else match (o, d) do
+      ((ox, oy, oz), (dx, dy, dz)) ->
+        let m = (a +. b) /. 2.0
+        if oy +. dy *. m > ground(ox +. dx *. m, oz +. dz *. m) do halve(o, d, ground, m, b, n - 1) else halve(o, d, ground, a, m, n - 1) end
+    end end
+  end
+  doc "Where a point of the world is in the window (points from the top left), None when it is behind the eye."
+  fn to_window(v : CmView, x : Float, y : Float, z : Float) : Option((Float, Float)) do
+    match eye(v) do
+      (ex, ey, ez) ->
+        let p = pitch(v)
+        let s = Math.sin(v.cv_yaw)
+        let c = Math.cos(v.cv_yaw)
+        let cp = Math.cos(p)
+        let sp = Math.sin(p)
+        let qx = x -. ex
+        let qy = y -. ey
+        let qz = z -. ez
+        let depth = qx *. s *. cp -. qy *. sp +. qz *. c *. cp
+        if depth < 0.5 do None
+        else
+          let t = Math.tan(v.cv_fov /. 2.0) *. depth
+          let a = (qz *. s -. qx *. c) /. t *. v.cv_h /. v.cv_w
+          let b = (qx *. s *. sp +. qy *. cp +. qz *. c *. sp) /. t
+          Some(((a +. 1.0) *. v.cv_w /. 2.0, (1.0 -. b) *. v.cv_h /. 2.0))
+        end
+    end
+  end
+end

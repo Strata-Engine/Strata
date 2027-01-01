@@ -1,0 +1,124 @@
+-- Nodes — things standing on the land that hold something: trees, rocks.
+--
+-- A node has a kind (the game's number), a look (which of its variants to
+-- draw) and how much it has left. They are kept in squares of 16 m, so
+-- finding the nearest reads a few lists.
+mod StrataLand.Nodes do
+
+  alias StrataLand.Ground as NdGd
+
+  type LdNode = { nd_id : Int, nd_kind : Int, nd_x : Float, nd_z : Float, nd_look : Int, nd_left : Float }
+  type LdNodes = { ns_next : Int, ns_count : Int, ns_squares : Map(Int, List(LdNode)) }
+
+  pfn less(a : Int) do fn b -> a < b end
+  pfn sq(v : Float) : Int do float_to_int(Math.floor(v /. 16.0)) end
+  pfn key(i : Int, j : Int) : Int do (j + 4096) * 8192 + i + 4096 end
+  pfn key_of(x : Float, z : Float) : Int do key(sq(x), sq(z)) end
+  pfn at(s : LdNodes, k : Int) : List(LdNode) do Map.get_or(s.ns_squares, k, Nil, less) end
+
+  doc "No nodes."
+  fn empty() : LdNodes do { ns_next: 1, ns_count: 0, ns_squares: Map.empty() } end
+  doc "How many there are."
+  fn count(s : LdNodes) : Int do s.ns_count end
+  doc "A node added; answers it with its id."
+  fn add(s : LdNodes, kind : Int, x : Float, z : Float, look : Int, amount : Float) : (LdNodes, LdNode) do
+    let n = { nd_id: s.ns_next, nd_kind: kind, nd_x: x, nd_z: z, nd_look: look, nd_left: amount }
+    let k = key_of(x, z)
+    ({ ns_next: s.ns_next + 1, ns_count: s.ns_count + 1, ns_squares: Map.insert(s.ns_squares, k, Cons(n, at(s, k)), less) }, n)
+  end
+  doc "The node as it is now, found by its id and place."
+  fn now(s : LdNodes, n : LdNode) : Option(LdNode) do List.find(at(s, key_of(n.nd_x, n.nd_z)), fn m -> m.nd_id == n.nd_id) end
+  doc "The nodes without [n]."
+  fn remove(s : LdNodes, n : LdNode) : LdNodes do
+    let k = key_of(n.nd_x, n.nd_z)
+    match now(s, n) do
+      None -> s
+      Some(_) -> { s with ns_count: s.ns_count - 1, ns_squares: Map.insert(s.ns_squares, k, List.filter(at(s, k), fn m -> m.nd_id != n.nd_id), less) }
+    end
+  end
+  doc "Up to [amount] taken from [n]: (the nodes, how much came, whether it is used up and gone)."
+  fn take(s : LdNodes, n : LdNode, amount : Float) : (LdNodes, Float, Bool) do
+    match now(s, n) do
+      None -> (s, 0.0, true)
+      Some(m) ->
+        if m.nd_left <= amount do (remove(s, m), m.nd_left, true)
+        else
+          let k = key_of(m.nd_x, m.nd_z)
+          ({ s with ns_squares: Map.insert(s.ns_squares, k, List.map(at(s, k), fn o -> if o.nd_id == m.nd_id do { o with nd_left: o.nd_left -. amount } else o end), less) }, amount, false)
+        end
+    end
+  end
+  doc "Every node."
+  fn all(s : LdNodes) : List(LdNode) do Map.fold(s.ns_squares, Nil, fn (acc, _, v) -> List.append(v, acc)) end
+
+  doc "The nodes within [r] metres of (x, z)."
+  fn near(s : LdNodes, x : Float, z : Float, r : Float) : List(LdNode) do
+    let i0 = sq(x -. r)
+    let j0 = sq(z -. r)
+    let w = sq(x +. r) - i0 + 1
+    let h = sq(z +. r) - j0 + 1
+    List.flat_map(List.range(0, w * h), fn a -> List.filter(at(s, key(i0 + a % w, j0 + a / w)), fn n -> d2(n, x, z) <= r *. r))
+  end
+  pfn d2(n : LdNode, x : Float, z : Float) : Float do (n.nd_x -. x) *. (n.nd_x -. x) +. (n.nd_z -. z) *. (n.nd_z -. z) end
+
+  doc "The node of [kind] nearest (x, z), within [reach] metres, that [ok] accepts."
+  fn nearest(s : LdNodes, kind : Int, x : Float, z : Float, reach : Float, ok : LdNode -> Bool needs c) : Option(LdNode) needs c do widen(s, kind, x, z, reach, 16.0, ok) end
+  pfn widen(s : LdNodes, kind : Int, x : Float, z : Float, reach : Float, r : Float, ok : LdNode -> Bool) : Option(LdNode) do
+    let r1 = Math.min_float(r, reach)
+    let best = List.fold_left(near(s, x, z, r1), None, fn (b, n) -> if n.nd_kind != kind do b else if !ok(n) do b else closer(b, n, x, z) end end)
+    match best do
+      Some(n) -> Some(n)
+      None -> if r1 >= reach do None else widen(s, kind, x, z, reach, r *. 2.0, ok) end
+    end
+  end
+  pfn closer(b : Option(LdNode), n : LdNode, x : Float, z : Float) : Option(LdNode) do
+    match b do
+      None -> Some(n)
+      Some(m) -> if d2(n, x, z) < d2(m, x, z) do Some(n) else b end
+    end
+  end
+
+  doc "Trees scattered over a ground in woods: nodes of [kind] with one of [looks] looks and [amount] each, none within [clear] metres of a site, on sand, rock or snow, or under water. [thick] (0 to 1) is how much of the land is wooded."
+  fn woods(s : LdNodes, g : StrataLand.Ground.LdGround, kind : Int, looks : Int, amount : Float, clear : Float, thick : Float) : LdNodes do
+    let step = 4.6
+    let n = float_to_int(2.0 *. NdGd.half(g) /. step)
+    let st = Strata.Noise.settings(0, 3, 2.0, 0.5, 1, 0.0)
+    List.fold_left(List.range(0, n * n), s, fn (acc, i) -> plant(acc, g, st, kind, looks, amount, clear, thick, step, i % n, i / n))
+  end
+  pfn plant(s : LdNodes, g : StrataLand.Ground.LdGround, st : Strata.Noise.Settings, kind : Int, looks : Int, amount : Float, clear : Float, thick : Float, step : Float, i : Int, j : Int) : LdNodes do
+    let h = Strata.Seed.cell(g.gd_seed, 907, i, 0, j)
+    let h2 = Strata.Seed.next(h)
+    let h3 = Strata.Seed.next(h2)
+    let x = (int_to_float(i) +. 0.15 +. 0.7 *. Strata.Seed.unit(h)) *. step -. NdGd.half(g)
+    let z = (int_to_float(j) +. 0.15 +. 0.7 *. Strata.Seed.unit(h2)) *. step -. NdGd.half(g)
+    let sk = NdGd.skin(g, NdGd.voxel(g, x), NdGd.voxel(g, z))
+    if !(sk == 0 || sk == 4 || sk == 5 || sk == 6) do s
+    else if List.any(g.gd_sites, fn p -> match p do (px, pz) -> (px -. x) *. (px -. x) +. (pz -. z) *. (pz -. z) < clear *. clear end) do s
+    else
+      let wood = Strata.Noise.sample2(st, g.gd_seed * 31 + 97, 0.021, x, z) *. 0.5 +. 0.5
+      let keep = (wood -. (1.0 -. thick)) *. 5.0 +. (if sk == 5 do 0.25 else if sk == 0 do 0.03 else -0.1 end end)
+      if Strata.Seed.unit(h3) > keep do s
+      else Tuple.first(add(s, kind, x, z, h3 / 64 % looks, amount)) end
+    end end
+  end
+  doc "[per_site] outcrops of [kind] about each site, between [r0] and [r1] metres out, on dry land."
+  fn outcrops(s : LdNodes, g : StrataLand.Ground.LdGround, kind : Int, looks : Int, amount : Float, per_site : Int, r0 : Float, r1 : Float) : LdNodes do
+    List.fold_left(List.enumerate(g.gd_sites), s, fn (acc, p) -> match p do
+      (i, (x, z)) -> outcrop_go(acc, g, kind, looks, amount, per_site, x, z, r0, r1, Strata.Seed.cell(g.gd_seed, 1201 + kind, i, 0, 0), 60)
+    end)
+  end
+  pfn outcrop_go(s : LdNodes, g : StrataLand.Ground.LdGround, kind : Int, looks : Int, amount : Float, left : Int, x : Float, z : Float, r0 : Float, r1 : Float, h : Int, tries : Int) : LdNodes do
+    if left <= 0 || tries <= 0 do s
+    else
+      let h2 = Strata.Seed.next(h)
+      let a = Strata.Seed.unit(h) *. 6.28318
+      let r = r0 +. (r1 -. r0) *. Strata.Seed.unit(h2)
+      let px = x +. r *. Math.cos(a)
+      let pz = z +. r *. Math.sin(a)
+      let lv = NdGd.relief(g, px, pz, 1.5)
+      let good = NdGd.dry(g, px, pz) && Tuple.second(lv) - Tuple.first(lv) <= 5
+      if good do outcrop_go(Tuple.first(add(s, kind, px, pz, h2 / 64 % looks, amount)), g, kind, looks, amount, left - 1, x, z, r0, r1, Strata.Seed.next(h2), tries - 1)
+      else outcrop_go(s, g, kind, looks, amount, left, x, z, r0, r1, Strata.Seed.next(h2), tries - 1) end
+    end
+  end
+end

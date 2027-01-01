@@ -1,0 +1,123 @@
+-- The view's two directions agree, picking, groups, pointing, formations.
+mod StrataCommand.Test.Command do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataCommand.View as CtV
+  alias StrataCommand.Hand as CtH
+  alias StrataCommand.Form as CtF
+
+  pfn flat(_x : Float, _z : Float) : Float do 0.0 end
+  pfn v0() : StrataCommand.View.CmView do CtV.step(CtV.view(10.0, -20.0, 60.0, 200.0), 0.0, 0.0, 0.0, 0.0, None, false, 1280.0, 800.0, 0.016, flat) end
+  pfn thing(id : Int, kind : Int, x : Float, z : Float, many : Bool) : StrataCommand.Hand.CmThing do { ct_id: id, ct_kind: kind, ct_x: x, ct_y: 0.0, ct_z: z, ct_r: 1.0, ct_many: many } end
+  pfn things() : List(StrataCommand.Hand.CmThing) do [thing(1, 0, 10.0, -20.0, true), thing(2, 0, 14.0, -20.0, true), thing(3, 1, 6.0, -18.0, true), thing(9, 5, 10.0, 0.0, false)] end
+  pfn at(t : StrataCommand.Hand.CmThing) : (Float, Float) do match CtV.to_window(v0(), t.ct_x, t.ct_y, t.ct_z) do
+      Some(p) -> p
+      None -> (0.0, 0.0)
+    end end
+  pfn input() : Strata.Input.Input do Strata.Input.start(Strata.Input.new(CtH.bindings())) end
+  -- frames of (keys, buttons, pointer) fed in turn; the hand and every event
+  pfn feed(h : StrataCommand.Hand.CmHand, i : Strata.Input.Input, fs : List((List(Int), List(Int), (Float, Float)))) : (StrataCommand.Hand.CmHand, List(StrataCommand.Hand.CmEvent)) do
+    match fs do
+      Nil -> (h, Nil)
+      Cons((keys, buttons, p), rest) ->
+        let i2 = Strata.Input.step(i, Strata.Input.raw(keys, buttons, Nil, Nil))
+        match CtH.step(h, v0(), i2, Some(p), things(), 0.05, flat) do
+          (h2, e) -> match feed(h2, i2, rest) do (h3, e2) -> (h3, List.append(e, e2)) end
+        end
+    end
+  end
+  pfn click(p : (Float, Float)) : List((List(Int), List(Int), (Float, Float))) do [(Nil, [0], p), (Nil, Nil, p)] end
+  pfn picked(fs : List((List(Int), List(Int), (Float, Float)))) : List(Int) do match feed(CtH.hand(), input(), fs) do (h, _) -> h.ch_picked end end
+
+  describe "View" do
+    test "a place in the window leads back to the same place on the land" do
+      let v = v0()
+      let back = fn (x, z) -> match CtV.to_window(v, x, 0.0, z) do
+        Some((px, py)) -> match CtV.ground_under(v, px, py, flat) do
+          Some((gx, _, gz)) -> Math.abs(gx -. x) +. Math.abs(gz -. z) < 0.05
+          None -> false
+        end
+        None -> false
+      end
+      Test.assert_true(back(10.0, -20.0) && back(25.0, -3.0) && back(-8.0, -30.0), "there and back")
+    end
+    test "the matrix and to_window agree" do
+      let v = v0()
+      let m = Strata.Math.Mat4.transform_point(CtV.view_proj(v, 1.6), Strata.Math.Vec3.new(25.0, 2.0, -3.0))
+      let nx = Strata.Math.Mat4.x4(m) /. Strata.Math.Mat4.w4(m)
+      let ny = Strata.Math.Mat4.y4(m) /. Strata.Math.Mat4.w4(m)
+      match CtV.to_window(v, 25.0, 2.0, -3.0) do
+        Some((px, py)) -> Test.assert_true(Math.abs((nx +. 1.0) *. 640.0 -. px) < 0.5 && Math.abs(Math.abs(ny) -. Math.abs(1.0 -. py /. 400.0)) < 0.01, "the same point")
+        None -> Test.assert_true(false, "in front")
+      end
+    end
+    test "panning right moves what is ahead to the left" do
+      let v = List.fold_left(List.range(0, 30), v0(), fn (a, _) -> CtV.step(a, 1.0, 0.0, 0.0, 0.0, None, false, 1280.0, 800.0, 0.016, flat))
+      match CtV.to_window(v, 10.0, 0.0, -20.0) do
+        Some((px, _)) -> Test.assert_true(px < 600.0, "left of the middle")
+        None -> Test.assert_true(false, "in front")
+      end
+    end
+  end
+
+  describe "Hand" do
+    test "a click picks, shift adds and takes away, bare land drops all" do
+      let a = at(thing(1, 0, 10.0, -20.0, true))
+      let b = at(thing(2, 0, 14.0, -20.0, true))
+      Test.assert_eq([1], picked(click(a)), "one")
+      let both = List.append(click(a), [([340], Nil, b), ([340], [0], b), ([340], Nil, b)])
+      Test.assert_eq([1, 2], picked(both), "two")
+      Test.assert_eq(Nil, picked(List.append(click(a), click((40.0, 760.0)))), "none")
+    end
+    test "a box takes only what boxes take" do
+      Test.assert_eq([1, 2, 3], picked([(Nil, [0], (1.0, 1.0)), (Nil, [0], (1279.0, 799.0)), (Nil, Nil, (1279.0, 799.0))]), "units, not the building")
+    end
+    test "two quick clicks take all of the kind" do
+      let a = at(thing(1, 0, 10.0, -20.0, true))
+      Test.assert_eq([1, 2], picked(List.append(click(a), click(a))), "both of kind 0")
+    end
+    test "groups are kept and picked again" do
+      let a = at(thing(3, 1, 6.0, -18.0, true))
+      let fs = List.append(click(a), List.append([([341, 49], Nil, a), (Nil, Nil, a)], List.append(click((40.0, 760.0)), [([49], Nil, a)])))
+      Test.assert_eq([3], picked(fs), "group 1")
+    end
+    test "the right button points, at a thing or at the land, with the keys told" do
+      let p = at(thing(9, 5, 10.0, 0.0, false))
+      match feed(CtH.hand(), input(), [(Nil, [1], p), (Nil, Nil, p), ([340], [1], (40.0, 400.0))]) do
+        (_, es) -> match List.map(es, fn e -> CtH.event_parts(e)) do
+          Cons((1, _, _, _, false, false, 9), Cons((1, _, _, _, false, true, -1), Nil)) -> Test.assert_true(true, "as told")
+          _ -> Test.assert_true(false, "two orders")
+        end
+      end
+    end
+  end
+
+  describe "Form" do
+    test "places are apart, and centred" do
+      let ps = CtF.places(1, 9, 2.0, 5.0, 7.0, 1.0)
+      let mx = List.fold_left(ps, 0.0, fn (a, p) -> a +. Tuple.first(p)) /. 9.0
+      let close_ = List.filter(List.flat_map(ps, fn p -> List.map(ps, fn q -> Math.abs(Tuple.first(p) -. Tuple.first(q)) +. Math.abs(Tuple.second(p) -. Tuple.second(q)))), fn d -> d > 0.0 && d < 1.9)
+      Test.assert_true(Math.abs(mx -. 5.0) < 0.001 && List.is_empty(close_), "nine places")
+    end
+    test "low ranks stand in front, and each keeps its side" do
+      let us = [(1, 1, -5.0, 0.0), (2, 0, 5.0, 0.0), (3, 0, -5.0, 0.0), (4, 1, 5.0, 0.0)]
+      match CtF.assign(us, 1, 2.0, 0.0, 50.0, 0.0) do
+        got ->
+          let z = fn i -> match List.find(got, fn g -> Tuple.first(g) == i) do
+            Some((_, (_, b))) -> b
+            None -> 0.0
+          end
+          let x = fn i -> match List.find(got, fn g -> Tuple.first(g) == i) do
+            Some((_, (a, _))) -> a
+            None -> 0.0
+          end
+          Test.assert_true(z(2) > z(1) && z(3) > z(4) && x(2) > x(3) && x(4) > x(1), "front rank ahead, sides kept")
+      end
+    end
+  end
+end

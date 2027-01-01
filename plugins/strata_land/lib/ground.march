@@ -1,0 +1,361 @@
+-- Ground — a bounded square of land kept as one height a column.
+--
+-- The square is centred on the origin, n columns a side, each column one
+-- world voxel. A height is how many voxels of ground stand in the column, so
+-- the top face is at height * scale metres. Water fills up to gd_sea. Each
+-- column also has a skin, a small number the game maps to a surface block:
+--   0 grass  1 sand  2 rock  3 snow  4 dry grass  5 moss  6 bare earth
+--   7 scorched  8 tilled  9 trodden
+--
+-- The ground can be raised, dug, levelled and cratered, by at most gd_limit
+-- voxels from the height it was made with. Each change answers the columns
+-- it moved; `cells` turns those into block edits. The plugin never edits the
+-- world: the game applies the cells.
+mod StrataLand.Ground do
+
+  alias Strata.Noise as GdNoise
+
+  type LdGround = { gd_n : Int, gd_scale : Float, gd_sea : Int, gd_seed : Int, gd_limit : Int, gd_made : NativeIntArr, gd_h : NativeIntArr, gd_skin : NativeIntArr,
+                    gd_sites : List((Float, Float)) }
+  -- a column moved: its world voxel x and z, the height before and after
+  type LdChange = LdChange(Int, Int, Int, Int)
+  -- how an island is made: metres of side, metres a voxel, the seed, how many level sites it must offer and their radius, mountains' height
+  type LdShape = { sh_side : Float, sh_scale : Float, sh_seed : Int, sh_sites : Int, sh_site_r : Float, sh_peak : Float, sh_hills : Float }
+
+  doc "An island's settings with plain defaults: [side] metres across at half a metre a voxel, [sites] level places to settle."
+  fn shape(seed : Int, side : Float, sites : Int) : LdShape do
+    { sh_side: side, sh_scale: 0.5, sh_seed: seed, sh_sites: sites, sh_site_r: 24.0, sh_peak: 44.0, sh_hills: 9.0 }
+  end
+
+  doc "How high a skin number may go (for a game's table of blocks)."
+  fn skins() : Int do 10 end
+
+  -- ── Reading ──────────────────────────────────────────────────────────────
+  pfn col(n : Int, v : Int) : Int do
+    let i = v + n / 2
+    if i < 0 do 0 else if i >= n do n - 1 else i end end
+  end
+  doc "The world voxel column a place in metres is in."
+  fn voxel(g : LdGround, m : Float) : Int do float_to_int(Math.floor(m /. g.gd_scale)) end
+  doc "Is the column at world voxel (x, z) on the square?"
+  fn has(g : LdGround, x : Int, z : Int) : Bool do
+    let h = g.gd_n / 2
+    x >= 0 - h && z >= 0 - h && x < h && z < h
+  end
+  doc "The height in voxels of the column at world voxel (x, z); outside the square, its nearest edge's."
+  fn height(g : LdGround, x : Int, z : Int) : Int do NativeArray.get_int(g.gd_h, col(g.gd_n, z) * g.gd_n + col(g.gd_n, x)) end
+  doc "The height the column was made with."
+  fn made_height(g : LdGround, x : Int, z : Int) : Int do NativeArray.get_int(g.gd_made, col(g.gd_n, z) * g.gd_n + col(g.gd_n, x)) end
+  doc "The skin of the column at world voxel (x, z)."
+  fn skin(g : LdGround, x : Int, z : Int) : Int do NativeArray.get_int(g.gd_skin, col(g.gd_n, z) * g.gd_n + col(g.gd_n, x)) end
+  doc "The sea's surface in metres."
+  fn sea_y(g : LdGround) : Float do int_to_float(g.gd_sea) *. g.gd_scale end
+  doc "Half the square's side in metres."
+  fn half(g : LdGround) : Float do int_to_float(g.gd_n / 2) *. g.gd_scale end
+
+  doc "The ground's height in metres under (x, z), run smoothly between columns so that what walks on it does not jump at every voxel."
+  fn y_at(g : LdGround, x : Float, z : Float) : Float do
+    let u = x /. g.gd_scale -. 0.5
+    let v = z /. g.gd_scale -. 0.5
+    let fu = Math.floor(u)
+    let fv = Math.floor(v)
+    let i = float_to_int(fu)
+    let j = float_to_int(fv)
+    let a = int_to_float(height(g, i, j))
+    let b = int_to_float(height(g, i + 1, j))
+    let c = int_to_float(height(g, i, j + 1))
+    let d = int_to_float(height(g, i + 1, j + 1))
+    let s = u -. fu
+    let t = v -. fv
+    let lo = a +. (b -. a) *. s
+    let hi = c +. (d -. c) *. s
+    (lo +. (hi -. lo) *. t) *. g.gd_scale
+  end
+  doc "Is (x, z) metres above the sea?"
+  fn dry(g : LdGround, x : Float, z : Float) : Bool do height(g, voxel(g, x), voxel(g, z)) > g.gd_sea end
+
+  doc "The lowest and highest column in the square of [r] metres about (x, z)."
+  fn relief(g : LdGround, x : Float, z : Float, r : Float) : (Int, Int) do
+    let x0 = voxel(g, x -. r)
+    let x1 = voxel(g, x +. r)
+    let z0 = voxel(g, z -. r)
+    let z1 = voxel(g, z +. r)
+    relief_go(g, x0, x1, z1, x0, z0, 1000000, -1000000)
+  end
+  pfn relief_go(g : LdGround, x0 : Int, x1 : Int, z1 : Int, x : Int, z : Int, lo : Int, hi : Int) : (Int, Int) do
+    if z > z1 do (lo, hi)
+    else if x > x1 do relief_go(g, x0, x1, z1, x0, z + 1, lo, hi)
+    else
+      let h = height(g, x, z)
+      relief_go(g, x0, x1, z1, x + 1, z, if h < lo do h else lo end, if h > hi do h else hi end)
+    end end
+  end
+
+  -- ── Making ───────────────────────────────────────────────────────────────
+  pfn smooth01(t : Float) : Float do
+    let u = if t < 0.0 do 0.0 else if t > 1.0 do 1.0 else t end end
+    u *. u *. (3.0 -. 2.0 *. u)
+  end
+  -- [n] x [n] samples of a noise, [freq] cycles a metre
+  pfn field(seed : Int, salt : Int, n : Int, scale : Float, freq : Float, octaves : Int, ridged : Bool) : NativeF32Arr do
+    let out = NativeArray.make_f32(n * n, 0.0)
+    let half_ = int_to_float(n / 2) *. scale
+    let st = GdNoise.settings(0, octaves, 2.0, 0.5, if ridged do 2 else 1 end, 0.0)
+    if GdNoise.field2(st, seed * 31 + salt, freq, 0.0 -. half_, 0.0 -. half_, scale, n, n, out) >= 0 do out else out end
+  end
+
+  doc "An island made from its settings: a wandering coast, hills, a few mountain ridges, and level places to settle, spread apart, all on one walkable piece of land where that can be had."
+  fn make(s : LdShape) : LdGround do
+    let n = 32 * (float_to_int(s.sh_side /. s.sh_scale) / 32)
+    let coast = field(s.sh_seed, 11, n, s.sh_scale, 0.011, 4, false)
+    let hills = field(s.sh_seed, 23, n, s.sh_scale, 0.013, 4, false)
+    let ridge = field(s.sh_seed, 37, n, s.sh_scale, 0.0065, 4, true)
+    let where_ = field(s.sh_seed, 53, n, s.sh_scale, 0.0075, 2, false)
+    let wet = field(s.sh_seed, 71, n, s.sh_scale, 0.009, 3, false)
+    let sea = 16
+    let fl = raise_all(s, n, coast, hills, ridge, where_, NativeArray.make_float(n * n, 0.0), 0)
+    let sites = pick_sites(s, n, fl)
+    let fl2 = List.fold_left(sites, fl, fn (a, p) -> level_site(a, n, s, p))
+    let hs = round_all(fl2, s.sh_scale, sea, NativeArray.make_int(n * n, 0), 0, n * n)
+    let g0 = { gd_n: n, gd_scale: s.sh_scale, gd_sea: sea, gd_seed: s.sh_seed, gd_limit: 12, gd_made: hs, gd_h: hs, gd_skin: NativeArray.make_int(n * n, 0), gd_sites: sites }
+    { g0 with gd_skin: skin_all(g0, wet, NativeArray.make_int(n * n, 0), 0) }
+  end
+
+  -- each column's height in metres above the sea (negative under it)
+  pfn raise_all(s : LdShape, n : Int, coast : NativeF32Arr, hills : NativeF32Arr, ridge : NativeF32Arr, where_ : NativeF32Arr, out : NativeFloatArr, i : Int) : NativeFloatArr do
+    if i >= n * n do out
+    else
+      let u = (int_to_float(i % n) +. 0.5) /. int_to_float(n) *. 2.0 -. 1.0
+      let v = (int_to_float(i / n) +. 0.5) /. int_to_float(n) *. 2.0 -. 1.0
+      -- a rounded square's distance from the middle, pushed in and out by the coast's noise
+      let d4 = u *. u *. u *. u +. v *. v *. v *. v
+      let d = Math.sqrt(Math.sqrt(d4)) +. NativeArray.get_f32(coast, i) *. 0.17
+      let land = smooth01((0.86 -. d) /. 0.20)
+      let inner = smooth01((0.74 -. d) /. 0.30)
+      let hill = (NativeArray.get_f32(hills, i) *. 0.5 +. 0.5) *. s.sh_hills
+      let m = smooth01((NativeArray.get_f32(where_, i) -. 0.02) /. 0.42)
+      let r0 = NativeArray.get_f32(ridge, i) *. 0.5 +. 0.5
+      let peak = s.sh_peak *. m *. inner *. r0 *. r0
+      let h = -7.0 +. land *. (9.5 +. hill) +. peak
+      raise_all(s, n, coast, hills, ridge, where_, NativeArray.set_float(out, i, h), i + 1)
+    end
+  end
+  pfn round_all(f : NativeFloatArr, scale : Float, sea : Int, out : NativeIntArr, i : Int, total : Int) : NativeIntArr do
+    if i >= total do out
+    else
+      let h = sea + float_to_int(Math.floor(NativeArray.get_float(f, i) /. scale +. 0.5))
+      round_all(f, scale, sea, NativeArray.set_int(out, i, if h < 1 do 1 else h end), i + 1, total)
+    end
+  end
+
+  -- places to settle: candidates on a jittered lattice, scored by how level and how low they are, the best taken first, each well apart from the last
+  pfn pick_sites(s : LdShape, n : Int, f : NativeFloatArr) : List((Float, Float)) do
+    let side = int_to_float(n) *. s.sh_scale
+    let k = 14
+    let cands = List.filter_map(List.range(0, k * k), fn i -> candidate(s, n, f, side, k, i))
+    let sorted = List.sort_by(cands, fn (a, b) -> Tuple.first(a) < Tuple.first(b))
+    let apart = side *. 0.78 /. Math.sqrt(int_to_float(Math.max_int(1, s.sh_sites)))
+    spread_out(List.map(sorted, fn p -> Tuple.second(p)), s.sh_sites, apart)
+  end
+  pfn candidate(s : LdShape, n : Int, f : NativeFloatArr, side : Float, k : Int, i : Int) : Option((Float, (Float, Float))) do
+    let h = Strata.Seed.cell(s.sh_seed, 401, i % k, 0, i / k)
+    let cell = side *. 0.84 /. int_to_float(k)
+    let x = (int_to_float(i % k) +. Strata.Seed.unit(h)) *. cell -. side *. 0.42
+    let z = (int_to_float(i / k) +. Strata.Seed.unit(Strata.Seed.next(h))) *. cell -. side *. 0.42
+    let ring = List.map(List.range(0, 24), fn a -> sample(s, n, f, x, z, a))
+    let lo = List.fold_left(ring, 1000.0, fn (m, v) -> Math.min_float(m, v))
+    let hi = List.fold_left(ring, -1000.0, fn (m, v) -> Math.max_float(m, v))
+    if lo < 1.0 do None else Some((hi -. lo +. lo *. 0.35, (x, z))) end
+  end
+  -- heights on three rings of eight about a place
+  pfn sample(s : LdShape, n : Int, f : NativeFloatArr, x : Float, z : Float, a : Int) : Float do
+    let r = s.sh_site_r *. int_to_float(a / 8 + 1) /. 3.0
+    let t = int_to_float(a % 8) *. 0.7853981634
+    at(f, n, s.sh_scale, x +. r *. Math.cos(t), z +. r *. Math.sin(t))
+  end
+  pfn at(f : NativeFloatArr, n : Int, scale : Float, x : Float, z : Float) : Float do
+    NativeArray.get_float(f, col(n, float_to_int(Math.floor(z /. scale))) * n + col(n, float_to_int(Math.floor(x /. scale))))
+  end
+  -- take places in order, each [apart] from those taken; if too few fit, closer
+  pfn spread_out(ps : List((Float, Float)), want : Int, apart : Float) : List((Float, Float)) do
+    let got = List.fold_left(ps, Nil, fn (acc, p) -> if List.length(acc) >= want do acc else if List.all(acc, fn q -> dist(p, q) >= apart) do List.append(acc, [p]) else acc end end)
+    if List.length(got) >= want || apart < 30.0 do got else spread_out(ps, want, apart *. 0.88) end
+  end
+  pfn dist(a : (Float, Float), b : (Float, Float)) : Float do
+    match (a, b) do
+      ((ax, az), (bx, bz)) -> Math.sqrt((ax -. bx) *. (ax -. bx) +. (az -. bz) *. (az -. bz))
+    end
+  end
+
+  -- the ground about a site brought to one height, blending into the land past the site's edge
+  pfn level_site(f : NativeFloatArr, n : Int, s : LdShape, p : (Float, Float)) : NativeFloatArr do
+    match p do
+      (x, z) ->
+        let ring = List.map(List.range(0, 24), fn a -> sample(s, n, f, x, z, a))
+        let mean = List.fold_left(ring, 0.0, fn (m, v) -> m +. v) /. 24.0
+        let want = Math.max_float(1.5, mean)
+        let r1 = s.sh_site_r *. 1.9
+        let i0 = col(n, float_to_int(Math.floor((x -. r1) /. s.sh_scale)))
+        let i1 = col(n, float_to_int(Math.floor((x +. r1) /. s.sh_scale)))
+        let j0 = col(n, float_to_int(Math.floor((z -. r1) /. s.sh_scale)))
+        let j1 = col(n, float_to_int(Math.floor((z +. r1) /. s.sh_scale)))
+        level_go(f, n, s, x, z, want, r1, i0, i1, j1, i0, j0)
+    end
+  end
+  pfn level_go(f : NativeFloatArr, n : Int, s : LdShape, x : Float, z : Float, want : Float, r1 : Float, i0 : Int, i1 : Int, j1 : Int, i : Int, j : Int) : NativeFloatArr do
+    if j > j1 do f
+    else if i > i1 do level_go(f, n, s, x, z, want, r1, i0, i1, j1, i0, j + 1)
+    else
+      let dx = (int_to_float(i - n / 2) +. 0.5) *. s.sh_scale -. x
+      let dz = (int_to_float(j - n / 2) +. 0.5) *. s.sh_scale -. z
+      let d = Math.sqrt(dx *. dx +. dz *. dz)
+      let old = NativeArray.get_float(f, j * n + i)
+      let w = smooth01((r1 -. d) /. (r1 -. s.sh_site_r))
+      -- a site keeps a tenth of its own relief, so it is level without being a tabletop
+      let h = old +. (want +. (old -. want) *. 0.1 -. old) *. w
+      level_go(NativeArray.set_float(f, j * n + i, h), n, s, x, z, want, r1, i0, i1, j1, i + 1, j)
+    end end
+  end
+
+  -- each column's skin from its height, its slope and how wet the place is
+  pfn skin_all(g : LdGround, wet : NativeF32Arr, out : NativeIntArr, i : Int) : NativeIntArr do
+    if i >= g.gd_n * g.gd_n do out
+    else skin_all(g, wet, NativeArray.set_int(out, i, skin_of(g, NativeArray.get_f32(wet, i), i % g.gd_n - g.gd_n / 2, i / g.gd_n - g.gd_n / 2)), i + 1) end
+  end
+  pfn skin_of(g : LdGround, wet : Float, x : Int, z : Int) : Int do
+    let h = height(g, x, z)
+    let steep = Math.max_int(iabs(height(g, x + 2, z) - height(g, x - 2, z)), iabs(height(g, x, z + 2) - height(g, x, z - 2)))
+    let up = h - g.gd_sea
+    let snow = 62 + float_to_int(wet *. 16.0)
+    if up <= 3 do 1
+    else if steep >= 7 do 2
+    else if up > snow do 3
+    else if up > snow - 12 do (if steep >= 4 do 2 else 6 end)
+    else if wet < -0.28 do 4
+    else if wet > 0.30 do 5
+    else 0 end end end end end end
+  end
+  pfn iabs(v : Int) : Int do if v < 0 do 0 - v else v end end
+
+  -- ── Changing ─────────────────────────────────────────────────────────────
+  -- columns within r voxels of (cx, cz), each given the height want(distance 0..1, x, z, height); a change is kept within the limit
+  pfn reshape(g : LdGround, cx : Int, cz : Int, r : Int, want : Float -> Int -> Int -> Int -> Int) : (LdGround, List(LdChange)) do
+    let moves = reshape_go(g, cx, cz, r, want, 0 - r, 0 - r, Nil)
+    (write(g, moves), moves)
+  end
+  pfn reshape_go(g : LdGround, cx : Int, cz : Int, r : Int, want : Float -> Int -> Int -> Int -> Int, i : Int, j : Int, acc : List(LdChange)) : List(LdChange) do
+    if j > r do acc
+    else if i > r do reshape_go(g, cx, cz, r, want, 0 - r, j + 1, acc)
+    else if i * i + j * j > r * r do reshape_go(g, cx, cz, r, want, i + 1, j, acc)
+    else if !has(g, cx + i, cz + j) do reshape_go(g, cx, cz, r, want, i + 1, j, acc)
+    else
+      let h = height(g, cx + i, cz + j)
+      let d = Math.sqrt(int_to_float(i * i + j * j)) /. int_to_float(Math.max_int(1, r))
+      let to = bounded(g, cx + i, cz + j, want(d, cx + i, cz + j, h))
+      reshape_go(g, cx, cz, r, want, i + 1, j, if to == h do acc else Cons(LdChange(cx + i, cz + j, h, to), acc) end)
+    end end end end
+  end
+  pfn bounded(g : LdGround, x : Int, z : Int, h : Int) : Int do
+    let m = made_height(g, x, z)
+    Math.max_int(1, Math.max_int(m - g.gd_limit, Math.min_int(m + g.gd_limit, h)))
+  end
+  pfn write(g : LdGround, moves : List(LdChange)) : LdGround do
+    if List.is_empty(moves) do g else { g with gd_h: write_go(g.gd_h, g.gd_n, moves) } end
+  end
+  pfn write_go(a : NativeIntArr, n : Int, moves : List(LdChange)) : NativeIntArr do
+    match moves do
+      Nil -> a
+      Cons(LdChange(x, z, _, to), rest) -> write_go(NativeArray.set_int(a, (z + n / 2) * n + x + n / 2, to), n, rest)
+    end
+  end
+
+  doc "The ground raised by [by_m] metres (dug, when negative) in a smooth mound of radius [r] metres about (x, z), within the limit; and the columns moved."
+  fn raise(g : LdGround, x : Float, z : Float, r : Float, by_m : Float) : (LdGround, List(LdChange)) do
+    let top = by_m /. g.gd_scale
+    reshape(g, voxel(g, x), voxel(g, z), float_to_int(r /. g.gd_scale), fn (d, _, _, h) -> h + float_to_int(Math.round(top *. smooth01(1.0 -. d))))
+  end
+
+  doc "A crater of radius [r] metres and [depth] metres deep at (x, z), ragged, with a low rim, its floor scorched; and the columns moved."
+  fn crater(g : LdGround, x : Float, z : Float, r : Float, depth : Float) : (LdGround, List(LdChange)) do
+    let deep = depth /. g.gd_scale
+    let seed = g.gd_seed
+    let rv = float_to_int(r /. g.gd_scale)
+    match reshape(g, voxel(g, x), voxel(g, z), rv, fn (d, i, j, h) -> h + bowl(d, deep, Strata.Seed.unit(Strata.Seed.cell(seed, 733, i, 0, j)))) do
+      (g1, moves) -> (paint(g1, x, z, r *. 0.82, 7), moves)
+    end
+  end
+  -- how far a crater moves a column: a bowl inside 0.8 of the radius, a rim outside
+  pfn bowl(d : Float, deep : Float, roll : Float) : Int do
+    if d < 0.8 do
+      let k = d /. 0.8
+      0 - float_to_int(Math.round(deep *. (1.0 -. k *. k) *. (0.8 +. 0.4 *. roll)))
+    else float_to_int(Math.round(deep *. 0.28 *. (1.0 -. d) /. 0.2 *. (0.5 +. roll))) end
+  end
+
+  doc "The box of columns from (x0, z0) to (x1, z1) brought to [level] voxels, the land sloping back over [margin] columns; for a building to stand on. And the columns moved."
+  fn level(g : LdGround, x0 : Int, z0 : Int, x1 : Int, z1 : Int, level_ : Int, margin : Int) : (LdGround, List(LdChange)) do
+    let moves = flat_go(g, x0, z0, x1, z1, level_, margin, x0 - margin, z0 - margin, Nil)
+    (write(g, moves), moves)
+  end
+  pfn flat_go(g : LdGround, x0 : Int, z0 : Int, x1 : Int, z1 : Int, lv : Int, m : Int, x : Int, z : Int, acc : List(LdChange)) : List(LdChange) do
+    if z > z1 + m do acc
+    else if x > x1 + m do flat_go(g, x0, z0, x1, z1, lv, m, x0 - m, z + 1, acc)
+    else if !has(g, x, z) do flat_go(g, x0, z0, x1, z1, lv, m, x + 1, z, acc)
+    else
+      let away = Math.max_int(Math.max_int(x0 - x, x - x1), Math.max_int(z0 - z, z - z1))
+      let h = height(g, x, z)
+      let to = if away <= 0 do lv else lv + (h - lv) * away / (m + 1) end
+      let to2 = bounded(g, x, z, to)
+      flat_go(g, x0, z0, x1, z1, lv, m, x + 1, z, if to2 == h do acc else Cons(LdChange(x, z, h, to2), acc) end)
+    end end end
+  end
+
+  doc "The ground with the columns within [r] metres of (x, z) given [skin_], those under the sea left alone."
+  fn paint(g : LdGround, x : Float, z : Float, r : Float, skin_ : Int) : LdGround do
+    let rv = float_to_int(r /. g.gd_scale)
+    { g with gd_skin: paint_go(g, g.gd_skin, voxel(g, x), voxel(g, z), rv, 0 - rv, 0 - rv, skin_) }
+  end
+  pfn paint_go(g : LdGround, a : NativeIntArr, cx : Int, cz : Int, r : Int, i : Int, j : Int, s : Int) : NativeIntArr do
+    if j > r do a
+    else if i > r do paint_go(g, a, cx, cz, r, 0 - r, j + 1, s)
+    else if i * i + j * j > r * r do paint_go(g, a, cx, cz, r, i + 1, j, s)
+    else if !has(g, cx + i, cz + j) do paint_go(g, a, cx, cz, r, i + 1, j, s)
+    else if height(g, cx + i, cz + j) <= g.gd_sea do paint_go(g, a, cx, cz, r, i + 1, j, s)
+    else paint_go(g, NativeArray.set_int(a, (cz + j + g.gd_n / 2) * g.gd_n + cx + i + g.gd_n / 2, s), cx, cz, r, i + 1, j, s) end end end end end
+  end
+  doc "The box of columns given [skin_]."
+  fn paint_box(g : LdGround, x0 : Int, z0 : Int, x1 : Int, z1 : Int, skin_ : Int) : LdGround do
+    { g with gd_skin: box_go(g, g.gd_skin, x0, x1, z1, x0, z0, skin_) }
+  end
+  pfn box_go(g : LdGround, a : NativeIntArr, x0 : Int, x1 : Int, z1 : Int, x : Int, z : Int, s : Int) : NativeIntArr do
+    if z > z1 do a
+    else if x > x1 do box_go(g, a, x0, x1, z1, x0, z + 1, s)
+    else if !has(g, x, z) do box_go(g, a, x0, x1, z1, x + 1, z, s)
+    else box_go(g, NativeArray.set_int(a, (z + g.gd_n / 2) * g.gd_n + x + g.gd_n / 2, s), x0, x1, z1, x + 1, z, s) end end end
+  end
+
+  doc "A change as plain values: (x, z, height before, height after)."
+  fn change_parts(c : LdChange) : (Int, Int, Int, Int) do match c do LdChange(x, z, a, b) -> (x, z, a, b) end end
+  doc "A change naming a column whose skin alone changed."
+  fn touched(g : LdGround, x : Int, z : Int) : LdChange do LdChange(x, z, height(g, x, z), height(g, x, z)) end
+
+  -- ── Blocks ───────────────────────────────────────────────────────────────
+  doc "The block at height y of a column [h] voxels high with [skin_]: [surface] maps a skin to its block, [earth] lies four deep under it over [stone], [water] fills up to the sea, 0 above."
+  fn block(h : Int, y : Int, sea : Int, skin_ : Int, surface : Int -> Int needs c, earth : Int, stone : Int, water : Int) : Int needs c do
+    if y >= h do (if y < sea do water else 0 end)
+    else if y == h - 1 do surface(skin_)
+    else if y < h - 4 do stone
+    else if skin_ == 2 do surface(2)
+    else earth end end end end
+  end
+  doc "The block edits (x, y, z, id) that bring the world's columns in [changes] to the ground as it is now."
+  fn cells(g : LdGround, changes : List(LdChange), surface : Int -> Int needs c, earth : Int, stone : Int, water : Int) : List((Int, Int, Int, Int)) needs c do
+    List.fold_left(changes, Nil, fn (acc, c) -> match c do
+      LdChange(x, z, a, b) -> column_cells(g, x, z, Math.max_int(0, Math.min_int(a, b) - 4), Math.max_int(a, b), surface, earth, stone, water, acc)
+    end)
+  end
+  pfn column_cells(g : LdGround, x : Int, z : Int, y : Int, top : Int, surface : Int -> Int, earth : Int, stone : Int, water : Int, acc : List((Int, Int, Int, Int))) : List((Int, Int, Int, Int)) do
+    if y >= top do acc
+    else column_cells(g, x, z, y + 1, top, surface, earth, stone, water, Cons((x, y, z, block(height(g, x, z), y, g.gd_sea, skin(g, x, z), surface, earth, stone, water)), acc)) end
+  end
+end

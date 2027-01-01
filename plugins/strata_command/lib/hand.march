@@ -1,0 +1,185 @@
+-- Hand — what the commander has picked, and what the buttons mean.
+--
+-- The left button picks: a click takes the thing nearest the pointer, a drag
+-- takes all in its box, shift adds, a second quick click takes all of that
+-- kind in the window. Ctrl and a number keep a group; the number picks it
+-- again, and twice looks at it. The right button points somewhere: an event
+-- for the game to read as an order, with shift (after the orders it has) and
+-- the attack key (fight on the way) told.
+--
+-- The game gives what can be picked each frame as CmThing rows. The plugin
+-- knows an id, a place, a kind and a radius, and nothing of what they are.
+mod StrataCommand.Hand do
+
+  alias StrataCommand.View as ChV
+
+  type CmThing = { ct_id : Int, ct_kind : Int, ct_x : Float, ct_y : Float, ct_z : Float, ct_r : Float, ct_many : Bool }
+  type CmHand = { ch_picked : List(Int), ch_groups : List((Int, List(Int))), ch_down : Option((Float, Float)), ch_box : Bool, ch_clock : Float, ch_click : (Int, Float), ch_key : (Int, Float), ch_right : Option((Float, Float)), ch_push : Bool }
+  type CmEvent = CmPicked(List(Int)) | CmPointed(Float, Float, Bool, Bool, Int) | CmLook(Float, Float) | CmStop | CmClicked(Float, Float)
+
+  doc "Nothing picked."
+  fn hand() : CmHand do { ch_picked: Nil, ch_groups: Nil, ch_down: None, ch_box: false, ch_clock: 0.0, ch_click: (-1, -10.0), ch_key: (-1, -10.0), ch_right: None, ch_push: false } end
+
+  doc "The bindings to offer the game: W A S D and the arrows pan, Q and E turn, the left button picks, the right points, F fights on the way, X stops, shift adds, ctrl keeps groups, 1 to 9 pick them."
+  fn bindings() : List((String, Strata.Input.Source, Float)) do
+    List.append([("command.ahead", Strata.Input.Key(87), 1.0), ("command.ahead", Strata.Input.Key(83), -1.0), ("command.ahead", Strata.Input.Key(265), 1.0), ("command.ahead", Strata.Input.Key(264), -1.0),
+      ("command.right", Strata.Input.Key(68), 1.0), ("command.right", Strata.Input.Key(65), -1.0), ("command.right", Strata.Input.Key(262), 1.0), ("command.right", Strata.Input.Key(263), -1.0),
+      ("command.turn", Strata.Input.Key(69), 1.0), ("command.turn", Strata.Input.Key(81), -1.0), ("command.pick", Strata.Input.MouseButton(0), 1.0), ("command.point", Strata.Input.MouseButton(1), 1.0),
+      ("command.push", Strata.Input.Key(70), 1.0), ("command.stop", Strata.Input.Key(88), 1.0), ("command.more", Strata.Input.Key(340), 1.0), ("command.more", Strata.Input.Key(344), 1.0),
+      ("command.keep", Strata.Input.Key(341), 1.0), ("command.keep", Strata.Input.Key(345), 1.0), ("command.keep", Strata.Input.Key(343), 1.0)],
+      List.map(List.range(1, 10), fn i -> ("command.group" ++ int_to_string(i), Strata.Input.Key(48 + i), 1.0)))
+  end
+
+  doc "The hand with [ids] picked."
+  fn pick(h : CmHand, ids : List(Int)) : CmHand do { h with ch_picked: ids } end
+  doc "The hand without the things [gone] says are gone."
+  fn forget(h : CmHand, gone : Int -> Bool needs c) : CmHand needs c do
+    { h with ch_picked: List.filter(h.ch_picked, fn i -> !gone(i)), ch_groups: List.map(h.ch_groups, fn g -> match g do (k, ids) -> (k, List.filter(ids, fn i -> !gone(i))) end) }
+  end
+  doc "Is the next left click an attack order, rather than a pick?"
+  fn pushing(h : CmHand) : Bool do h.ch_push end
+  doc "The box being dragged, as (left, top, right, bottom) in window points."
+  fn box(h : CmHand, pointer : (Float, Float)) : Option((Float, Float, Float, Float)) do
+    if !h.ch_box do None
+    else match (h.ch_down, pointer) do
+      (Some((ax, ay)), (bx, by_)) -> Some((Math.min_float(ax, bx), Math.min_float(ay, by_), Math.max_float(ax, bx), Math.max_float(ay, by_)))
+      _ -> None
+    end end
+  end
+
+  doc "The thing under the pointer: the nearest whose middle is within its radius (and never under 12 points) of it in the window."
+  fn under(v : StrataCommand.View.CmView, pointer : (Float, Float), things : List(CmThing)) : Option(CmThing) do
+    match pointer do
+      (px, py) -> match List.fold_left(things, (None, 1.0), fn (b, t) -> nearer(v, px, py, b, t)) do (r, _) -> r end
+    end
+  end
+  pfn nearer(v : StrataCommand.View.CmView, px : Float, py : Float, b : (Option(CmThing), Float), t : CmThing) : (Option(CmThing), Float) do
+    match (b, ChV.to_window(v, t.ct_x, t.ct_y, t.ct_z), ChV.eye(v)) do
+      ((best, bd), Some((sx, sy)), (ex, ey, ez)) ->
+        let far = Math.sqrt((t.ct_x -. ex) *. (t.ct_x -. ex) +. (t.ct_y -. ey) *. (t.ct_y -. ey) +. (t.ct_z -. ez) *. (t.ct_z -. ez))
+        let r = Math.max_float(12.0, t.ct_r /. (Math.tan(v.cv_fov /. 2.0) *. far) *. v.cv_h /. 2.0)
+        let d = Math.sqrt((sx -. px) *. (sx -. px) +. (sy -. py) *. (sy -. py)) /. r
+        if d < bd do (Some(t), d) else (best, bd) end
+      _ -> b
+    end
+  end
+  pfn inside(v : StrataCommand.View.CmView, b : (Float, Float, Float, Float), t : CmThing) : Bool do
+    match (b, ChV.to_window(v, t.ct_x, t.ct_y, t.ct_z)) do
+      ((x0, y0, x1, y1), Some((x, y))) -> x >= x0 && x <= x1 && y >= y0 && y <= y1
+      _ -> false
+    end
+  end
+
+  doc "One frame: the input, the pointer (None when it is over the interface), what can be picked, and the land's height. ct_many things are the ones a box takes and groups hold; the others only answer a click. Answers the hand and what it did, in order."
+  fn step(h0 : CmHand, v : StrataCommand.View.CmView, i : Strata.Input.Input, pointer : Option((Float, Float)), things : List(CmThing), dt : Float, ground : Float -> Float -> Float needs c) : (CmHand, List(CmEvent)) needs c do
+    let h = { h0 with ch_clock: h0.ch_clock +. dt }
+    let h1 = if Strata.Input.pressed(i, "command.push") && !List.is_empty(h.ch_picked) do { h with ch_push: true } else h end
+    let stop = if Strata.Input.pressed(i, "command.stop") do [CmStop] else Nil end
+    match groups(h1, i, things, 1) do
+      (h2, e2) -> match left(h2, v, i, pointer, things, ground) do
+        (h3, e3) -> match right(h3, v, i, pointer, things, ground) do
+          (h4, e4) -> (h4, List.append(stop, List.append(e2, List.append(e3, e4))))
+        end
+      end
+    end
+  end
+
+  pfn groups(h : CmHand, i : Strata.Input.Input, things : List(CmThing), k : Int) : (CmHand, List(CmEvent)) do
+    if k > 9 do (h, Nil)
+    else if !Strata.Input.pressed(i, "command.group" ++ int_to_string(k)) do groups(h, i, things, k + 1)
+    else if Strata.Input.held(i, "command.keep") do ({ h with ch_groups: Cons((k, h.ch_picked), List.filter(h.ch_groups, fn g -> Tuple.first(g) != k)) }, Nil)
+    else
+      match List.find(h.ch_groups, fn g -> Tuple.first(g) == k) do
+        None -> (h, Nil)
+        Some((_, ids)) ->
+          let twice = match h.ch_key do (k0, t0) -> k0 == k && h.ch_clock -. t0 < 0.4 end
+          let h2 = { h with ch_picked: ids, ch_key: (k, h.ch_clock), ch_push: false }
+          (h2, if twice do Cons(CmPicked(ids), look_at(ids, things)) else [CmPicked(ids)] end)
+      end
+    end end end
+  end
+  pfn look_at(ids : List(Int), things : List(CmThing)) : List(CmEvent) do
+    let ts = List.filter(things, fn t -> List.member(ids, t.ct_id))
+    let n = int_to_float(List.length(ts))
+    if List.is_empty(ts) do Nil
+    else [CmLook(List.fold_left(ts, 0.0, fn (a, t) -> a +. t.ct_x) /. n, List.fold_left(ts, 0.0, fn (a, t) -> a +. t.ct_z) /. n)] end
+  end
+
+  pfn left(h : CmHand, v : StrataCommand.View.CmView, i : Strata.Input.Input, pointer : Option((Float, Float)), things : List(CmThing), ground : Float -> Float -> Float) : (CmHand, List(CmEvent)) do
+    match pointer do
+      None -> if Strata.Input.held(i, "command.pick") do (h, Nil) else ({ h with ch_down: None, ch_box: false }, Nil) end
+      Some((px, py)) ->
+        if Strata.Input.pressed(i, "command.pick") do
+          (if h.ch_push do (point_at({ h with ch_push: false }, v, i, (px, py), things, ground, true)) else ({ h with ch_down: Some((px, py)), ch_box: false }, Nil) end)
+        else
+          match h.ch_down do
+            None -> (h, Nil)
+            Some((ax, ay)) ->
+              let far = Math.abs(px -. ax) +. Math.abs(py -. ay) > 7.0
+              if Strata.Input.held(i, "command.pick") do ({ h with ch_box: h.ch_box || far }, Nil)
+              else
+                let h1 = { h with ch_down: None, ch_box: false }
+                let more = Strata.Input.held(i, "command.more")
+                if h.ch_box do take_box(h1, v, (Math.min_float(ax, px), Math.min_float(ay, py), Math.max_float(ax, px), Math.max_float(ay, py)), things, more)
+                else take_click(h1, v, (px, py), things, more, ground) end
+              end
+          end
+        end
+    end
+  end
+  pfn add_to(old : List(Int), new_ : List(Int)) : List(Int) do List.append(old, List.filter(new_, fn i -> !List.member(old, i))) end
+  pfn take_box(h : CmHand, v : StrataCommand.View.CmView, b : (Float, Float, Float, Float), things : List(CmThing), more : Bool) : (CmHand, List(CmEvent)) do
+    let ids = List.map(List.filter(things, fn t -> t.ct_many && inside(v, b, t)), fn t -> t.ct_id)
+    let now = if more do add_to(h.ch_picked, ids) else ids end
+    ({ h with ch_picked: now }, [CmPicked(now)])
+  end
+  pfn take_click(h : CmHand, v : StrataCommand.View.CmView, p : (Float, Float), things : List(CmThing), more : Bool, ground : Float -> Float -> Float) : (CmHand, List(CmEvent)) do
+    match under(v, p, things) do
+      None ->
+        let where_ = match p do (px, py) -> ChV.ground_under(v, px, py, ground) end
+        let clicked = match where_ do
+          Some((x, _, z)) -> [CmClicked(x, z)]
+          None -> Nil
+        end
+        if more do (h, clicked) else ({ h with ch_picked: Nil }, Cons(CmPicked(Nil), clicked)) end
+      Some(t) ->
+        let twice = match h.ch_click do (id, at) -> id == t.ct_id && h.ch_clock -. at < 0.35 end
+        let ids = if twice && t.ct_many do List.map(List.filter(things, fn o -> o.ct_many && o.ct_kind == t.ct_kind && inside(v, (0.0, 0.0, v.cv_w, v.cv_h), o)), fn o -> o.ct_id) else [t.ct_id] end
+        let now = if !more do ids else if List.member(h.ch_picked, t.ct_id) && !twice do List.filter(h.ch_picked, fn i -> i != t.ct_id) else add_to(h.ch_picked, ids) end end
+        ({ h with ch_picked: now, ch_click: (t.ct_id, h.ch_clock) }, [CmPicked(now)])
+    end
+  end
+  pfn right(h : CmHand, v : StrataCommand.View.CmView, i : Strata.Input.Input, pointer : Option((Float, Float)), things : List(CmThing), ground : Float -> Float -> Float) : (CmHand, List(CmEvent)) do
+    if !Strata.Input.pressed(i, "command.point") do (h, Nil)
+    else if h.ch_push do ({ h with ch_push: false }, Nil)
+    else
+      match pointer do
+        None -> (h, Nil)
+        Some(p) -> point_at(h, v, i, p, things, ground, false)
+      end
+    end end
+  end
+  pfn point_at(h : CmHand, v : StrataCommand.View.CmView, i : Strata.Input.Input, p : (Float, Float), things : List(CmThing), ground : Float -> Float -> Float, push : Bool) : (CmHand, List(CmEvent)) do
+    let more = Strata.Input.held(i, "command.more")
+    match under(v, p, things) do
+      Some(t) -> (h, [CmPointed(t.ct_x, t.ct_z, push, more, t.ct_id)])
+      None -> match p do
+        (px, py) -> match ChV.ground_under(v, px, py, ground) do
+          Some((x, _, z)) -> (h, [CmPointed(x, z, push, more, -1)])
+          None -> (h, Nil)
+        end
+      end
+    end
+  end
+
+  doc "An event as plain values, for a game that cannot match another package's constructors (GAPS S33): (0 picked, 1 pointed, 2 look there, 3 stop, 4 clicked bare land; ids; x; z; fight on the way; after the orders it has; the id pointed at or -1)."
+  fn event_parts(e : CmEvent) : (Int, List(Int), Float, Float, Bool, Bool, Int) do
+    match e do
+      CmPicked(ids) -> (0, ids, 0.0, 0.0, false, false, -1)
+      CmPointed(x, z, push, more, id) -> (1, Nil, x, z, push, more, id)
+      CmLook(x, z) -> (2, Nil, x, z, false, false, -1)
+      CmStop -> (3, Nil, 0.0, 0.0, false, false, -1)
+      CmClicked(x, z) -> (4, Nil, x, z, false, false, -1)
+    end
+  end
+end

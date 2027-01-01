@@ -1,0 +1,292 @@
+-- Ways — how things get about over the ground.
+--
+-- The ground is cut into square cells of four columns. A cell has a height
+-- and a count of what blocks it (buildings). A walker climbs so many voxels
+-- from one cell to the next and wades so deep; some walkers step over what
+-- blocks others. A field holds every cell's distance to a goal, so a whole
+-- army can share one; a route is read off a field and straightened.
+mod StrataLand.Ways do
+
+  alias StrataLand.Ground as WyGd
+
+  type LdWays = { wa_n : Int, wa_cell : Float, wa_sea : Int, wa_h : NativeIntArr, wa_block : NativeIntArr }
+  -- how high a step it climbs and how deep it wades (voxels), and whether blocked cells stop it
+  type LdWalker = { wl_climb : Int, wl_wade : Int, wl_stopped : Bool }
+  type LdField = { fd_n : Int, fd_dist : NativeIntArr }
+
+  doc "Columns on a cell's side."
+  fn cell_columns() : Int do 4 end
+  doc "A walker of a person's size: 1.5 m a cell at half a metre a voxel, no deeper than its knees, stopped by buildings."
+  fn walker() : LdWalker do { wl_climb: 3, wl_wade: 0, wl_stopped: true } end
+  doc "A giant: climbs 5 m a cell, wades 3 m, steps over buildings."
+  fn giant() : LdWalker do { wl_climb: 10, wl_wade: 6, wl_stopped: false } end
+
+  doc "The cells of a ground, none blocked."
+  fn make(g : StrataLand.Ground.LdGround) : LdWays do
+    let n = g.gd_n / 4
+    { wa_n: n, wa_cell: g.gd_scale *. 4.0, wa_sea: g.gd_sea, wa_h: heights(g, NativeArray.make_int(n * n, 0), n, 0, 0, n - 1, n - 1, 0), wa_block: NativeArray.make_int(n * n, 0) }
+  end
+  pfn heights(g : StrataLand.Ground.LdGround, a : NativeIntArr, n : Int, i : Int, j : Int, i1 : Int, j1 : Int, i0 : Int) : NativeIntArr do
+    if j > j1 do a
+    else if i > i1 do heights(g, a, n, i0, j + 1, i1, j1, i0)
+    else
+      let x = i * 4 - g.gd_n / 2
+      let z = j * 4 - g.gd_n / 2
+      let s = WyGd.height(g, x + 1, z + 1) + WyGd.height(g, x + 2, z + 1) + WyGd.height(g, x + 1, z + 2) + WyGd.height(g, x + 2, z + 2)
+      heights(g, NativeArray.set_int(a, j * n + i, s / 4), n, i + 1, j, i1, j1, i0)
+    end end
+  end
+  doc "The cells read again where [changes] moved the ground."
+  fn refresh(w : LdWays, g : StrataLand.Ground.LdGround, changes : List(StrataLand.Ground.LdChange)) : LdWays do
+    match changes do
+      Nil -> w
+      Cons(c, _) -> match WyGd.change_parts(c) do
+        (x, z, _, _) -> match List.fold_left(changes, (x, z, x, z), fn (b, d) -> widen(b, d)) do
+          (x0, z0, x1, z1) ->
+            let h = g.gd_n / 2
+            let i0 = clampi((x0 + h) / 4, w.wa_n)
+            let j0 = clampi((z0 + h) / 4, w.wa_n)
+            { w with wa_h: heights(g, w.wa_h, w.wa_n, i0, j0, clampi((x1 + h) / 4, w.wa_n), clampi((z1 + h) / 4, w.wa_n), i0) }
+        end
+      end
+    end
+  end
+  pfn widen(b : (Int, Int, Int, Int), c : StrataLand.Ground.LdChange) : (Int, Int, Int, Int) do
+    match (b, WyGd.change_parts(c)) do
+      ((x0, z0, x1, z1), (x, z, _, _)) -> (Math.min_int(x0, x), Math.min_int(z0, z), Math.max_int(x1, x), Math.max_int(z1, z))
+    end
+  end
+  pfn clampi(v : Int, n : Int) : Int do if v < 0 do 0 else if v >= n do n - 1 else v end end end
+
+  doc "The cell (i, j) a place in metres is in, held inside the square."
+  fn cell_at(w : LdWays, x : Float, z : Float) : (Int, Int) do
+    (clampi(float_to_int(Math.floor(x /. w.wa_cell)) + w.wa_n / 2, w.wa_n), clampi(float_to_int(Math.floor(z /. w.wa_cell)) + w.wa_n / 2, w.wa_n))
+  end
+  pfn index_at(w : LdWays, x : Float, z : Float) : Int do match cell_at(w, x, z) do (i, j) -> j * w.wa_n + i end end
+  doc "The middle of cell (i, j) in metres."
+  fn middle(w : LdWays, i : Int, j : Int) : (Float, Float) do
+    ((int_to_float(i - w.wa_n / 2) +. 0.5) *. w.wa_cell, (int_to_float(j - w.wa_n / 2) +. 0.5) *. w.wa_cell)
+  end
+
+  doc "The cells under the box from (x0, z0) to (x1, z1) metres blocked once more, or once less. A cell counts when its middle is inside."
+  fn block_box(w : LdWays, x0 : Float, z0 : Float, x1 : Float, z1 : Float, yes : Bool) : LdWays do
+    match (cell_at(w, x0, z0), cell_at(w, x1, z1)) do
+      ((i0, j0), (i1, j1)) -> { w with wa_block: block_go(w, w.wa_block, x0, z0, x1, z1, i0, i1, j1, i0, j0, if yes do 1 else -1 end) }
+    end
+  end
+  pfn block_go(w : LdWays, a : NativeIntArr, x0 : Float, z0 : Float, x1 : Float, z1 : Float, i0 : Int, i1 : Int, j1 : Int, i : Int, j : Int, d : Int) : NativeIntArr do
+    if j > j1 do a
+    else if i > i1 do block_go(w, a, x0, z0, x1, z1, i0, i1, j1, i0, j + 1, d)
+    else match middle(w, i, j) do
+      (mx, mz) ->
+        let k = j * w.wa_n + i
+        let old = NativeArray.get_int(a, k)
+        let in_ = mx > x0 && mx < x1 && mz > z0 && mz < z1
+        block_go(w, NativeArray.set_int(a, k, if in_ do Math.max_int(0, old + d) else old end), x0, z0, x1, z1, i0, i1, j1, i + 1, j, d)
+    end end end
+  end
+
+  pfn open_index(w : LdWays, k : LdWalker, c : Int) : Bool do
+    if NativeArray.get_int(w.wa_h, c) <= w.wa_sea - k.wl_wade do false
+    else if k.wl_stopped do NativeArray.get_int(w.wa_block, c) == 0
+    else true end end
+  end
+  doc "Can the walker stand at (x, z) metres?"
+  fn open_at(w : LdWays, k : LdWalker, x : Float, z : Float) : Bool do open_index(w, k, index_at(w, x, z)) end
+
+  -- the nearest cell to c the walker can stand in, within [reach] cells, or -1
+  pfn open_near(w : LdWays, k : LdWalker, c : Int, reach : Int) : Int do
+    if open_index(w, k, c) do c else ring(w, k, c % w.wa_n, c / w.wa_n, 1, reach) end
+  end
+  pfn ring(w : LdWays, k : LdWalker, i : Int, j : Int, r : Int, reach : Int) : Int do
+    if r > reach do -1
+    else
+      let found = ring_go(w, k, i, j, r, 0 - r, 0 - r, -1, 1000000)
+      if found >= 0 do found else ring(w, k, i, j, r + 1, reach) end
+    end
+  end
+  pfn ring_go(w : LdWays, k : LdWalker, i : Int, j : Int, r : Int, a : Int, b : Int, best : Int, bd : Int) : Int do
+    if b > r do best
+    else if a > r do ring_go(w, k, i, j, r, 0 - r, b + 1, best, bd)
+    else if Math.max_int(iabs(a), iabs(b)) != r do ring_go(w, k, i, j, r, a + 1, b, best, bd)
+    else if i + a < 0 || j + b < 0 || i + a >= w.wa_n || j + b >= w.wa_n do ring_go(w, k, i, j, r, a + 1, b, best, bd)
+    else
+      let c = (j + b) * w.wa_n + i + a
+      let d = a * a + b * b
+      if d >= bd do ring_go(w, k, i, j, r, a + 1, b, best, bd)
+      else if open_index(w, k, c) do ring_go(w, k, i, j, r, a + 1, b, c, d)
+      else ring_go(w, k, i, j, r, a + 1, b, best, bd) end end
+    end end end end
+  end
+  pfn iabs(v : Int) : Int do if v < 0 do 0 - v else v end end
+
+  doc "The nearest place to (x, z) metres the walker can stand, within [reach] metres: the place itself when it can stand there."
+  fn stand_near(w : LdWays, k : LdWalker, x : Float, z : Float, reach : Float) : Option((Float, Float)) do
+    let c = index_at(w, x, z)
+    if open_index(w, k, c) do Some((x, z))
+    else
+      let d = open_near(w, k, c, float_to_int(reach /. w.wa_cell))
+      if d < 0 do None else Some(middle(w, d % w.wa_n, d / w.wa_n)) end
+    end
+  end
+
+  -- ── Fields ───────────────────────────────────────────────────────────────
+  -- what it costs to step between neighbouring cells a and b, or -1: 10 straight, 14 across, 3 a voxel climbed or dropped
+  pfn step_cost(w : LdWays, k : LdWalker, a : Int, b : Int, diagonal : Bool) : Int do
+    let d = iabs(NativeArray.get_int(w.wa_h, a) - NativeArray.get_int(w.wa_h, b))
+    if d > k.wl_climb do -1 else (if diagonal do 14 else 10 end) + d * 3 end
+  end
+  pfn dir_i(k : Int) : Int do if k == 0 || k == 4 || k == 6 do 1 else if k == 1 || k == 5 || k == 7 do -1 else 0 end end end
+  pfn dir_j(k : Int) : Int do if k == 2 || k == 4 || k == 5 do 1 else if k == 3 || k == 6 || k == 7 do -1 else 0 end end end
+
+  doc "Every cell's distance to (x, z) metres for the walker, out to the whole square. The goal is moved to the nearest place the walker can stand."
+  fn field(w : LdWays, k : LdWalker, x : Float, z : Float) : LdField do fill(w, k, index_at(w, x, z), -1, 4 * w.wa_n * w.wa_n) end
+  -- the search ends early once it settles cell [stop]; at most [cap] entries are queued
+  pfn fill(w : LdWays, k : LdWalker, goal : Int, stop : Int, cap : Int) : LdField do
+    let n = w.wa_n
+    let start = open_near(w, k, goal, 12)
+    let none_ = NativeArray.make_int(n * n, -1)
+    if start < 0 do { fd_n: n, fd_dist: none_ }
+    else
+      -- buckets of cost, as linked lists: a queue entry is a cell and the next entry of its bucket
+      let heads = NativeArray.set_int(NativeArray.make_int(64, -1), 0, 0)
+      let d = go(w, k, stop, cap, n, -1, 8, NativeArray.set_int(none_, start, 0), heads, NativeArray.make_int(cap, -1), NativeArray.set_int(NativeArray.make_int(cap, 0), 0, start), 1, 1, 0)
+      { fd_n: n, fd_dist: d }
+    end
+  end
+  -- one search as one loop: [c] is the cell being spread from and [q] its next neighbour (8: take the next cell); [cnt] entries made, [live] not yet taken, [b] the cost reached
+  pfn go(w : LdWays, k : LdWalker, stop : Int, cap : Int, n : Int, c : Int, q : Int, dist : NativeIntArr, heads : NativeIntArr, nexts : NativeIntArr, cells : NativeIntArr, cnt : Int, live : Int, b : Int) : NativeIntArr do
+    if q < 8 do
+      let i = c % n + dir_i(q)
+      let j = c / n + dir_j(q)
+      if i < 0 || j < 0 || i >= n || j >= n do go(w, k, stop, cap, n, c, q + 1, dist, heads, nexts, cells, cnt, live, b)
+      else
+        let m = j * n + i
+        let cost = step_cost(w, k, c, m, q >= 4)
+        if cost < 0 || cnt >= cap do go(w, k, stop, cap, n, c, q + 1, dist, heads, nexts, cells, cnt, live, b)
+        else
+          let old = NativeArray.get_int(dist, m)
+          let d = b + cost
+          if old >= 0 && old <= d do go(w, k, stop, cap, n, c, q + 1, dist, heads, nexts, cells, cnt, live, b)
+          else if !open_index(w, k, m) do go(w, k, stop, cap, n, c, q + 1, dist, heads, nexts, cells, cnt, live, b)
+          else
+            let h = d % 64
+            let first = NativeArray.get_int(heads, h)
+            go(w, k, stop, cap, n, c, q + 1, NativeArray.set_int(dist, m, d), NativeArray.set_int(heads, h, cnt), NativeArray.set_int(nexts, cnt, first), NativeArray.set_int(cells, cnt, m), cnt + 1, live + 1, b)
+          end end
+        end
+      end
+    else if live <= 0 do dist
+    else
+      let e = NativeArray.get_int(heads, b % 64)
+      if e < 0 do go(w, k, stop, cap, n, c, 8, dist, heads, nexts, cells, cnt, live, b + 1)
+      else
+        let m = NativeArray.get_int(cells, e)
+        let after = NativeArray.get_int(nexts, e)
+        let heads2 = NativeArray.set_int(heads, b % 64, after)
+        if NativeArray.get_int(dist, m) != b do go(w, k, stop, cap, n, c, 8, dist, heads2, nexts, cells, cnt, live - 1, b)
+        else if m == stop do dist
+        else go(w, k, stop, cap, n, m, 0, dist, heads2, nexts, cells, cnt, live - 1, b) end end
+      end
+    end end
+  end
+
+  doc "How far the field's goal is from (x, z) metres, in metres along the way; -1 when there is none."
+  fn distance(w : LdWays, f : LdField, x : Float, z : Float) : Float do
+    let d = NativeArray.get_int(f.fd_dist, index_at(w, x, z))
+    if d < 0 do -1.0 else int_to_float(d) /. 10.0 *. w.wa_cell end
+  end
+
+  doc "The way down a field from (x, z) metres to its goal: the corners, the last the goal's cell; empty when there is no way or it is there."
+  fn follow(w : LdWays, k : LdWalker, f : LdField, x : Float, z : Float) : List((Float, Float)) do
+    let c0 = index_at(w, x, z)
+    let c = if NativeArray.get_int(f.fd_dist, c0) >= 0 do c0 else settled_near(w, f, c0) end
+    if c < 0 do Nil
+    else
+      let cs = trail(w, k, f.fd_dist, c, Nil, 4 * w.wa_n)
+      straighten(w, k, (x, z), List.map(List.reverse(cs), fn m -> middle(w, m % w.wa_n, m / w.wa_n)))
+    end
+  end
+  -- a neighbour the field reached, when the cell itself was not (a walker pushed into a blocked cell)
+  pfn settled_near(w : LdWays, f : LdField, c : Int) : Int do
+    List.fold_left(List.range(0, 24), -1, fn (best, a) -> if best >= 0 do best else near_cell(w, f, c, a) end)
+  end
+  pfn near_cell(w : LdWays, f : LdField, c : Int, a : Int) : Int do
+    let r = 1 + a / 8
+    let i = c % w.wa_n + dir_i(a % 8) * r
+    let j = c / w.wa_n + dir_j(a % 8) * r
+    if i < 0 || j < 0 || i >= w.wa_n || j >= w.wa_n do -1
+    else if NativeArray.get_int(f.fd_dist, j * w.wa_n + i) >= 0 do j * w.wa_n + i else -1 end end
+  end
+  -- the cells from c down to the goal, the last first
+  pfn trail(w : LdWays, k : LdWalker, dist : NativeIntArr, c : Int, acc : List(Int), left : Int) : List(Int) do
+    let here = NativeArray.get_int(dist, c)
+    if here == 0 || left <= 0 do Cons(c, acc)
+    else
+      let m = downhill(w, k, dist, c, 0, -1, here)
+      if m < 0 do Cons(c, acc) else trail(w, k, dist, m, Cons(c, acc), left - 1) end
+    end
+  end
+  pfn downhill(w : LdWays, k : LdWalker, dist : NativeIntArr, c : Int, q : Int, best : Int, bd : Int) : Int do
+    if q >= 8 do best
+    else
+      let i = c % w.wa_n + dir_i(q)
+      let j = c / w.wa_n + dir_j(q)
+      if i < 0 || j < 0 || i >= w.wa_n || j >= w.wa_n do downhill(w, k, dist, c, q + 1, best, bd)
+      else
+        let m = j * w.wa_n + i
+        let d = NativeArray.get_int(dist, m)
+        if d < 0 || d >= bd do downhill(w, k, dist, c, q + 1, best, bd)
+        else if step_cost(w, k, c, m, q >= 4) < 0 do downhill(w, k, dist, c, q + 1, best, bd)
+        else downhill(w, k, dist, c, q + 1, m, d) end end
+      end
+    end
+  end
+
+  doc "Can the walker go straight from a to b (metres)?"
+  fn clear(w : LdWays, k : LdWalker, a : (Float, Float), b : (Float, Float)) : Bool do
+    match (a, b) do
+      ((ax, az), (bx, bz)) ->
+        let d = Math.sqrt((bx -. ax) *. (bx -. ax) +. (bz -. az) *. (bz -. az))
+        let n = 1 + float_to_int(d /. (w.wa_cell *. 0.4))
+        clear_go(w, k, ax, az, (bx -. ax) /. int_to_float(n), (bz -. az) /. int_to_float(n), 1, n, index_at(w, ax, az))
+    end
+  end
+  pfn clear_go(w : LdWays, k : LdWalker, ax : Float, az : Float, sx : Float, sz : Float, i : Int, n : Int, last : Int) : Bool do
+    if i > n do true
+    else
+      let c = index_at(w, ax +. sx *. int_to_float(i), az +. sz *. int_to_float(i))
+      if c == last do clear_go(w, k, ax, az, sx, sz, i + 1, n, last)
+      else if !open_index(w, k, c) do false
+      else if step_cost(w, k, last, c, false) < 0 do false
+      else clear_go(w, k, ax, az, sx, sz, i + 1, n, c) end end end
+    end
+  end
+  -- corners left out where the walker can go straight, looking at most 14 cells ahead
+  pfn straighten(w : LdWays, k : LdWalker, from : (Float, Float), ps : List((Float, Float))) : List((Float, Float)) do
+    match ps do
+      Nil -> Nil
+      Cons(p, rest) -> match furthest(w, k, from, p, rest, 14) do
+        (q, left) -> Cons(q, straighten(w, k, q, left))
+      end
+    end
+  end
+  pfn furthest(w : LdWays, k : LdWalker, from : (Float, Float), best : (Float, Float), rest : List((Float, Float)), n : Int) : ((Float, Float), List((Float, Float))) do
+    match rest do
+      Nil -> (best, Nil)
+      Cons(p, more) -> if n <= 0 do (best, rest) else if clear(w, k, from, p) do furthest(w, k, from, p, more, n - 1) else (best, rest) end end
+    end
+  end
+
+  doc "A way from (x, z) to (tx, tz) metres: its corners, ending at the goal when the walker can stand there, else as near as it can. Empty when there is none. [far] bounds the search, in metres about the goal; a short trip is cheap."
+  fn route(w : LdWays, k : LdWalker, x : Float, z : Float, tx : Float, tz : Float, far : Float) : List((Float, Float)) do
+    if clear(w, k, (x, z), (tx, tz)) do [(tx, tz)]
+    else
+      let r = Math.min_int(w.wa_n, float_to_int(far /. w.wa_cell) + 2)
+      let goal = index_at(w, tx, tz)
+      let f = fill(w, k, goal, index_at(w, x, z), Math.min_int(4 * w.wa_n * w.wa_n, 12 * r * r + 64))
+      let way = follow(w, k, f, x, z)
+      if List.is_empty(way) do Nil else if open_index(w, k, goal) do List.append(List.take(way, List.length(way) - 1), [(tx, tz)]) else way end end
+    end
+  end
+end

@@ -1,0 +1,130 @@
+-- The ground, its changes, the ways over it and the nodes on it.
+mod StrataLand.Test.Land do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataLand.Ground as LtGd
+  alias StrataLand.Ways as LtWy
+  alias StrataLand.Nodes as LtNd
+
+  pfn isle(seed : Int) : StrataLand.Ground.LdGround do LtGd.make(LtGd.shape(seed, 192.0, 4)) end
+  pfn edges_wet(g : StrataLand.Ground.LdGround) : Bool do
+    let h = g.gd_n / 2
+    List.all(List.range(0 - h, h), fn i -> if LtGd.height(g, i, 0 - h) >= g.gd_sea do false else if LtGd.height(g, i, h - 1) >= g.gd_sea do false else if LtGd.height(g, 0 - h, i) >= g.gd_sea do false else LtGd.height(g, h - 1, i) < g.gd_sea end end end)
+  end
+  pfn reaches_all(g : StrataLand.Ground.LdGround) : Bool do
+    let w = LtWy.make(g)
+    match g.gd_sites do
+      Nil -> false
+      Cons((x, z), rest) ->
+        let f = LtWy.field(w, LtWy.walker(), x, z)
+        List.all(rest, fn p -> match p do (a, b) -> LtWy.distance(w, f, a, b) > 0.0 end)
+    end
+  end
+  pfn ends_near(way : List((Float, Float)), x : Float, z : Float, r : Float) : Bool do
+    match List.head_opt(List.reverse(way)) do
+      Some((a, b)) -> Math.abs(a -. x) < r && Math.abs(b -. z) < r
+      None -> false
+    end
+  end
+  -- a wall of blocked cells from z -40 to 40 at x 0, over flat ground
+  pfn flat() : StrataLand.Ground.LdGround do
+    let n = 256
+    let a = NativeArray.make_int(n * n, 20)
+    { gd_n: n, gd_scale: 0.5, gd_sea: 16, gd_seed: 1, gd_limit: 12, gd_made: a, gd_h: a, gd_skin: NativeArray.make_int(n * n, 0), gd_sites: [(0.0, 0.0)] }
+  end
+  pfn nowhere(_s : Int) : Int do 9 end
+
+  describe "Ground" do
+    test "the same seed makes the same island, another seed another" do
+      let a = isle(3)
+      let b = isle(3)
+      let c = isle(4)
+      Test.assert_true(NativeArray.sum_int(a.gd_h) == NativeArray.sum_int(b.gd_h) && NativeArray.sum_int(a.gd_h) != NativeArray.sum_int(c.gd_h), "heights follow the seed")
+    end
+    test "twelve islands: sea at every edge, all sites offered, and walkable one to another" do
+      let gs = List.map(List.range(1, 13), fn s -> isle(s))
+      Test.assert_eq(12, List.length(List.filter(gs, fn g -> edges_wet(g))), "sea all round")
+      Test.assert_eq(12, List.length(List.filter(gs, fn g -> List.length(g.gd_sites) == 4)), "four sites")
+      Test.assert_eq(12, List.length(List.filter(gs, fn g -> reaches_all(g))), "sites joined")
+    end
+    test "raising is held to the limit, and its changes say what moved" do
+      match LtGd.raise(flat(), 10.0, 10.0, 6.0, 50.0) do
+        (g, cs) ->
+          Test.assert_eq(32, LtGd.height(g, 20, 20), "20 and the limit of 12")
+          Test.assert_true(List.all(cs, fn c -> match LtGd.change_parts(c) do (x, z, a, b) -> a == 20 && b == LtGd.height(g, x, z) end), "changes match the ground")
+      end
+    end
+    test "a crater is a hole with a rim, scorched" do
+      match LtGd.crater(flat(), 0.0, 0.0, 5.0, 1.0) do
+        (g, _) -> Test.assert_true(LtGd.height(g, 0, 0) < 20 && LtGd.skin(g, 0, 0) == 7 && LtGd.height(g, 40, 40) == 20, "down, black, and no further")
+      end
+    end
+    test "cells rebuild a dug column: water in it up to the sea, and earth under" do
+      match LtGd.raise(flat(), 0.0, 0.0, 4.0, -5.0) do
+        (g, cs) ->
+          let cells = LtGd.cells(g, cs, nowhere, 2, 1, 3)
+          let h = LtGd.height(g, 0, 0)
+          Test.assert_true(List.member(cells, (0, h, 0, 3)) && List.member(cells, (0, h - 1, 0, 9)) && List.member(cells, (0, 19, 0, 0)), "water, surface, air")
+      end
+    end
+    test "levelling makes a flat place" do
+      match LtGd.raise(flat(), 0.0, 0.0, 8.0, 4.0) do
+        (g, _) -> match LtGd.level(g, -6, -6, 6, 6, 22, 3) do
+          (g2, _) -> Test.assert_eq((22, 22), LtGd.relief(g2, 0.0, 0.0, 2.5), "one height")
+        end
+      end
+    end
+  end
+
+  describe "Ways" do
+    test "a straight way is one leg, and a wall is gone round" do
+      let w = LtWy.make(flat())
+      let k = LtWy.walker()
+      Test.assert_eq([(20.0, 0.0)], LtWy.route(w, k, -20.0, 0.0, 20.0, 0.0, 200.0), "one leg")
+      let w2 = LtWy.block_box(w, -2.0, -40.0, 2.0, 40.0, true)
+      let way = LtWy.route(w2, k, -20.0, 0.0, 20.0, 0.0, 200.0)
+      Test.assert_true(List.length(way) > 1 && ends_near(way, 20.0, 0.0, 0.1) && List.any(way, fn p -> match p do (_, z) -> Math.abs(z) > 39.0 end), "round the end")
+      Test.assert_eq([(20.0, 0.0)], LtWy.route(LtWy.block_box(w2, -2.0, -40.0, 2.0, 40.0, false), k, -20.0, 0.0, 20.0, 0.0, 200.0), "open again")
+      Test.assert_eq([(20.0, 0.0)], LtWy.route(w2, LtWy.giant(), -20.0, 0.0, 20.0, 0.0, 200.0), "a giant steps over")
+    end
+    test "a goal inside a building is reached beside it" do
+      let w = LtWy.block_box(LtWy.make(flat()), 10.0, -5.0, 20.0, 5.0, true)
+      Test.assert_true(ends_near(LtWy.route(w, LtWy.walker(), -20.0, 0.0, 15.0, 0.0, 200.0), 15.0, 0.0, 7.5), "near it")
+    end
+    test "raised ground stops a walker once the cells are read again" do
+      match LtGd.raise(flat(), 0.0, 0.0, 5.0, 6.0) do
+        (g, cs) ->
+          let w = LtWy.refresh(LtWy.make(flat()), g, cs)
+          Test.assert_false(LtWy.clear(w, LtWy.walker(), (-12.0, 0.0), (12.0, 0.0)), "too steep to walk straight over")
+      end
+    end
+  end
+
+  describe "Nodes" do
+    test "added, found, taken from and used up" do
+      match LtNd.add(LtNd.empty(), 0, 40.0, 3.0, 0, 5.0) do
+        (s1, a) -> match LtNd.add(s1, 0, -3.0, 2.0, 1, 5.0) do
+          (s2, b) ->
+            let first = LtNd.nearest(s2, 0, 0.0, 0.0, 100.0, fn _ -> true)
+            let other = LtNd.nearest(s2, 0, 0.0, 0.0, 100.0, fn n -> n.nd_id != b.nd_id)
+            Test.assert_eq((Some(b.nd_id), Some(a.nd_id)), (Option.map(first, fn n -> n.nd_id), Option.map(other, fn n -> n.nd_id)), "nearest first")
+            match LtNd.take(s2, b, 3.0) do
+              (s3, got, gone) -> match LtNd.take(s3, b, 3.0) do
+                (s4, got2, gone2) -> Test.assert_eq((3.0, false, 2.0, true, 1), (got, gone, got2, gone2, LtNd.count(s4)), "three, then the last two")
+              end
+            end
+        end
+      end
+    end
+    test "woods keep off the sites" do
+      let g = isle(2)
+      let s = LtNd.woods(LtNd.empty(), g, 0, 4, 10.0, 20.0, 0.45)
+      Test.assert_true(LtNd.count(s) > 100 && List.all(g.gd_sites, fn p -> match p do (x, z) -> List.is_empty(LtNd.near(s, x, z, 19.0)) end), "trees, and clearings")
+    end
+  end
+end

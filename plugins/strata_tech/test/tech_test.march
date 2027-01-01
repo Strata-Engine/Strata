@@ -1,0 +1,85 @@
+-- The tree's text, its checks, and a study run through it.
+mod StrataTech.Test.Tech do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataTech.Tree as TtTree
+  alias StrataTech.Study as TtStudy
+
+  pfn text() : String do
+    "era Stone\ntech pottery 10 Pottery\n  effect store 0.5\ntech masonry 20 Stone Masonry\n  needs pottery\n  takes wood 5\n  unlock tower\ntech bronze 30 Bronze Working\n  needs pottery\n  opens Bronze\n# a remark\nera Bronze\ntech wheel 15 The Wheel\n  effect haul 0.5\n  effect store 0.25\n  about Carts."
+  end
+  pfn the_tree() : StrataTech.Tree.TcTree do
+    match TtTree.parse(text()) do
+      Ok(t) -> t
+      Err(e) -> panic(e)
+    end
+  end
+  pfn rich(_g : String) : Float do 100.0 end
+  pfn poor(_g : String) : Float do 0.0 end
+  pfn full(t : StrataTech.Tree.TcItem) : Float do t.ti_cost end
+  pfn run(s : StrataTech.Study.TcState, k : Float, n : Int) : StrataTech.Study.TcState do
+    if n <= 0 do s else match TtStudy.step(the_tree(), s, k, rich, full) do (s2, _) -> run(s2, k, n - 1) end end
+  end
+
+  describe "Tree" do
+    test "a tree reads from text" do
+      let t = the_tree()
+      Test.assert_eq(List.map(t.tt_items, fn i -> i.ti_id), ["pottery", "masonry", "bronze", "wheel"], "as listed")
+      match TtTree.find(t, "masonry") do
+        Some(m) -> Test.assert_true(m.ti_name == "Stone Masonry" && m.ti_goods == [("wood", 5.0)] && m.ti_wants == ["pottery"], "masonry's lines")
+        None -> Test.assert_true(false, "masonry is there")
+      end
+    end
+    test "a bad line is named" do
+      match TtTree.parse("era Stone\ntech a 1 A\n  flies high") do
+        Err(e) -> Test.assert_true(String.starts_with(e, "line 3"), e)
+        Ok(_) -> Test.assert_true(false, "it should not read")
+      end
+    end
+    test "a ring, a missing need and an era nobody opens are problems" do
+      let ring = TtTree.add(TtTree.add(TtTree.tree(["A"]), TtTree.wanting(TtTree.item("x", "X", 0, 1.0), ["y"])), TtTree.wanting(TtTree.item("y", "Y", 0, 1.0), ["x"]))
+      let missing = TtTree.add(TtTree.tree(["A"]), TtTree.wanting(TtTree.item("x", "X", 0, 1.0), ["z"]))
+      let shut = TtTree.add(TtTree.tree(["A", "B"]), TtTree.item("x", "X", 0, 1.0))
+      Test.assert_eq((List.length(TtTree.problems(ring)), List.length(TtTree.problems(missing)), List.length(TtTree.problems(shut))), (2, 1, 1), "as listed")
+    end
+    test "depth counts needs within an era" do
+      let t = the_tree()
+      Test.assert_eq(List.map(TtTree.of_era(t, 0), fn i -> (i.ti_id, TtTree.depth(t, i))), [("pottery", 0), ("masonry", 1), ("bronze", 1)], "as listed")
+    end
+  end
+
+  describe "Study" do
+    test "the way to a later era's tech opens the era first" do
+      Test.assert_eq(TtStudy.path_to(the_tree(), TtStudy.start(), "wheel"), ["pottery", "bronze", "wheel"], "as listed")
+    end
+    test "aiming, then stepping, learns the way and its effects" do
+      let t = the_tree()
+      let s = run(TtStudy.aim(t, TtStudy.start(), "wheel"), 5.0, 11)
+      Test.assert_true(TtStudy.knows(s, "wheel") && TtStudy.era(t, s) == 1, "55 knowledge buys all three")
+      Test.assert_true(TtStudy.bonus(t, s, "store") == 0.75, "effects add up")
+    end
+    test "a tech waits for its goods" do
+      let t = the_tree()
+      let s0 = TtStudy.aim(t, TtStudy.knowing(TtStudy.start(), ["pottery"]), "masonry")
+      match (TtStudy.step(t, s0, 50.0, poor, full), TtStudy.step(t, s0, 50.0, rich, full)) do
+        ((a, ea), (b, eb)) -> Test.assert_true(!TtStudy.knows(a, "masonry") && List.is_empty(ea) && TtStudy.unlocked(t, b, "tower") && List.length(eb) == 2, "poor waits, rich builds towers")
+      end
+    end
+    test "what peers know costs less, to a floor" do
+      let i = TtTree.item("x", "X", 0, 100.0)
+      Test.assert_eq((TtStudy.cost(i, 0, 0, 0.5), TtStudy.cost(i, 1, 2, 0.5), TtStudy.cost(i, 4, 4, 2.0)), (100.0, 75.0, 25.0), "as listed")
+    end
+    test "a suggestion follows what the holder values" do
+      let t = the_tree()
+      let s = TtStudy.knowing(TtStudy.start(), ["pottery"])
+      let war = TtStudy.suggest(t, s, fn k -> if k == "tower" do 10.0 else 0.0 end, 1.0)
+      let progress = TtStudy.suggest(t, s, fn _ -> 0.0, 10.0)
+      Test.assert_eq((war, progress), (Some("masonry"), Some("bronze")), "as listed")
+    end
+  end
+end

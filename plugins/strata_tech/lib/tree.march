@@ -1,0 +1,204 @@
+-- Tree — a technology tree described as data.
+--
+-- A tree is a list of eras, oldest first, and the techs in them. A tech has
+-- a cost in knowledge, goods its research takes once when it starts, the
+-- techs it needs, effects (a named number, such as ("farming", 0.25)) and
+-- unlocks (names the game gives a meaning, such as "archer"). A tech may
+-- open an era. The plugin gives no name a meaning: the game reads them back
+-- through StrataTech.Study.
+mod StrataTech.Tree do
+
+  type TcItem = { ti_id : String, ti_name : String, ti_era : Int, ti_cost : Float, ti_goods : List((String, Float)), ti_wants : List(String),
+                  ti_effects : List((String, Float)), ti_unlocks : List(String), ti_opens : Int, ti_about : String }
+  type TcTree = { tt_eras : List(String), tt_items : List(TcItem) }
+
+  doc "An empty tree with the given eras, oldest first."
+  fn tree(eras : List(String)) : TcTree do { tt_eras: eras, tt_items: Nil } end
+
+  doc "A tech: its id, the name shown, its era (0 the oldest) and its cost in knowledge. It needs nothing, takes no goods and does nothing yet."
+  fn item(id : String, name : String, era : Int, cost : Float) : TcItem do
+    { ti_id: id, ti_name: name, ti_era: era, ti_cost: cost, ti_goods: Nil, ti_wants: Nil, ti_effects: Nil, ti_unlocks: Nil, ti_opens: -1, ti_about: "" }
+  end
+  doc "The tech needing [ids] as well."
+  fn wanting(t : TcItem, ids : List(String)) : TcItem do { t with ti_wants: List.append(t.ti_wants, ids) } end
+  doc "The tech taking [amount] of [good] when its research starts."
+  fn taking(t : TcItem, good : String, amount : Float) : TcItem do { t with ti_goods: List.append(t.ti_goods, [(good, amount)]) } end
+  doc "The tech adding [amount] to the effect [key]."
+  fn giving(t : TcItem, key : String, amount : Float) : TcItem do { t with ti_effects: List.append(t.ti_effects, [(key, amount)]) } end
+  doc "The tech unlocking [name]."
+  fn unlocking(t : TcItem, name : String) : TcItem do { t with ti_unlocks: List.append(t.ti_unlocks, [name]) } end
+  doc "The tech opening era [era]: once known, that era's techs can be studied."
+  fn opening(t : TcItem, era : Int) : TcItem do { t with ti_opens: era } end
+  doc "The tech with a line saying what it is."
+  fn about(t : TcItem, words : String) : TcItem do { t with ti_about: words } end
+
+  doc "The tree with the tech added at the end."
+  fn add(tr : TcTree, t : TcItem) : TcTree do { tr with tt_items: List.append(tr.tt_items, [t]) } end
+
+  doc "The tech called [id], if the tree has it."
+  fn find(tr : TcTree, id : String) : Option(TcItem) do List.find(tr.tt_items, fn t -> t.ti_id == id) end
+  doc "The name of era [e], or an empty string."
+  fn era_name(tr : TcTree, e : Int) : String do
+    match List.nth_opt(tr.tt_eras, e) do
+      Some(n) -> n
+      None -> ""
+    end
+  end
+
+  -- ── Checking ─────────────────────────────────────────────────────────────
+  doc "What is wrong with the tree, a line each: an id used twice, a tech needing one that is not there or belongs to a later era, a ring of needs, an era outside the list, a cost that is not positive, or an era no tech opens. Empty when it is sound."
+  fn problems(tr : TcTree) : List(String) do
+    let twice = List.filter_map(List.enumerate(tr.tt_items), fn p -> repeated(tr, p))
+    let each_ = List.flat_map(tr.tt_items, fn t -> item_problems(tr, t))
+    let eras = List.filter_map(List.range(1, List.length(tr.tt_eras)), fn e -> unopened(tr, e))
+    let rings = if List.is_empty(each_) do ring_problems(tr) else Nil end
+    List.append(twice, List.append(each_, List.append(eras, rings)))
+  end
+  pfn repeated(tr : TcTree, p : (Int, TcItem)) : Option(String) do
+    match p do
+      (i, t) -> match List.find_index(tr.tt_items, fn u -> u.ti_id == t.ti_id) do
+        Some(j) -> if j < i do Some(t.ti_id ++ ": the id is used twice") else None end
+        None -> None
+      end
+    end
+  end
+  pfn unopened(tr : TcTree, e : Int) : Option(String) do
+    if List.any(tr.tt_items, fn t -> t.ti_opens == e && t.ti_era < e) do None else Some(era_name(tr, e) ++ ": no earlier tech opens this era") end
+  end
+  pfn item_problems(tr : TcTree, t : TcItem) : List(String) do
+    let n = List.length(tr.tt_eras)
+    let era = if t.ti_era < 0 || t.ti_era >= n do [t.ti_id ++ ": its era is not in the list"] else Nil end
+    let cost = if t.ti_cost > 0.0 do Nil else [t.ti_id ++ ": its cost is not positive"] end
+    let wants = List.filter_map(t.ti_wants, fn w -> want_problem(tr, t, w))
+    List.append(era, List.append(cost, wants))
+  end
+  pfn want_problem(tr : TcTree, t : TcItem, w : String) : Option(String) do
+    match find(tr, w) do
+      None -> Some(t.ti_id ++ ": needs " ++ w ++ ", which is not in the tree")
+      Some(u) -> if u.ti_era > t.ti_era do Some(t.ti_id ++ ": needs " ++ w ++ ", which is of a later era") else None end
+    end
+  end
+  -- techs that can never be reached by taking away, again and again, those whose needs are all met
+  pfn ring_problems(tr : TcTree) : List(String) do
+    List.map(peel(tr.tt_items, Nil), fn t -> t.ti_id ++ ": its needs run in a ring")
+  end
+  pfn peel(left : List(TcItem), known : List(String)) : List(TcItem) do
+    match List.partition(left, fn t -> List.all(t.ti_wants, fn w -> List.member(known, w))) do
+      (free, rest) -> if List.is_empty(free) do rest else peel(rest, List.append(known, List.map(free, fn t -> t.ti_id))) end
+    end
+  end
+
+  doc "How deep the tech stands in its era: 0 when it needs nothing of its own era, else one more than the deepest it needs. For drawing the tree in columns. The tree must be sound (`problems`)."
+  fn depth(tr : TcTree, t : TcItem) : Int do
+    List.fold_left(t.ti_wants, 0, fn (m, w) -> match find(tr, w) do
+      Some(u) -> if u.ti_era == t.ti_era do Math.max_int(m, depth(tr, u) + 1) else m end
+      None -> m
+    end)
+  end
+  doc "The techs of era [e], the shallowest first, in the tree's order within a depth."
+  fn of_era(tr : TcTree, e : Int) : List(TcItem) do
+    let xs = List.map(List.filter(tr.tt_items, fn t -> t.ti_era == e), fn t -> (depth(tr, t), t))
+    List.map(List.sort_by(xs, fn (a, b) -> Tuple.first(a) < Tuple.first(b)), fn p -> Tuple.second(p))
+  end
+
+  -- ── Text ─────────────────────────────────────────────────────────────────
+  doc """
+  A tree read from text, one statement a line:
+
+      era Stone
+      tech masonry 40 Masonry        -- id, cost, the name shown
+        takes wood 20
+        needs pottery
+        effect building 0.2
+        unlock tower
+        opens Bronze                 -- an era's name, which may come later
+        about Stone walls that stand.
+
+  A tech belongs to the last era named above it. Lines that are empty or
+  start with # are skipped. Err names the first line that cannot be read, or
+  the tree's first problem.
+  """
+  fn parse(text : String) : Result(TcTree, String) do
+    let lines = List.map(String.split(text, "\n"), fn l -> String.trim(l))
+    let eras = List.filter_map(lines, fn l -> if String.starts_with(l, "era ") do Some(String.trim(after(l, 4))) else None end)
+    match read_lines(lines, 1, tree(eras), -1, None) do
+      Err(e) -> Err(e)
+      Ok(tr) -> match problems(tr) do
+        Nil -> Ok(tr)
+        Cons(p, _) -> Err(p)
+      end
+    end
+  end
+  pfn after(s : String, n : Int) : String do String.slice(s, n, String.byte_size(s) - n) end
+  pfn close_item(tr : TcTree, t : Option(TcItem)) : TcTree do
+    match t do
+      Some(x) -> add(tr, x)
+      None -> tr
+    end
+  end
+  pfn read_lines(ls : List(String), n : Int, tr : TcTree, era : Int, open_ : Option(TcItem)) : Result(TcTree, String) do
+    match ls do
+      Nil -> Ok(close_item(tr, open_))
+      Cons(l, rest) ->
+        if l == "" || String.starts_with(l, "#") do read_lines(rest, n + 1, tr, era, open_)
+        else if String.starts_with(l, "era ") do read_lines(rest, n + 1, close_item(tr, open_), era + 1, None)
+        else if String.starts_with(l, "tech ") do
+          match new_item(l, era) do
+            Some(t) -> read_lines(rest, n + 1, close_item(tr, open_), era, Some(t))
+            None -> bad(n, l)
+          end
+        else
+          match open_ do
+            None -> bad(n, l)
+            Some(t) -> match clause(tr, t, l) do
+              Some(t2) -> read_lines(rest, n + 1, tr, era, Some(t2))
+              None -> bad(n, l)
+            end
+          end
+        end end end
+    end
+  end
+  pfn bad(n : Int, l : String) : Result(TcTree, String) do Err("line " ++ int_to_string(n) ++ ": cannot read \"" ++ l ++ "\"") end
+  pfn words(l : String) : List(String) do List.filter(String.split(l, " "), fn w -> w != "") end
+  pfn new_item(l : String, era : Int) : Option(TcItem) do
+    match words(l) do
+      Cons(_, Cons(id, Cons(cost, name))) -> match number(cost) do
+        Some(c) -> if List.is_empty(name) do Some(item(id, id, era, c)) else Some(item(id, String.join(name, " "), era, c)) end
+        None -> None
+      end
+      _ -> None
+    end
+  end
+  pfn number(s : String) : Option(Float) do
+    match String.to_float(s) do
+      Ok(f) -> Some(f)
+      Err(_) -> match String.to_int(s) do
+        Ok(i) -> Some(int_to_float(i))
+        Err(_) -> None
+      end
+    end
+  end
+  pfn clause(tr : TcTree, t : TcItem, l : String) : Option(TcItem) do
+    match words(l) do
+      Cons("needs", ids) -> Some(wanting(t, ids))
+      Cons("unlock", names) -> Some(List.fold_left(names, t, fn (a, x) -> unlocking(a, x)))
+      Cons("takes", Cons(g, Cons(v, Nil))) -> numbered(t, g, v, true)
+      Cons("effect", Cons(k, Cons(v, Nil))) -> numbered(t, k, v, false)
+      Cons("about", _) -> Some(about(t, String.trim(after(l, 5))))
+      Cons("opens", _) -> opened(tr, t, String.trim(after(l, 5)))
+      _ -> None
+    end
+  end
+  pfn numbered(t : TcItem, k : String, v : String, good : Bool) : Option(TcItem) do
+    match number(v) do
+      Some(x) -> if good do Some(taking(t, k, x)) else Some(giving(t, k, x)) end
+      None -> None
+    end
+  end
+  pfn opened(tr : TcTree, t : TcItem, name : String) : Option(TcItem) do
+    match List.find_index(tr.tt_eras, fn e -> e == name) do
+      Some(e) -> Some(opening(t, e))
+      None -> None
+    end
+  end
+end
