@@ -23,7 +23,7 @@ noise="$PWD/native/strata_noise.c"
 # Limit compilation to the shared modules the sandbox uses.
 export MARCH_LIB_PATH="$out/lib"
 mkdir -p "$MARCH_LIB_PATH/strata/ffi"
-for module in blocks chunk coord ffi/noise mesh occupancy quad size store tree; do
+for module in blocks chunk coord ffi/noise mesh model occupancy quad size store tree; do
     ln -sfn "$PWD/lib/strata/$module.march" "$MARCH_LIB_PATH/strata/$module.march"
 done
 cp browser/core/strata_browser.march "$out/core.march"

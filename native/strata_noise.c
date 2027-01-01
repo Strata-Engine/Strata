@@ -22,7 +22,9 @@
  * fluid's pressure search has nothing to do with noise: it is here because
  * this is the one C source every program that uses Strata already lists. */
 #define STRATA_WATER_STAMP "e946d821bff1dcba"
+#ifndef __wasm__   /* the browser build has no C library and no fluid */
 #include "strata_water.h"
+#endif
 
 #define NARR_HDR 32
 static inline int64_t narr_len(void *a)  { return *(int64_t *)((char *)a + 16); }
