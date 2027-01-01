@@ -5,6 +5,37 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Regiments.** `StrataArmy.Field` holds regiments (`ArBand`) now, not lone
+soldiers. Each has a front, a formation, a stance and a nerve, and breaks and runs
+before its last man falls. Orders (`march`, `attack`, `halt`, `stance` and the new
+`formed`, `running`, `firing`, `merge`) take regiment ids, and `march` takes posts
+(`post`). `step_suited` takes a scene (`ArScene`): marks, auras that give heart or dread,
+and where the broken run to. `StrataArmy.Ranks` has six formations and
+`StrataArmy.Nerve` the rules of nerve. Flanks, charges, braced spears and tiredness count.
+
+**Army formations.** In `strata_command`, a drag with the right button draws a
+front (`CmLined`, `lining`, `front`), and alt with a number asks for an army formation
+(`CmPlanned`). `StrataCommand.Array` draws several regiments up by role, and keeps an
+arrangement so that another army can take it. `StrataCommand.Saved` writes it to a file.
+
+**War in Leviathan.** Armies are regiments with banners. Seven new soldiers bring the
+kinds to 22. There are four ready made army formations and five places for your own, which are
+kept between wars. Rivals raise mixed armies, flank, and withdraw. Barding is a new
+tech. Saves from before are refused.
+
+**The hand is a god's hand.** `StrataHand.Pose` is made anew: three joints a
+finger, nine moving clips (rest, point, reach, clutch, pinch, fist, cradle, wind
+up, fling), a sign on its back, and `HpManner`, which eases it from one way of
+holding itself to the next. `rig` takes the sign, and `manner` and `stood`
+replace `pointing` and `gripping`. `Grab.carried` and `Grab.flung` are for what
+a game puts in the hand itself: Leviathan's fireball lies in it. A viewer shows
+the hand doing each thing.
+
+**Four peoples, four ages.** In Leviathan, Sumari now build arched reed halls and
+Oruk felt tents and log halls, and both have dress of their own. Every people's
+buildings grow richer through the Bronze, Iron and Powder Ages and keep their
+own outline. `strata_tiles` has two new patterns, `cones` and `logs`.
+
 **A god has a sign.** A new war in Leviathan asks which of twelve emblems you go
 by. It hangs over your villages and stands by their names; rivals take others.
 Saves from before are refused.

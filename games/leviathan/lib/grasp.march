@@ -22,8 +22,8 @@ mod Leviathan.Grasp do
   -- the rigs made so far and the figures standing, each by a number; of a figure, its rig, and the clip it plays
   type GrFig = { gf_f : Int, gf_rig : Int, gf_clip : Int }
   type GrShow = { gr_rigs : Map(Int, (Int, List(Int))), gr_figs : Map(Int, GrFig) }
-  -- a figure wanted: its number, its rig, where, turned how, which clip
-  type GrWant = { gw_id : Int, gw_rig : Int, gw_x : Float, gw_y : Float, gw_z : Float, gw_turn : (Float, Float, Float, Float), gw_clip : Int }
+  -- a figure wanted: its number, its rig, where, turned how, which clip, and how far lit by a fire it holds
+  type GrWant = { gw_id : Int, gw_rig : Int, gw_x : Float, gw_y : Float, gw_z : Float, gw_turn : (Float, Float, Float, Float), gw_clip : Int, gw_glow : Float }
 
   pfn lt(a : Int) do fn b -> a < b end
 
@@ -32,23 +32,61 @@ mod Leviathan.Grasp do
 
   -- typed, or its floats are garbage (GAPS S59); a turn is kept as four floats (GAPS S23)
   pfn want(id : Int, rig : Int, x : Float, y : Float, z : Float, q : Strata.Math.Quat.Quat, clip : Int) : GrWant do
-    { gw_id: id, gw_rig: rig, gw_x: x, gw_y: y, gw_z: z, gw_turn: (GrQ.x(q), GrQ.y(q), GrQ.z(q), GrQ.w(q)), gw_clip: clip }
+    { gw_id: id, gw_rig: rig, gw_x: x, gw_y: y, gw_z: z, gw_turn: (GrQ.x(q), GrQ.y(q), GrQ.z(q), GrQ.w(q)), gw_clip: clip, gw_glow: 0.0 }
   end
 
   -- ── The hand ─────────────────────────────────────────────────────────────
-  doc "The hand pointing at a place on the land, or reaching for what is there when [open]."
-  fn pointing(v : StrataCommand.View.CmView, h : StrataHand.Grab.HgGrab, x : Float, y : Float, z : Float, open : Bool) : GrWant do
-    let size = GrP.size_for(v.cv_dist)
-    let thrown = h.hg_flick > 0.0
-    let q = GrP.turned(v.cv_yaw, if thrown do -0.35 else 0.12 end, h.hg_lean_x, h.hg_lean_z, v.cv_dist)
-    let up = GrP.voxel(size) *. 2.5
-    match GrP.pointing(q, size, x, y +. up, z) do (hx, hy, hz) -> want(0, 100 + size, hx, hy, hz, q, if thrown do 3 else if open do 0 else 1 end end) end
+  -- the size of hand for a thing that should measure so many metres a voxel of it, within what looks right from here
+  pfn sized(v : StrataCommand.View.CmView, metres : Float) : Int do
+    let n = GrP.size_for(v.cv_dist)
+    Math.max_int(n - 4, Math.min_int(n + 4, GrP.size_of(metres)))
   end
-  doc "The hand closed on top of a thing, whose top is at a place."
-  fn gripping(v : StrataCommand.View.CmView, h : StrataHand.Grab.HgGrab, x : Float, y : Float, z : Float) : GrWant do
-    let size = GrP.size_for(v.cv_dist)
-    let q = GrP.turned(v.cv_yaw, -0.15, h.hg_lean_x, h.hg_lean_z, v.cv_dist)
-    match GrP.gripping(q, size, x, y, z) do (hx, hy, hz) -> want(0, 100 + size, hx, hy, hz, q, 2) end
+  doc "How wide a ball of fire is in the hand, seen from here, in metres."
+  fn blaze(v : StrataCommand.View.CmView) : Float do 18.0 *. GrP.voxel(sized(v, 0.15)) end
+  doc "The hand with a ball of fire on its upturned palm; drawn tight when it is about to throw."
+  fn with_fire(v : StrataCommand.View.CmView, swung : Bool) : StrataHand.Pose.HpManner do GrP.manner(if swung do 8 else 6 end, sized(v, 0.15), blaze(v) *. 1.1, 0.0) end
+  doc "The empty hand: resting, or with its finger out when it is about to do something at a place; flung open just after a throw."
+  fn free_(v : StrataCommand.View.CmView, points : Bool, thrown : Bool, up : Float) : StrataHand.Pose.HpManner do
+    GrP.manner(if thrown do 3 else if points do 1 else 0 end end, GrP.size_for(v.cv_dist), 0.0, if thrown do up +. 3.0 else up end)
+  end
+  -- how a kind of thing (1 a boulder, 2 a tree, 3 a person) is gripped: the clip, and the metres a voxel of the hand should be
+  pfn grip(what : Int, wide : Float) : (Int, Float) do if what == 1 do (2, wide /. 20.0) else if what == 2 do (7, 0.16) else (5, 0.085) end end end
+  doc "The hand over a thing it can lift; [press]ed, it comes down and closes."
+  fn over_thing(v : StrataCommand.View.CmView, what : Int, press : Bool) : StrataHand.Pose.HpManner do
+    match grip(what, 3.0) do (clip, metres) ->
+      let n = sized(v, metres)
+      GrP.manner(if press do clip else 4 end, n, if what == 1 do 3.0 else 10.0 *. GrP.voxel(n) end, if press do -0.4 else 0.9 end) end
+  end
+  doc "The hand closed on a thing."
+  fn holding(v : StrataCommand.View.CmView, t : Leviathan.Loose.LoThing, shapes : List(Strata.Template.Template)) : StrataHand.Pose.HpManner do
+    let wide = match List.nth_opt(shapes, shape(t)) do
+      Some(s) -> int_to_float(GrT.t_sx(s)) *. GrT.t_voxel_size(s)
+      None -> 3.0
+    end
+    match grip(t.lo_what, wide) do (clip, metres) -> GrP.manner(clip, sized(v, metres), wide, 0.0) end
+  end
+  doc "Where on a thing held at a place the hand has it: the trunk of a tree, the scruff of a person, the middle of a boulder."
+  fn held_by(t : Leviathan.Loose.LoThing, shapes : List(Strata.Template.Template), at : (Float, Float, Float), h : StrataHand.Grab.HgGrab, yaw : Float) : (Float, Float, Float) do
+    match at do (x, y, z) ->
+      if t.lo_what == 3 do (x, y +. 2.1, z) else if t.lo_what == 1 do at
+      else
+        let d = GrQ.rotate(swayed(t, h, yaw), Strata.Math.Vec3.new(0.0, -0.62 *. tall(t, shapes), 0.0))
+        (x +. Strata.Math.Vec3.x(d), y +. Strata.Math.Vec3.y(d), z +. Strata.Math.Vec3.z(d)) end end
+    end
+  end
+  doc "The hand in a manner at a place, with a god's sign on its back; [glow] is how far a fire in it lights it."
+  fn hand(v : StrataCommand.View.CmView, h : StrataHand.Grab.HgGrab, m : StrataHand.Pose.HpManner, sign : Int, glow : Float, at : (Float, Float, Float)) : GrWant do
+    match GrP.stood(m, v.cv_yaw, h.hg_lean_x, h.hg_lean_z, v.cv_dist, at) do (q, (x, y, z)) -> { want(0, 5000 + sign * 100 + m.hp_size, x, y, z, q, m.hp_clip) with gw_glow: glow } end
+  end
+  -- how a thing in the hand is turned: it sways with the hand's motion, and a tree is held like a flower, its crown away from the viewer
+  pfn swayed(t : Leviathan.Loose.LoThing, h : StrataHand.Grab.HgGrab, yaw : Float) : Strata.Math.Quat.Quat do
+    let lean = Math.max_float(-0.7, Math.min_float(0.7, 0.02 *. Math.sqrt(h.hg_lean_x *. h.hg_lean_x +. h.hg_lean_z *. h.hg_lean_z)))
+    GrQ.mul(over(h.hg_lean_x, h.hg_lean_z, lean), if t.lo_what == 3 do GrQ.from_axis_angle(0.0, 1.0, 0.0, yaw +. 3.14159) else if t.lo_what == 2 do GrP.tipped(yaw, 0.75) else GrQ.identity() end end)
+  end
+  doc "How far below the hand's own height a thing still is, so long after it was taken: it is drawn up off the ground, not there at once."
+  fn rising(t : Leviathan.Loose.LoThing, shapes : List(Strata.Template.Template), since : Float) : Float do
+    let k = Math.max_float(0.0, 1.0 -. since /. 0.32)
+    k *. k *. Math.max_float(0.0, Leviathan.Loose.lifted(t.lo_what) -. (if t.lo_what == 3 do 0.0 else tall(t, shapes) end))
   end
   doc "How far a held thing reaches up from its middle, in metres."
   fn tall(t : Leviathan.Loose.LoThing, shapes : List(Strata.Template.Template)) : Float do
@@ -84,9 +122,7 @@ mod Leviathan.Grasp do
     let id = 1 + t.lo_what * 1000000 + t.lo_id
     let rig = if t.lo_what == 3 do 1000 + (people * 6 + side + 1) * 4 + t.lo_look % 4 else shape(t) end
     let q = match held do
-      Some(h) ->
-        let lean = Math.max_float(-0.7, Math.min_float(0.7, 0.02 *. Math.sqrt(h.hg_lean_x *. h.hg_lean_x +. h.hg_lean_z *. h.hg_lean_z)))
-        GrQ.mul(over(h.hg_lean_x, h.hg_lean_z, lean), GrQ.from_axis_angle(0.0, 1.0, 0.0, if t.lo_what == 3 do yaw +. 3.14159 else 0.0 end))
+      Some(h) -> swayed(t, h, yaw)
       None -> over(b.hb_vx, b.hb_vz, t.lo_turn *. 2.2)
     end
     match at do (x, y, z) ->
@@ -101,10 +137,10 @@ mod Leviathan.Grasp do
   end
 
   -- ── Rigs ─────────────────────────────────────────────────────────────────
-  -- 0 to 99 the shapes of trees and boulders, 100 and on the hand by its size, 1000 and on villagers by people, side and look
+  -- 0 to 99 the shapes of trees and boulders, 1000 and on villagers by people, side and look, 5000 and on the hand by sign and size
   pfn made(n : Int, shapes : List(Strata.Template.Template)) : (Strata.Rig.Rig, List(Strata.Clip.Clip)) do
-    if n >= 1000 do match GrF.rig((n - 1000) / 24, -1, n % 4, GrU.colour((n - 1000) / 4 % 6 - 1), GrF.metal(-1)) do g -> (g, [flailing(g)]) end
-    else if n >= 100 do match GrP.rig(n - 100, GrU.colour(0)) do g -> (g, GrP.clips(g)) end
+    if n >= 1000 && n < 5000 do match GrF.rig((n - 1000) / 24, -1, n % 4, GrU.colour((n - 1000) / 4 % 6 - 1), GrF.metal(-1)) do g -> (g, [flailing(g)]) end
+    else if n >= 5000 do match GrP.rig((n - 5000) % 100, GrU.colour(0), Leviathan.Emblems.rows((n - 5000) / 100)) do g -> (g, GrP.clips(g)) end
     else match block(n, shapes) do g -> (g, [GrC.new(g, 1.0, true)]) end end end
   end
   -- arms and legs going every way (the parts of `Leviathan.Folk`: 2 and 3 the arms, 4 and 5 the legs)
@@ -156,12 +192,20 @@ mod Leviathan.Grasp do
       end
       match was do
         Some(f) ->
-          let a1 = GrA.place(a, f.gf_f, w.gw_x, w.gw_y, w.gw_z, q)
+          let a1 = GrA.place(lit(a, f.gf_f, w.gw_glow), f.gf_f, w.gw_x, w.gw_y, w.gw_z, q)
           (s, if f.gf_clip == w.gw_clip do a1 else played(a1, f.gf_f, clips, w.gw_clip, fade) end, r, Map.insert(out, w.gw_id, { f with gf_clip: w.gw_clip }, lt))
-        None -> match GrA.spawn_at(a, id, w.gw_x, w.gw_y, w.gw_z, q) do (a1, f) -> (s, played(a1, f, clips, w.gw_clip, 0.0), r, Map.insert(out, w.gw_id, { gf_f: f, gf_rig: w.gw_rig, gf_clip: w.gw_clip }, lt)) end
+        None -> match GrA.spawn_at(a, id, w.gw_x, w.gw_y, w.gw_z, q) do (a1, f) -> (s, went_on(played(a1, f, clips, w.gw_clip, 0.0), f, s0, w), r, Map.insert(out, w.gw_id, { gf_f: f, gf_rig: w.gw_rig, gf_clip: w.gw_clip }, lt)) end
       end
     end
   end
+  -- a hand of another size goes on with what the last one was doing
+  pfn went_on(a : Strata.Anim.Anim, f : Int, s : GrShow, w : GrWant) : Strata.Anim.Anim do
+    match Map.get(s.gr_figs, w.gw_id, lt) do
+      Some(was) -> if was.gf_clip == w.gw_clip do GrA.set_time(a, f, 0, 0.5, 0.0) else a end
+      None -> a
+    end
+  end
+  pfn lit(a : Strata.Anim.Anim, f : Int, glow : Float) : Strata.Anim.Anim do if f < 0 do a else GrA.tint(a, f, 1.0, 0.42, 0.08, glow) end end
   pfn played(a : Strata.Anim.Anim, f : Int, clips : List(Int), n : Int, fade : Float) : Strata.Anim.Anim do
     match List.nth_opt(clips, n) do
       Some(c) -> GrA.play(a, f, 0, c, fade, 1.0, 1.0, -1, false)
