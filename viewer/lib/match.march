@@ -99,6 +99,8 @@ mod StrataViewer.Match do
                    mt_teams : Bool, mt_round : Int, mt_rk0 : Int, mt_rk1 : Int, mt_rw0 : Int, mt_rw1 : Int, mt_wait : Float, mt_took : Int, mt_build_at : Int, mt_ox : Float, mt_oz : Float, mt_top : Float,
                    mt_arena : Bool, mt_picks : List(MtPickup), mt_health_rig : Int, mt_ice_rig : Int, mt_taken : Int, mt_thrown : Int, mt_arrows : Int, mt_iced : Int,
                    mt_rx : Float, mt_rz : Float, mt_frozen : Int, mt_swam : Int, mt_deep : Float, mt_crossed : Bool, mt_struck : Int,
+                   mt_past : Option(Int -> Int -> Int -> Bool),   -- with standing shapes: the cells they fill
+                   mt_brushed : Int, mt_within : Int,             -- and how often a fighter was against one at a frame, and how often in one
                    mt_fence : Bool, mt_nav : Bool, mt_plans : Int, mt_arrived : Int, mt_expanded : Int, mt_plan_s : Float, mt_plan_worst : Float,
                    mt_px : Strata.Particles.Particles, mt_fx : StrataViewer.Fx.FxIds, mt_trails : List((Int, Int, Int, Int)),
                    mt_fire : StrataViewer.Combat.CbFire, mt_cells : List((Int, Int, Int, Int, Int)), mt_wet : List((Float, Float, Float)) }
@@ -110,7 +112,7 @@ mod StrataViewer.Match do
   doc "No match: nothing is opened, `frame` does nothing."
   fn off() : MtMatch do
     { mt_live: false, mt_seed: 0, mt_n: 0, mt_frame: 0, mt_player: false, mt_scene: 0,
-      mt_ent: { en_kinds: Nil, en_bodies: 0, en_live: false, en_table: false }, mt_anim: { rigs: Nil, capacity: 0 }, mt_rigs: Nil,
+      mt_ent: { en_kinds: Nil, en_bodies: 0, en_live: false, en_table: false, en_boxed: false }, mt_past: None, mt_brushed: 0, mt_within: 0, mt_anim: { rigs: Nil, capacity: 0 }, mt_rigs: Nil,
       mt_body_rigs: Nil, mt_clip_sets: Nil, mt_piece_rigs: Nil, mt_bow_rig: -1, mt_arrow_rig: -1, mt_cast: Nil, mt_pick: 0,
       mt_pieces: Nil, mt_flinches: 0, mt_falls: 0, mt_most_pieces: 0,
       mt_fs: Nil, mt_bodies: Nil, mt_shots: Nil, mt_points: Nil, mt_cx: 0.0, mt_cy: 0.0, mt_cz: 0.0,
@@ -1444,6 +1446,20 @@ mod StrataViewer.Match do
   -- A fighter as Strata.Nav sees it: its box, the block it steps up, a fall of four metres taken, and it swims.
   pfn walker(w : Strata.World.World) : Strata.Nav.Walker do Nv.with_swim(Nv.walker_of(Strata.World.scale(w), 0.3, 1.8, 1.05, 4.0), true) end
 
+  -- Strata.Nav's questions, past the standing shapes when `among` has brought them
+  pfn foot_in(m : MtMatch, w : Strata.World.World, k : Strata.Nav.Walker, x : Int, y : Int, z : Int, reach : Int) : Option((Int, Int, Int)) do
+    match m.mt_past do
+      None -> Nv.foot(w, k, x, y, z, reach)
+      Some(f) -> Nv.foot_past(w, f, k, x, y, z, reach)
+    end
+  end
+  pfn straight_in(m : MtMatch, w : Strata.World.World, k : Strata.Nav.Walker, ax : Int, ay : Int, az : Int, bx : Int, by0 : Int, bz : Int) : Bool do
+    match m.mt_past do
+      None -> Nv.straight(w, k, ax, ay, az, bx, by0, bz)
+      Some(f) -> Nv.straight_past(w, f, k, ax, ay, az, bx, by0, bz)
+    end
+  end
+
   -- The way round, planned when fighter [i] decides (four times a second): none while it returns, wanders or chases over ground it can walk straight;
   -- else a path (Strata.Nav.find, 1200 cells at most), smoothed to its corners, kept for a second (two when it does not arrive) and then planned again;
   -- sooner if the goal has moved more than four cells from the one it was planned to. While a plan's time runs, no other is made, whether or not any of
@@ -1467,23 +1483,31 @@ mod StrataViewer.Match do
             (sx, sy, sz) ->
               match Nv.cell_of(sc, gx, gy, gz) do
                 (tx, ty, tz) ->
-                  match Nv.foot(w, k, sx, sy, sz, 2) do
+                  match foot_in(m, w, k, sx, sy, sz, 2) do
                     None -> with_body(m, i, { b with mb_path: Nil, mb_plan: 0.0 })
                     Some((ax, ay, az)) ->
-                      match Nv.foot(w, k, tx, ty, tz, 12) do
+                      match foot_in(m, w, k, tx, ty, tz, 12) do
                         None -> with_body(m, i, { b with mb_path: Nil, mb_plan: 0.0 })
                         Some((bx, by0, bz)) ->
-                          if Nv.straight(w, k, ax, ay, az, bx, by0, bz) do with_body(m, i, { b with mb_path: if code == 7 do Nv.points(Cons((bx, by0, bz), Nil), sc) else Nil end, mb_plan: 0.0 })
+                          if straight_in(m, w, k, ax, ay, az, bx, by0, bz) do with_body(m, i, { b with mb_path: if code == 7 do Nv.points(Cons((bx, by0, bz), Nil), sc) else Nil end, mb_plan: 0.0 })
                           else if wait > 0.0 && near_goal(b.mb_goal, bx, by0, bz) do with_body(m, i, { b with mb_plan: wait })
                           else
                             -- the search runs on a worker (a plan took up to 42 ms on the main thread); its path is taken up at the fighter's next
                             -- decision, a quarter of a second on, and until then it keeps the way it had. One plan at a time a fighter.
                             if Option.is_some(b.mb_job) do m
                             else
+                              let shapes_ = m.mt_past
                               let job = Authority.must(Task.async(fn () ->
                                 let t0 = Strata.Ffi.Vk.time()
-                                let p = Nv.find(w, k, ax, ay, az, bx, by0, bz, 1200)
-                                let corners = List.drop(Nv.points(Nv.smooth(w, k, Nv.cells(p), 10), sc), 1)
+                                let p = match shapes_ do
+                                    None -> Nv.find(w, k, ax, ay, az, bx, by0, bz, 1200)
+                                    Some(f) -> Nv.find_past(w, f, k, ax, ay, az, bx, by0, bz, 1200)
+                                  end
+                                let kept = match shapes_ do
+                                    None -> Nv.smooth(w, k, Nv.cells(p), 10)
+                                    Some(f) -> Nv.smooth_past(w, f, k, Nv.cells(p), 10)
+                                  end
+                                let corners = List.drop(Nv.points(kept, sc), 1)
                                 (corners, Nv.arrived(p), Nv.expanded(p), Strata.Ffi.Vk.time() -. t0)))
                               with_body(m, i, { b with mb_job: Some(job), mb_goal: (bx, by0, bz), mb_plan: 1.0 })
                             end
@@ -2374,6 +2398,21 @@ mod StrataViewer.Match do
     end
   end
 
+  doc "The match's fighters and shots brought up to date with the standing shapes [sh] (`Strata.Entities.shapes`), which they then meet, and plan their ways round (`Strata.Nav.find_past`). Call it before `frame`."
+  fn among(mt : MtMatch needs capture, sh : Strata.Shapes.Shapes needs capture) : ((MtMatch, Strata.Shapes.Shapes) needs capture) needs capture do
+    if !mt.mt_live do (mt, sh)
+    else
+      match En.shapes(mt.mt_ent, sh) do
+        (e, sh1) ->
+          let sh2 = Strata.Shapes.mapped(sh1)
+          let meet = fn g -> List.length(List.filter(mt.mt_bodies, fn b -> b.mb_ent >= 0 && Strata.ShapeBoxes.count(Strata.Shapes.boxes_near(sh2, b.mb_x -. 0.3 -. g, b.mb_y -. 0.85, b.mb_z -. 0.3 -. g, b.mb_x +. 0.3 +. g, b.mb_y +. 0.85, b.mb_z +. 0.3 +. g)) > 0))
+          let inside = meet(-0.01)
+          with_shapes({ mt with mt_ent: e, mt_past: Some(Strata.Shapes.blocked(sh2)), mt_brushed: mt.mt_brushed + meet(0.01) - inside, mt_within: mt.mt_within + inside }, sh2)
+      end
+    end
+  end
+  pfn with_shapes(mt : MtMatch, sh : Strata.Shapes.Shapes) : (MtMatch, Strata.Shapes.Shapes) do (mt, sh) end
+
   doc "One frame of the match, [dt] seconds: the entity world's blocks brought up to date with the stream, the player's box set, the dead brought back, the computer fighters deciding, shooting, swinging and steering, the entities stepped, what they report acted on, the figures placed and advanced. Answers the match, the stream, and the block changes the match asks for, (x, y, z, id) each, for the viewer to apply as one edit."
   fn frame(mb0 : MtMatch needs capture, s : Strata.Stream.Stream needs c, f : Strata.Fluid.Fluid needs fluid_caps, inp0 : MtInput, dt : Float) : ((MtMatch, Strata.Stream.Stream, List((Int, Int, Int, Int))) needs (IO.Foreign, c, capture)) needs c, capture do
     let inp = scripted(mb0, inp0)
@@ -2482,6 +2521,7 @@ mod StrataViewer.Match do
   fn report(m : MtMatch needs capture, w : Strata.World.World needs capture) : String do
     let head = "combat: frame " ++ int_to_string(m.mt_frame) ++ " fingerprint " ++ int_to_string(fingerprint(m)) ++ ", moved " ++ int_to_string(float_to_int(m.mt_moved)) ++ " m, outside " ++ int_to_string(outside_go(m, m.mt_bodies, 0, 0))
       ++ "\nnav: " ++ int_to_string(m.mt_plans) ++ " paths planned, " ++ int_to_string(m.mt_arrived) ++ " arrived, " ++ int_to_string(m.mt_expanded) ++ " cells expanded, mean " ++ int_to_string(if m.mt_plans > 0 do float_to_int(m.mt_plan_s *. 1000000.0) / m.mt_plans else 0 end) ++ " us, worst " ++ int_to_string(float_to_int(m.mt_plan_worst *. 1000000.0)) ++ " us"
+      ++ (if Option.is_some(m.mt_past) do "\nprops: fighters against one " ++ int_to_string(m.mt_brushed) ++ " times, in one " ++ int_to_string(m.mt_within) else "" end)
     if m.mt_scene == 1 do head ++ "\ncombat: duel kills " ++ int_to_string(Rules.kills(m.mt_fs, 8)) ++ " " ++ int_to_string(Rules.kills(m.mt_fs, 9)) ++ "\ncombat: duel flinches " ++ int_to_string(m.mt_flinches) ++ ", falls " ++ int_to_string(m.mt_falls) ++ ", pieces at most " ++ int_to_string(m.mt_most_pieces) ++ ", pieces now " ++ int_to_string(List.length(m.mt_pieces)) ++ ", rigs " ++ int_to_string(distinct(m.mt_body_rigs, Nil)) ++ "\ncombat: duel arrows stuck " ++ int_to_string(m.mt_stuck) ++ ", upright " ++ int_to_string(m.mt_upright) ++ ", glanced " ++ int_to_string(m.mt_glanced)
     else if m.mt_scene == 2 do head ++ "\ncombat: trap fell " ++ int_to_string(float_to_int(m.mt_trap_drop *. 100.0)) ++ " cm, inside at frame 420 " ++ int_to_string(m.mt_trap_in) ++ ", inside " ++ int_to_string(inside_go(m, w, m.mt_bodies, 0, 0)) ++ ", respawns " ++ int_to_string(m.mt_idles)
     else if m.mt_script == 1 || m.mt_script == 4 do head ++ "\ncombat: archer shots " ++ int_to_string(m.mt_loosed) ++ ", kills " ++ int_to_string(Rules.kills(m.mt_fs, 0)) ++ ", pushes " ++ int_to_string(m.mt_pushes)

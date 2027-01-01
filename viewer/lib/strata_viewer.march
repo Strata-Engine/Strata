@@ -1931,6 +1931,21 @@ mod StrataViewer do
       Sim(s, f, p) -> Sim(s, f, falling(p, loose))
     end
   end
+  -- the heaviest loose part pushed level along (dx, dz), as hard as gives it [v] m/s, 6 m over where it was cut: a felled tree on its way
+  pfn toppled(m : Sim, y : Float, dx : Float, dz : Float, v : Float) : Sim do
+    match m do
+      Sim(s, f, p) ->
+        match List.fold_left(Strata.Physics.fine_bodies(p), (-1, 0.0), fn (best, id) -> (match best do (_, kg) -> if Strata.Physics.mass(p, id) > kg do (id, Strata.Physics.mass(p, id)) else best end end)) do
+          (id, kg) ->
+            if id < 0 do m
+            else
+              match Strata.Physics.position(p, id) do
+                (px, _, pz) -> Sim(s, f, Strata.Physics.push(p, id, px, y +. 6.0, pz, dx *. kg *. v, 0.0, dz *. kg *. v))
+              end
+            end
+        end
+    end
+  end
   -- the nearest standing shape along the camera's ray, if it is nearer than the world: its id and where the ray meets it (metres)
   pfn shape_ahead(sh : Strata.Shapes.Shapes, m : Sim, reg : Strata.Blocks.Registry, x : Float, y : Float, z : Float, fx : Float, fy : Float, fz : Float) : (Int, Float, Float, Float) do
     let wh = Strata.Query.raycast(Strata.Stream.world(sim_stream(m)), x, y, z, fx, fy, fz, 250.0, Strata.Query.targetable(reg))
@@ -3246,8 +3261,9 @@ mod StrataViewer do
               let (pace, push_x, push_z, hop) = StrataViewer.Match.move(mt)
               let mx = (Math.sin(yaw2) *. go +. Math.cos(yaw2) *. strafe) *. 5.0 *. pace +. push_x
               let mz = (Math.sin(yaw2) *. strafe -. Math.cos(yaw2) *. go) *. 5.0 *. pace +. push_z
-              (if sc == 1.0 do StrataViewer.Walker.drive_in(ph, w0, fl, me, StrataViewer.Walker.body_with(x, y, z, vy0, ground0), mx, mz, space || hop, dt)
-               else StrataViewer.Walker.drive(ph, w0, me, StrataViewer.Walker.body_with(x, y, z, vy0, ground0), mx, mz, space || hop, dt) end)
+              let past = if Strata.Shapes.count(shp0) > 0 do Some(shp0) else None end
+              (if sc == 1.0 do StrataViewer.Walker.drive_in_past(past, ph, w0, fl, me, StrataViewer.Walker.body_with(x, y, z, vy0, ground0), mx, mz, space || hop, dt)
+               else StrataViewer.Walker.drive_past(past, ph, w0, me, StrataViewer.Walker.body_with(x, y, z, vy0, ground0), mx, mz, space || hop, dt) end)
             end
           -- the soak circuit: a 150 m circle at about 36 m/s, looking along it and down
           let turn = int_to_float(frame) *. 0.004
@@ -3298,22 +3314,28 @@ mod StrataViewer do
           let m3c = if scripted && frame == 10 && script == 4 do crater(m3, reg, seed, hole) else m3 end
           let m3d = dev_edits(m3c, dvf, Strata.Devtools.edits(dvf), reg, seed)
           -- the match's frame: its fighters decide, move and are placed; what it burns comes back as one edit
-          let (mt2, m3m, fxr0) = match_frame(mt, m3d, { mi_x: x2, mi_y: y2, mi_z: z2, mi_yaw: Math.atan2(fx, fz), mi_pitch: Math.asin(clampf(fy, -1.0, 1.0)), mi_shoot: lb || (scripted && Authority.must(Env.get_int("STRATA_HOLD", 0)) == 1), mi_slot: slot, mi_table: !scripted && Strata.Input.held(inp, "table"), mi_again: !scripted && Strata.Input.held(inp, "again"), mi_block: rb, mi_sprint: !scripted && Strata.Input.held(inp, "sprint"), mi_left: !scripted && Strata.Input.held(inp, "dodge_left"), mi_right: !scripted && Strata.Input.held(inp, "dodge_right"), mi_moving: go != 0.0 || strafe != 0.0 }, dt, fxr)
+          -- with props, the fighters and their shots meet them
+          let (mt_a, shp0a) = if Strata.Shapes.proto_count(shp0) > 0 do StrataViewer.Match.among(mt, shp0) else (mt, shp0) end
+          let (mt2, m3m, fxr0) = match_frame(mt_a, m3d, { mi_x: x2, mi_y: y2, mi_z: z2, mi_yaw: Math.atan2(fx, fz), mi_pitch: Math.asin(clampf(fy, -1.0, 1.0)), mi_shoot: lb || (scripted && Authority.must(Env.get_int("STRATA_HOLD", 0)) == 1), mi_slot: slot, mi_table: !scripted && Strata.Input.held(inp, "table"), mi_again: !scripted && Strata.Input.held(inp, "again"), mi_block: rb, mi_sprint: !scripted && Strata.Input.held(inp, "sprint"), mi_left: !scripted && Strata.Input.held(inp, "dodge_left"), mi_right: !scripted && Strata.Input.held(inp, "dodge_right"), mi_moving: go != 0.0 || strafe != 0.0 }, dt, fxr)
           -- in a match a dig or a build is one block, with the match's own hotbar
           -- a dig that meets a standing shape before the world cuts the shape and leaves the world; one that blasts the world carves the shapes in its crater.
           -- STRATA_CUT_AT=n: at frame n a scripted cut along the view, lowered STRATA_CUT_DROP centimetres and turned STRATA_CUT_SIDE centimetres to the right over 12 m
           let cut_now = scripted && frame == Authority.must(Env.get_int("STRATA_CUT_AT", -1))
           let cdrop = if cut_now do int_to_float(Authority.must(Env.get_int("STRATA_CUT_DROP", 0))) /. 1200.0 else 0.0 end
           let cside = if cut_now do int_to_float(Authority.must(Env.get_int("STRATA_CUT_SIDE", 0))) /. 1200.0 else 0.0 end
-          let ahead = if (dig_now || cut_now) && !StrataViewer.Match.is_on(mt2) && Strata.Shapes.count(shp0) > 0 do shape_ahead(shp0, m3m, reg, x2, y2, z2, fx -. fz *. cside, fy -. cdrop, fz +. fx *. cside) else (-1, 0.0, 0.0, 0.0) end
+          let ahead = if (dig_now || cut_now) && !StrataViewer.Match.is_on(mt2) && Strata.Shapes.count(shp0a) > 0 do shape_ahead(shp0a, m3m, reg, x2, y2, z2, fx -. fz *. cside, fy -. cdrop, fz +. fx *. cside) else (-1, 0.0, 0.0, 0.0) end
           let on_shape = match ahead do (aid, _, _, _) -> aid >= 0 end
-          let _cutsaid = if cut_now && Authority.must(Env.get_int("STRATA_SLOW", 0)) == 1 do (match ahead do (aid, ax, ay, az) -> Authority.must(println("shapes: the scripted cut at frame " ++ int_to_string(frame) ++ " from " ++ float_to_string(x2) ++ ", " ++ float_to_string(y2) ++ ", " ++ float_to_string(z2) ++ " meets shape " ++ int_to_string(aid) ++ " at " ++ float_to_string(ax) ++ ", " ++ float_to_string(ay) ++ ", " ++ float_to_string(az) ++ "; " ++ int_to_string(Strata.Shapes.count(shp0)) ++ " shapes stand")) end) else () end
+          let _cutsaid = if cut_now && Authority.must(Env.get_int("STRATA_SLOW", 0)) == 1 do (match ahead do (aid, ax, ay, az) -> Authority.must(println("shapes: the scripted cut at frame " ++ int_to_string(frame) ++ " from " ++ float_to_string(x2) ++ ", " ++ float_to_string(y2) ++ ", " ++ float_to_string(z2) ++ " meets shape " ++ int_to_string(aid) ++ " at " ++ float_to_string(ax) ++ ", " ++ float_to_string(ay) ++ ", " ++ float_to_string(az) ++ "; " ++ int_to_string(Strata.Shapes.count(shp0a)) ++ " shapes stand")) end) else () end
           let dug = if dig_now && !on_shape && !StrataViewer.Match.is_on(mt2) do Strata.Query.raycast(Strata.Stream.world(sim_stream(m3m)), x2, y2, z2, fx, fy, fz, 250.0, Strata.Query.targetable(reg)) else Strata.Query.Miss end
           let m4w = if StrataViewer.Match.is_on(mt2) do match_edit(m3m, x2, y2, z2, fx, fy, fz, dig_now, build_now, StrataViewer.Match.block_for(slot))
             else act(m3m, reg, seed, x2, y2, z2, fx, fy, fz, dig_now && !on_shape, build_now, StrataViewer.Hud.slot_block(slot)) end
-          let (shp1, m4a) = if on_shape do (match ahead do (_, ax, ay, az) -> shapes_cut(shp0, m4w, ax, ay, az, int_to_float(Authority.must(Env.get_int("STRATA_CUT_R", 90))) /. 100.0) end)
-            else if Strata.Query.is_hit(dug) && Strata.Shapes.count(shp0) > 0 do shapes_blasted(shp0, m4w, vsz, Strata.Query.hit_x(dug), Strata.Query.hit_y(dug), Strata.Query.hit_z(dug))
-            else (shp0, m4w) end end
+          -- STRATA_CUT_PUSH=c: the scripted cut's heaviest part is pushed to the view's right at c centimetres a second (to the left below 0)
+          let cpush = if cut_now do int_to_float(Authority.must(Env.get_int("STRATA_CUT_PUSH", 0))) /. 100.0 else 0.0 end
+          let (shp1, m4a) = if on_shape do (match ahead do (_, ax, ay, az) -> (match shapes_cut(shp0a, m4w, ax, ay, az, int_to_float(Authority.must(Env.get_int("STRATA_CUT_R", 90))) /. 100.0) do
+                (shc, mc) -> (shc, if cpush != 0.0 do toppled(mc, ay, 0.0 -. fz, fx, cpush) else mc end)
+              end) end)
+            else if Strata.Query.is_hit(dug) && Strata.Shapes.count(shp0a) > 0 do shapes_blasted(shp0a, m4w, vsz, Strata.Query.hit_x(dug), Strata.Query.hit_y(dug), Strata.Query.hit_z(dug))
+            else (shp0a, m4w) end end
           -- sound: the camera is the listener; a carve or a build strikes where it lands
           let sndl = Strata.Sound.listener(snd, x2, y2, z2, fx, fy, fz, 0.0, 1.0, 0.0)
           let snd0 = if dig_now do strike_at(sndl, w0, reg, x2, y2, z2, fx, fy, fz, 0.55, 0.85) else if build_now do strike_at(sndl, w0, reg, x2, y2, z2, fx, fy, fz, 0.95, 0.3) else sndl end end
@@ -3370,7 +3392,9 @@ mod StrataViewer do
           let tick_gap = int_to_float(Authority.must(Env.get_int("STRATA_TICK_MS", if scripted do 0 else 16 end))) /. 1000.0
           let sim0 = match m4c do Sim(ms, mf, mp) -> Strata.Sim.with_clock(Strata.Sim.with_jobs(Strata.Sim.with_tick_gap(Strata.Sim.with_fluid_hz(Strata.Sim.with_sync_fluid(Strata.Sim.new(ms, mf, mp), Authority.must(Env.get_int("STRATA_FLUID_SYNC", 0)) == 1), hz), tick_gap), job0, pjob), fn () -> Strata.Ffi.Vk.time()) end
           let t_tick = Strata.Ffi.Vk.time()
-          let (sim1, sf) = Strata.Sim.step(sim0, focus, tphys, tphys_prev)
+          -- (with props, those a moving body can reach are in its way)
+          let (sim1, shp1b, sf) = if Strata.Shapes.proto_count(shp1) > 0 do Strata.Sim.step_among(sim0, shp1, focus, tphys, tphys_prev)
+            else (match Strata.Sim.step(sim0, focus, tphys, tphys_prev) do (sa, fa) -> (sa, shp1, fa) end) end
           -- a splash where a body went into water, for each physics step that just ended; spray for what the fluid's step did
           let spray_on = Authority.must(Env.get_int("STRATA_SPRAY", 1)) != 0
           let _splashed = if spray_on do splash_events(sf.sf_physics_events, 0) else 0 end
@@ -3384,7 +3408,7 @@ mod StrataViewer do
           match Strata.Render.present(sl, sim1, tphys -. 1.0 /. 60.0, fn () -> Strata.Ffi.Vk.time()) do
             (sl3a, sim2, sync_ms, bodies_ms) ->
               -- only with props: a reader is kept from its first take, and without props there is nothing to keep
-              let (shp2, s3) = if Strata.Shapes.proto_count(shp1) > 0 do Strata.Shapes.sync(shp1, Strata.Sim.stream(sim2)) else (shp1, Strata.Sim.stream(sim2)) end
+              let (shp2, s3) = if Strata.Shapes.proto_count(shp1b) > 0 do Strata.Shapes.sync(shp1b, Strata.Sim.stream(sim2)) else (shp1b, Strata.Sim.stream(sim2)) end
               let (shp2r, pd) = shapes_rest(shp2, Strata.Sim.physics(sim2), Strata.Stream.world(s3), frame)
               let (svs, shp3) = store_shapes(sv, shp2r)
               let (sl3, shp4) = Strata.Render.shapes(sl3a, shp3)
@@ -3736,6 +3760,14 @@ mod StrataViewer do
     (int_to_float(cx) +. 0.5, ey, int_to_float(cz) +. 0.5, int_to_float((d + 8) % 16) *. 0.39269908, 0.0 -. Math.atan2(ey -. (int_to_float(y) +. 5.0), 12.0))
   end
 
+  -- a camera 13 m in direction d from (x, z) on ground at y, 4 m over the higher of y and the ground under it, looking 4 m over y
+  pfn pair_pose(land : Land, seed : Int, x : Int, y : Int, z : Int, d : Int) : (Float, Float, Float, Float, Float) do
+    let cx = at_x(x, d, 13)
+    let cz = at_z(z, d, 13)
+    let ey = fmax(int_to_float(y), int_to_float(ground_top(land, cx, cz, seed))) +. 4.0
+    (int_to_float(cx) +. 0.5, ey, int_to_float(cz) +. 0.5, int_to_float((d + 8) % 16) *. 0.39269908, 0.0 -. Math.atan2(ey -. (int_to_float(y) +. 4.0), 13.0))
+  end
+
   -- the arena's floor (scene 40): the first air above the land 30 m ahead of the origin
   pfn arena_floor(land : Land, seed : Int) : Int do land_height(land, 0, -30, seed) + 1 end
 
@@ -3902,6 +3934,8 @@ mod StrataViewer do
     else if scene == 131 do tree_pose(land, seed, -20, 83, -46)
     else if scene == 132 do tree_pose(land, seed, 82, 99, -28)
     else if scene == 133 do tree_pose(land, seed, -51, 68, -398)
+    -- 152: two birches 6 m apart (trunks at (51, -87) and (51, -81)), side by side across the view: the one on the left is felled against the other
+    else if scene == 152 do pair_pose(land, seed, 51, 82, -84, 12)
     -- the steepest island slope found (a 6.6 m drop over 3 m at (-180, -200)) and a cavern
     -- the caves open on a snowy hill (its floor at 64 m under ground near 80 m, at (44, 78)):
     -- found by a scripted search of the island at seed 7
@@ -3926,7 +3960,7 @@ mod StrataViewer do
           let ey = int_to_float(land_height(land, bx, bz, seed)) +. 5.0
           (int_to_float(bx) +. 0.5, ey, int_to_float(bz) +. 0.5, int_to_float(d) *. 0.39269908, 0.0 -. Math.atan2(ey -. int_to_float(line), int_to_float(2 * rad + 8)))
       end
-    else overview_pose(land, seed) end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
+    else overview_pose(land, seed) end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
   end
 
   -- ── Timing the generator ─────────────────────────────────────────────────
