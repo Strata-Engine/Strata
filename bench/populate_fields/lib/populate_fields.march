@@ -485,6 +485,53 @@ mod PopulateFields do
     int_to_float(place_go(p, k, if mode == 6 do Strata.Chunk.uniform(0) else c end, g, t, reps, 0))
   end
 
+  -- MODE 25 to 29: what grows on surfaces, one place_with a call over chunk (0, 0, 0). 25 hang: ceilings at y 20 over
+  -- 300 columns, roots 2 to 9 long at 0.3 per square metre. 26 trunks (3 x 12 x 3, one a 10 m cell) and nothing on them;
+  -- 27 the same with four pads (2 x 2 x 1) on each: 27 minus 26 is attach. 28 climb: ivy of 24 blocks from 8 m cells over
+  -- blocks of ground 9 by 11 and 20 high, about 16 walks in reach. 29: the layers of 25, 27 and 28 where no rule passes
+  pfn wall_top(x : Int, z : Int) : Int do if ((x + 900) / 9 + (z + 1100) / 11) % 2 == 0 do 28 else 8 end end
+  pfn walls_go(c : Strata.Chunk.Chunk, i : Int) : Strata.Chunk.Chunk do
+    if i >= 32768 do c
+    else walls_go(if i / 1024 <= wall_top(i % 32, (i / 32) % 32) do Strata.Chunk.set_idx(c, i, 1) else c end, i + 1) end
+  end
+  pfn growth_mode(mode : Int, reps : Int) : Float do
+    let on = fn d -> Pb.rule(if mode == 29 do 0.0 else d end, Nil, Nil, Nil)
+    let trunk = Strata.Template.make(3, 12, 3, NativeArray.make_i32(108, 7), 1.0)
+    let pad = Strata.Template.make(2, 2, 1, NativeArray.make_i32(4, 9), 1.0)
+    let p0 = Pb.ground_solid(Pb.ground_ceilings(Pb.new()))
+    let p1 = Pb.shapes_templates(Pb.shapes_templates(Pb.shapes_blocks(Pb.shapes_blocks(p0, "root", [30]), "ivy", [40]), "trunk", [trunk]), "pad", [pad])
+    let hang = fn q -> Pb.layer_hang(q, "roots", "root", "root", on(0.3), 2, 9, 31)
+    let host = fn q -> Pb.layer_scatter(q, "trunks", "trunk", on(0.01), 10.0, 0.5, 5)
+    let moss = fn q -> Pb.layer_attach(q, "moss", "trunks", 0, "pad", 4, 4, 0.1, 0.9, 6)
+    let ivy = fn q -> Pb.layer_climb(q, "ivy", "ivy", on(0.0025), 8.0, 24, Pb.climb(0.6, 0.2, 0.4, 0.0), 33)
+    let q = if mode == 25 do hang(p1) else if mode == 26 do host(p1) else if mode == 27 do moss(host(p1)) else if mode == 28 do ivy(p1) else ivy(moss(host(hang(p1)))) end end end end
+    let f = match Pb.freeze(q) do
+      Err(m) -> panic(m)
+      Ok(v) -> v
+    end
+    let p = Strata.Populate.plan(f)
+    let m = Strata.Populate.plan_pad(p, 1.0)
+    let n = 32 + 2 * m
+    let walled = mode >= 28
+    let g0 = Strata.Populate.ground(0 - m, 0 - m, n, 1.0, 0, NativeArray.from_list_int(List.map(List.range(0, n * n), fn i -> if walled do wall_top(i % n - m, i / n - m) else 8 end)), NativeArray.make_int(n * n, -1))
+    let roofed = fn i -> i % n >= m && i % n < m + 30 && i / n >= m && i / n < m + 10
+    let cols = List.map(List.range(0, n * n), fn i -> if roofed(i) do [(20, 1), (8, 0)] else [(8, 0)] end)
+    let all = List.flat_map(cols, fn v -> v)
+    let g1 = Strata.Populate.with_surfaces(g0, NativeArray.from_list_int(List.map(cols, fn v -> List.length(v))), NativeArray.from_list_int(List.map(all, fn e -> match e do (y, _) -> y end)), NativeArray.from_list_int(List.map(all, fn e -> match e do (_, kind) -> kind end)))
+    let g = Strata.Populate.with_density(if walled do g0 else g1 end, fn (x, y, z) -> y <= wall_top(x, z))
+    -- mode 29 keeps surfaces, which a hang layer asks for
+    let gr = if mode == 29 do Strata.Populate.with_density(g1, fn (x, y, z) -> y <= wall_top(x, z)) else g end
+    let c = if walled do walls_go(Strata.Chunk.uniform(0), 0) else Strata.Chunk.fill_box(Strata.Chunk.uniform(0), 0, 0, 0, 31, 8, 31, 1) end
+    let t = Strata.Populate.fields_with(p, 5, gr)
+    let k = Strata.Coord.key(0, 0, 0)
+    let _ = if reps == 0 do
+      let out = Strata.Populate.place_with(p, 5, k, c, gr, t)
+      let laid = List.fold_left(List.range(0, 32768), 0, fn (acc, i) -> if Strata.Chunk.get_idx(out, i) > 1 do acc + 1 else acc end)
+      Authority.must(println("populate_fields: mode " ++ int_to_string(mode) ++ ": pad " ++ int_to_string(m) ++ ", " ++ int_to_string(laid) ++ " voxels written, problems " ++ int_to_string(List.length(Strata.Populate.place_problems(p, 5, k, gr, t)))))
+    else () end
+    int_to_float(place_go(p, k, c, gr, t, reps, 0))
+  end
+
   fn main() : Unit needs IO do
     let mode = Authority.must(Env.get_int("MODE", 1))
     let reps = Authority.must(Env.get_int("REPS", 1000))
@@ -492,7 +539,7 @@ mod PopulateFields do
     let g = ground()
     let a = random_go(NativeArray.make_f32(1024, 0.0), 3, 0.0, 100.0, 0)
     let b = random_go(NativeArray.make_f32(1024, 0.0), 4, 0.0, 1.0, 0)
-    let sum = if mode == 1 do fields_go(p, g, reps, 0.0) else if mode == 7 do two_mode(reps) else if mode == 12 do blit_mode(reps) else if mode >= 24 do pebbles_mode(reps) else if mode >= 21 do thick_mode(mode, reps) else if mode >= 18 do level_mode(mode, reps) else if mode >= 16 do shade_mode(mode, reps) else if mode >= 13 do site_mode(mode, reps) else if mode >= 8 do scatter_mode(mode, reps) else if mode >= 4 do place_mode(mode, reps) else curves_go(a, b, pts(), mode == 2, reps, 0.0) end end end end end end end end end end
+    let sum = if mode == 1 do fields_go(p, g, reps, 0.0) else if mode == 7 do two_mode(reps) else if mode == 12 do blit_mode(reps) else if mode >= 25 do growth_mode(mode, reps) else if mode >= 24 do pebbles_mode(reps) else if mode >= 21 do thick_mode(mode, reps) else if mode >= 18 do level_mode(mode, reps) else if mode >= 16 do shade_mode(mode, reps) else if mode >= 13 do site_mode(mode, reps) else if mode >= 8 do scatter_mode(mode, reps) else if mode >= 4 do place_mode(mode, reps) else curves_go(a, b, pts(), mode == 2, reps, 0.0) end end end end end end end end end end end
     Authority.must(println("populate_fields: mode " ++ int_to_string(mode) ++ " reps " ++ int_to_string(reps) ++ " checksum " ++ float_to_string(sum)))
   end
 end
