@@ -423,9 +423,9 @@ void main() {
             if (u.sun_color.w > 0.5) {
                 vec3 facing = sign(dot(n, toward_eye)) * n;
                 vec3 direction = mirror_dir(toward_eye, m, facing);
-                if (far || sky_reflection >= 1.0) mirror = sky_color(direction);
+                if (far_flat || sky_reflection >= 1.0) mirror = sky_color(direction);
                 else if (now) {
-                    mirror = reflected(at + facing * 0.02, direction, int(floor(at.y - 0.001)));
+                    mirror = far ? far_mirror(at + facing * float(1 << level), direction, level, 0.0) : reflected(at + facing * 0.02, direction, int(floor(at.y - 0.001)));
                     if (sky_reflection > 0.0) mirror = mix(mirror, sky_color(direction), sky_reflection);
                 } else mirror = old.rgb;
                 col = mix(col, mirror, share);
