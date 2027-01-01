@@ -117,6 +117,14 @@ When a saved type changes shape, raise `version` in `lib/saves.march`. Older
 files are then refused with a message. Kinds of soldier and building are kept
 as numbers, so add new ones at the end of their lists.
 
+## The title
+
+`lib/menu.march` is the title: a small map of its own, always the same, with the
+leviathan and sign chosen so far. It is raised after the first two frames and
+streams in while the buttons already work; a painted mound covers it until all
+of it is there. The war then gets a window of its own, so nothing of the title's
+land is left in it. `STRATA_MENU=1` with `STRATA_FRAMES` takes its picture.
+
 ## Peoples
 
 There are four peoples (`Leviathan.Culture`): Ashkar of the highlands, Ixim of

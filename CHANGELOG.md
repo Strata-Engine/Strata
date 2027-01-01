@@ -5,6 +5,11 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Leviathan's title is the game itself.** A leviathan stands over a village at
+first light and the view turns slowly about it, behind carved buttons. The
+leviathan and the sign you choose change there at once. Bridges have rails, and
+harpoons in flight look like harpoons.
+
 **Four peoples, four ages.** In Leviathan, Sumari now build arched reed halls and
 Oruk felt tents and log halls, and both have dress of their own. Every people's
 buildings grow richer through the Bronze, Iron and Powder Ages and keep their
