@@ -115,28 +115,33 @@ mod Leviathan.General do
   -- held back: one regiment in four of the foot, the one furthest from them, while it has not been needed
   pfn reserve(us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand), style : GnStyle) : List(Int) do
     let foot = List.filter(us, fn b -> List.member([0, 1, 8], role(b)))
-    if !style.gn_reserve || List.length(foot) < 3 do Nil
+    if !style.gn_reserve || List.length(foot) < 4 do Nil
     else
       let far = fn b -> List.fold_left(them, 1000.0, fn (m, o) -> Math.min_float(m, apart(b, o)))
-      List.take(ids(List.sort_by(foot, fn (a, b) -> match (far(a), far(b)) do (p, q) -> p > q || p == q && a.ab_id < b.ab_id end)), List.length(foot) / 4 + 1)
+      List.take(ids(List.sort_by(foot, fn (a, b) -> match (far(a), far(b)) do (p, q) -> p > q || p == q && a.ab_id < b.ab_id end)), Math.max_int(1, List.length(foot) / 4))
     end
   end
-  -- has the fight come to where a fresh regiment decides it: one of ours about to go, or one of theirs?
+  -- is it time for those held back? When most of the line is at it, so that they can come in at a side, or when someone is about to go
   pfn crisis(us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand)) : Bool do
-    List.any(us, fn b -> GnA.fighting(b) && (b.ab_mood >= 1 || GnA.flanked(b))) || List.any(them, fn b -> b.ab_mood >= 2)
+    let line = List.filter(us, fn b -> List.member([0, 1, 8], role(b)))
+    List.length(List.filter(line, fn b -> b.ab_busy > 0)) * 2 >= List.length(line)
+      || List.any(us, fn b -> GnA.fighting(b) && (b.ab_mood >= 1 || GnA.flanked(b))) || List.any(them, fn b -> b.ab_mood >= 2)
   end
-
   -- the shooters go first, and the rest wait behind them until they have had a quarter of a minute of it
   pfn skirmish(us : List(StrataArmy.Field.ArBand)) : Bool do
     let bows = List.filter(us, fn b -> role(b) == 2 || role(b) == 5)
     !List.is_empty(bows) && !List.any(bows, fn b -> b.ab_busy > 0 && b.ab_stood >= 15.0)
+  end
+  -- are they on their way in, and close?
+  pfn coming(us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand)) : Bool do
+    List.any(them, fn o -> GnA.busy(o) && List.member([0, 1, 3, 8], role(o)) && List.any(us, fn b -> apart(b, o) < 34.0))
   end
   pfn fought(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand), style : GnStyle, met : Bool) : StrataArmy.Field.ArField do
     match (middle(us), middle(them)) do ((mx, mz), (x, z)) ->
       let yaw = Math.atan2(x -. mx, z -. mz)
       let back = if met && crisis(us, them) do Nil else reserve(us, them, style) end
       let waits = style.gn_hold && !met
-      let shooting = !met && skirmish(us)
+      let shooting = !met && !coming(us, them) && skirmish(us)
       List.fold_left(us, f, fn (a, b) ->
         let r = role(b)
         -- at one that still stands, hand to hand or in reach: let it be
@@ -144,12 +149,41 @@ mod Leviathan.General do
           Some(o) -> b.ab_busy > 0 || apart(b, o) < 40.0 && GnA.busy(b)
           None -> false
         end
-        if set || b.ab_wheel > 0.0 || b.ab_back || !List.is_empty(b.ab_later) || r == 6 do led_on(a, w, b, us, r)
-        else if shooting && r != 2 && r != 5 && r != 4 do squared(a, b, them)
-        else if r == 3 || r == 8 && style.gn_flank && List.length(us) > 3 && on_wing(b, us, yaw) do (if style.gn_flank do (if waits && r == 8 do a else round(a, w, b, them, x, z, yaw) end) else straight(a, b, them, us) end)
-        else if List.member(back, b.ab_id) do squared(a, b, them)
+        -- riders on their way round are not to be caught from the side by theirs
+        let caught = r == 3 && b.ab_busy == 0 && List.any(them, fn o -> GnR.mounted(o.ab_kind) && o.ab_id != b.ab_foe && apart(b, o) < 60.0) && !List.any(them, fn o -> o.ab_id == b.ab_foe && GnR.mounted(o.ab_kind))
+        if set && !caught || b.ab_wheel > 0.0 || b.ab_back || !List.is_empty(b.ab_later) && !caught || r == 6 do led_on(a, w, b, us, r)
+        else if shooting && List.member([0, 1, 7, 8], r) do squared(a, b, them)
+        else if r == 3 || r == 8 && style.gn_flank && List.length(us) > 3 && on_wing(b, us, yaw) do (if style.gn_flank do (if waits && r == 8 do a else round(a, w, b, them, x, z, yaw) end) else straight(a, b, them, yaw) end)
+        else if List.member(back, b.ab_id) do close_up(squared(a, b, them), w, b, us, yaw)
+        else if met && List.member([0, 1, 8], r) && !busy_near(b) do hooked(a, w, b, them, us, yaw)
         else if waits && r != 2 && r != 5 && r != 4 do squared(a, b, them)
-        else straight(a, b, them, us) end end end end end)
+        else straight(a, b, them, yaw) end end end end end end)
+    end
+  end
+  pfn busy_near(b : StrataArmy.Field.ArBand) : Bool do b.ab_busy > 0 || b.ab_near < 15.0 end
+  -- held back, but no further than twenty metres behind the line
+  pfn close_up(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, b : StrataArmy.Field.ArBand, us : List(StrataArmy.Field.ArBand), yaw : Float) : StrataArmy.Field.ArField do
+    match List.filter(us, fn o -> o.ab_id != b.ab_id && List.member([0, 1, 8], role(o))) do
+      Nil -> f
+      line -> match middle(line) do (x, z) ->
+        let px = x -. 20.0 *. Math.sin(yaw)
+        let pz = z -. 20.0 *. Math.cos(yaw)
+        if (b.ab_mx -. x) *. Math.sin(yaw) +. (b.ab_mz -. z) *. Math.cos(yaw) > -30.0 || post_off(b, px, pz) < 10.0 do f else GnA.march(f, w, [GnA.post(b.ab_id, px, pz, yaw, 0)], false, false, false) end
+      end
+    end
+  end
+  -- fresh foot that comes late goes in at the side of someone a friend holds; with no one held, straight
+  pfn hooked(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, b : StrataArmy.Field.ArBand, them : List(StrataArmy.Field.ArBand), us : List(StrataArmy.Field.ArBand), yaw : Float) : StrataArmy.Field.ArField do
+    let held = List.filter(them, fn o -> !GnR.mounted(o.ab_kind) && o.ab_busy > 0 && (GnA.kind_of(f, o.ab_kind)).ak_shot <= 0.0 && apart(b, o) < 45.0 && List.any(us, fn u -> u.ab_foe == o.ab_id && u.ab_busy > 0))
+    match least(held, fn o -> apart(b, o)) do
+      None -> straight(f, b, them, yaw)
+      Some(o) ->
+        let across = (b.ab_mz -. o.ab_mz) *. Math.sin(o.ab_yaw) -. (b.ab_mx -. o.ab_mx) *. Math.cos(o.ab_yaw)
+        let turn = (if across >= 0.0 do 1.0 else -1.0 end) *. 15.0
+        match GnW.stand_near(w, GnW.walker(), o.ab_mx -. turn *. Math.cos(o.ab_yaw), o.ab_mz +. turn *. Math.sin(o.ab_yaw), 5.0) do
+          Some((x, z)) -> GnA.attack(GnA.march(formed_for(f, b, o), w, [GnA.post(b.ab_id, x, z, GnA.any_way(), 0)], false, false, false), [b.ab_id], o.ab_id, true)
+          None -> GnA.attack(f, [b.ab_id], o.ab_id, false)
+        end
     end
   end
   -- a leader keeps behind the middle of the foot, not in it
@@ -182,14 +216,18 @@ mod Leviathan.General do
   end
 
   -- at the one across from it; one a friend already holds is worth joining, and one whose kind it was made to fight is worth a walk
-  pfn straight(f : StrataArmy.Field.ArField, b : StrataArmy.Field.ArBand, them : List(StrataArmy.Field.ArBand), us : List(StrataArmy.Field.ArBand)) : StrataArmy.Field.ArField do
+  pfn straight(f : StrataArmy.Field.ArField, b : StrataArmy.Field.ArBand, them : List(StrataArmy.Field.ArBand), yaw : Float) : StrataArmy.Field.ArField do
     let k = GnA.kind_of(f, b.ab_kind)
     let shoots = k.ak_shot > 0.0
+    let rides = GnR.mounted(b.ab_kind)
     let cost = fn o ->
       let t = GnA.kind_of(f, o.ab_kind)
-      let at_it = List.length(List.filter(us, fn u -> u.ab_id != b.ab_id && u.ab_foe == o.ab_id))
-      apart(b, o) -. (StrataArmy.Kind.factor(k, t.ak_tags) -. 1.0) *. 14.0 +. (StrataArmy.Kind.factor(t, k.ak_tags) -. 1.0) *. (if shoots do 0.0 else 7.0 end)
-        +. (if shoots do 0.0 else if at_it == 1 do -3.0 else if at_it > 1 do 14.0 else 0.0 end end end)
+      let at_it = List.length(List.filter(f.af_bands, fn u -> u.ab_side == b.ab_side && u.ab_id != b.ab_id && u.ab_foe == o.ab_id && u.ab_mood < 3))
+      -- how far to the side of its own front it is; and foot does not run after riders
+      let aside = Math.abs((o.ab_mz -. b.ab_mz) *. Math.sin(yaw) -. (o.ab_mx -. b.ab_mx) *. Math.cos(yaw))
+      let chase = if !rides && !shoots && GnR.mounted(o.ab_kind) && apart(b, o) > 16.0 do 30.0 else 0.0 end
+      apart(b, o) +. aside *. (if shoots do 0.4 else 0.9 end) +. chase -. (StrataArmy.Kind.factor(k, t.ak_tags) -. 1.0) *. 14.0 +. (StrataArmy.Kind.factor(t, k.ak_tags) -. 1.0) *. (if shoots do 0.0 else 7.0 end)
+        +. (if shoots do 0.0 else if at_it == 1 do -3.0 else if at_it > 1 do 26.0 else 0.0 end end end)
     match least(them, cost) do
       Some(o) -> if b.ab_foe == o.ab_id do f else GnA.attack(formed_for(f, b, o), [b.ab_id], o.ab_id, false) end
       None -> f
@@ -204,13 +242,15 @@ mod Leviathan.General do
   -- round the side it is on, out of their sight for as long as may be, then in from behind: shooters and engines first, then those a friend holds, never points from the front
   pfn round(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, b : StrataArmy.Field.ArBand, them : List(StrataArmy.Field.ArBand), x : Float, z : Float, yaw : Float) : StrataArmy.Field.ArField do
     let soft = fn o -> apart(b, o) +. (if List.member([2, 4, 5, 7], role(o)) do -25.0 else if role(o) == 1 do 45.0 else if GnR.mounted(o.ab_kind) do 0.0 else if GnA.fighting(o) do 5.0 else 40.0 end end end end)
-    match least(them, soft) do
+    -- their riders are met head on, before they are among ours
+    let riders = List.filter(them, fn o -> GnR.mounted(o.ab_kind) && apart(b, o) < 75.0)
+    match (if List.is_empty(riders) do least(them, soft) else least(riders, fn o -> apart(b, o)) end) do
       None -> f
       Some(o) ->
         -- behind it already, or near enough that going round would show a flank
         let ahead = ((b.ab_mx -. o.ab_mx) *. Math.sin(o.ab_yaw) +. (b.ab_mz -. o.ab_mz) *. Math.cos(o.ab_yaw)) /. Math.max_float(0.5, apart(b, o))
         let f1 = formed_for(f, b, o)
-        if apart(b, o) < 24.0 || ahead < 0.35 || List.member([2, 4, 5, 7], role(o)) && apart(b, o) < 40.0 do GnA.attack(f1, [b.ab_id], o.ab_id, false)
+        if GnR.mounted(o.ab_kind) || apart(b, o) < 24.0 || ahead < 0.35 || List.member([2, 4, 5, 7], role(o)) && apart(b, o) < 40.0 do GnA.attack(f1, [b.ab_id], o.ab_id, false)
         else
           -- across is to the right of the way they face
           let across = (b.ab_mz -. z) *. Math.sin(yaw) -. (b.ab_mx -. x) *. Math.cos(yaw)

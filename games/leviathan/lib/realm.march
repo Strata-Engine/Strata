@@ -23,6 +23,7 @@ mod Leviathan.Realm do
   alias StrataWeather.Soil as RmD
   alias StrataWeather.Fire as RmF
   alias Leviathan.Skies as RmX
+  alias Leviathan.Terrain as RmE
   alias Leviathan.Loose as RmL
   alias Leviathan.Look as RmO
   alias StrataHand.Flight as RmH
@@ -211,10 +212,10 @@ mod Leviathan.Realm do
       None -> 0
     end
   end
-  doc "May a village train soldier kind [k]? Its god must know how, and a soldier of one people alone is trained only by them, from the Bronze age on."
+  doc "May a village train soldier kind [k]? Its god must know how, and a soldier of one people alone is trained only by them, in the age they know it."
   fn may_train(r : Realm, t : StrataTowns.TwTown, k : Int) : Bool do
     match RmU.whose(k) do
-      Some(who) -> people_of(r, t.tw_id) == who && era(r, t.tw_side) >= 1
+      Some(who) -> people_of(r, t.tw_id) == who && era(r, t.tw_side) >= RmU.since(k)
       None -> may_raise(r, t.tw_side, k)
     end
   end
@@ -232,6 +233,12 @@ mod Leviathan.Realm do
   fn say(r : Realm, g : Int, words : String) : Realm do if g != 0 do r else show(r, RsSay(g, words)) end end
 
   -- ── Commands ─────────────────────────────────────────────────────────────
+  doc "How many orders' worth of soldiers a side may have under arms: a few about its god, and the more for each village with a war yard."
+  fn room(r : Realm, side : Int) : Float do 4.0 +. 10.0 *. int_to_float(List.length(List.filter(towns_of(r, side), fn t -> StrataTowns.has_use(r.rm_towns, t.tw_id, 5)))) end
+  doc "How many it has, those ordered with them."
+  fn armed(r : Realm, side : Int) : Float do
+    List.fold_left(RmA.bands_of(r.rm_army, side), 0.0, fn (n, b) -> n +. int_to_float(b.ab_men) *. RmR.share(b.ab_kind)) +. int_to_float(List.fold_left(towns_of(r, side), 0, fn (n, t) -> n + List.length(t.tw_orders)))
+  end
   doc "A whole regiment of kind [k] ordered from a town, or as many files of it as the village can spare: the realm, and \"\" or why there is not one."
   fn muster(r : Realm, town : Int, k : Int) : (Realm, String) do
     let files = (RmA.kind_of(r.rm_army, k)).ak_body / RmR.file(k)
@@ -244,11 +251,15 @@ mod Leviathan.Realm do
   fn recruit(r : Realm, town : Int, k : Int) : (Realm, String) do
     match (StrataTowns.town(r.rm_towns, town), List.nth_opt(r.rm_army.af_kinds, k)) do
       (Some(t), Some(d)) ->
-        if !may_train(r, t, k) do (r, if Option.is_some(RmU.whose(k)) do "only its own people can be that, from the Bronze age on" else "your people must learn it first" end)
+        if !may_train(r, t, k) do (r, match RmU.whose(k) do
+          Some(w) -> if w == people_of(r, town) do "that is for a later age" else "only the " ++ (RmU.people(w)).cu_name ++ " can be that" end
+          None -> "your people must learn it first"
+        end)
         else if !StrataTowns.has_use(r.rm_towns, town, 5) do (r, t.tw_name ++ " has no war yard")
-        else match StrataTowns.order(r.rm_towns, town, k, fee(r, t.tw_side, RmR.good(d.ak_goods, "food")), fee(r, t.tw_side, RmR.good(d.ak_goods, "wood")), fee(r, t.tw_side, RmR.good(d.ak_goods, "ore")), d.ak_time) do
+        else if armed(r, t.tw_side) +. RmR.share(k) *. int_to_float(RmR.file(k)) > room(r, t.tw_side) do (r, "your war yards keep as many soldiers as they can; take another village, or give one a yard")
+        else match StrataTowns.order(r.rm_towns, town, k, fee(r, t.tw_side, RmR.good(d.ak_goods, "food")), fee(r, t.tw_side, RmR.good(d.ak_goods, "wood")), fee(r, t.tw_side, RmR.good(d.ak_goods, "ore")), d.ak_time *. RmU.training(people_of(r, town), k)) do
           (ts, ok) -> if ok do ({ r with rm_towns: ts }, "") else (r, t.tw_name ++ " cannot spare the goods or the people") end
-        end end end
+        end end end end
       _ -> (r, "no such town")
     end
   end
@@ -436,7 +447,8 @@ mod Leviathan.Realm do
 
   doc "Harm to everything within [rad] metres of (x, z) that is not god [g]'s: soldiers thrown [push] metres, people, buildings ([walls] times the harm) and leviathans."
   fn strike(r : Realm, g : Int, x : Float, z : Float, rad : Float, harm : Float, push : Float, walls : Float) : Realm do
-    let r1 = match RmA.blast(r.rm_army, x, z, rad, harm, push, fn u -> u.au_side != g) do (f, evs) -> army_events({ r with rm_army: f }, evs) end
+    let r00 = if rad < 4.0 || harm < 50.0 do r else show(r, RsMoment(6, x, z, Math.min_float(1.0, 0.3 +. rad *. 0.03 +. harm *. 0.0016))) end
+    let r1 = match RmA.blast(r00.rm_army, x, z, rad, harm, push, fn u -> u.au_side != g) do (f, evs) -> army_events({ r00 with rm_army: f }, evs) end
     -- what falls from the sky frightens those it misses
     let r1b = { r1 with rm_army: RmA.stir(r1.rm_army, x, z, rad +. 8.0, 0.0 -. Math.min_float(18.0, harm *. 0.12), fn b -> foes(g, b.ab_side)) }
     let near_ = List.filter(r1.rm_towns.ts_towns, fn t -> t.tw_side != g && hypot(t.tw_x -. x, t.tw_z -. z) < rad +. 90.0)
@@ -485,12 +497,21 @@ mod Leviathan.Realm do
     -- villages, two ticks at a time, every other tick
     let r1 = if r.rm_tick % 2 == 0 do step_towns(r, dt *. 2.0) else r end
     let r2 = step_army(r1, dt)
-    let r3 = List.fold_left(List.map(r2.rm_minds, fn c -> c.cr_side), r2, fn (a, g) -> step_beast(a, g, dt))
+    let r2b = if r.rm_tick % 10 == 3 do hemmed(r2) else r2 end
+    let r3 = List.fold_left(List.map(r2b.rm_minds, fn c -> c.cr_side), r2b, fn (a, g) -> step_beast(a, g, dt))
     let r4 = step_balls(step_due(r3, dt), dt)
     -- the weather has its second half way between the others'
     if r.rm_tick % 10 == 5 do step_weather(r4, 1.0) else if r.rm_tick % 10 == 0 do judge(holds(step_faith(hazards(towers(r4)), 1.0), 1.0)) else r4 end end
   end
 
+  -- a leviathan with a crowd of spears and shields all round it cannot get away as it likes
+  pfn hemmed(r : Realm) : Realm do
+    { r with rm_minds: List.map(r.rm_minds, fn c ->
+      if RmC.down(c) do c
+      else match List.length(List.filter(r.rm_army.af_units, fn u -> foes(u.au_side, c.cr_side) && hypot(u.au_x -. c.cr_x, u.au_z -. c.cr_z) < RmC.reach(c) +. 4.0)) do
+        n -> if n < 10 do c else RmC.snare(c, Math.min_float(0.35, 0.012 *. int_to_float(n))) end
+      end end) }
+  end
   pfn step_towns(r : Realm, dt : Float) : Realm do
     match StrataTowns.step(r.rm_towns, r.rm_land, r.rm_ways, r.rm_nodes, 0, 1, fn (side, w) -> unlocked(r, side, w), fn t -> perks(r, t), dt) do
       (ts, evs) -> town_events({ r with rm_towns: ts }, evs)
@@ -531,7 +552,14 @@ mod Leviathan.Realm do
   end
   pfn step_army(r : Realm, dt : Float) : Realm do
     if List.is_empty(r.rm_army.af_units) && List.is_empty(r.rm_army.af_shots) do r
-    else match RmA.step_suited(r.rm_army, r.rm_ways, scene(r), foes, fn (k, x, z) -> RmX.suited(k, r.rm_sky, r.rm_soil, x, z), dt) do (f, evs) -> army_events({ r with rm_army: f }, evs) end end
+    else match RmA.step_suited(r.rm_army, r.rm_ways, scene(r), foes, fn (k, b) -> ground(r, k, b), dt) do (f, evs) -> army_events({ r with rm_army: f }, evs) end end
+  end
+  -- a regiment's kind where it stands: the weather, the woods, the height, the wet, and what its people make of them
+  pfn ground(r : Realm, k : StrataArmy.Kind.ArKind, b : StrataArmy.Field.ArBand) : StrataArmy.Kind.ArKind do
+    let x = b.ab_x
+    let z = b.ab_z
+    let soft = Math.max_float(if RmE.ford(r.rm_ways, x, z) do 0.7 else 0.0 end, StrataWeather.Soil.mud(StrataWeather.Soil.wet(r.rm_soil, x, z)))
+    RmE.suited(RmX.suited(k, b.ab_kind, r.rm_sky, x, z), b.ab_kind, b.ab_breed, RmE.woods(r.rm_nodes, x, z), RmE.high(r.rm_ways, x, z), soft)
   end
   doc "What an army is among: what it may fight, what gives it heart or dread (shrines and leviathans; leaders are the army's own matter), and the villages its broken regiments run home to."
   fn scene(r : Realm) : StrataArmy.Field.ArScene do
@@ -548,7 +576,33 @@ mod Leviathan.Realm do
     List.append(beasts, List.append(folk, places))
   end
   -- who did it may be told apart by id alone
-  pfn army_events(r : Realm, evs : List(StrataArmy.Field.ArEvent)) : Realm do List.fold_left(evs, r, fn (a, e) -> army_event(a, RmA.event_parts(e))) end
+  pfn army_events(r : Realm, evs : List(StrataArmy.Field.ArEvent)) : Realm do
+    if List.is_empty(evs) do r
+    else
+      let es = List.map(evs, fn e -> RmA.event_parts(e))
+      moments(List.fold_left(es, r, fn (a, e) -> army_event(a, e)), es)
+    end
+  end
+  -- what many men did in one step, told once for each regiment: charges that went home, and volleys
+  pfn less(a : Int) do fn b -> a < b end
+  pfn moments(r : Realm, es : List((Int, Int, Float, Float, Float, Int, Int))) : Realm do
+    let add = fn (m, id, by_, x, z) -> match Map.get(m, id, less) do
+      Some((n, _, _)) -> Map.insert(m, id, (n +. by_, x, z), less)
+      None -> Map.insert(m, id, (by_, x, z), less)
+    end
+    let shot = fn k -> (RmA.kind_of(r.rm_army, k)).ak_shot > 0.0
+    let all = List.fold_left(es, Map.empty(), fn (m, e) -> match e do
+      (6, id, hard, x, z, _, _) -> add(m, id, hard, x, z)
+      (2, id, _, _, _, k, _) -> if !shot(k) do m else match RmA.unit(r.rm_army, id) do
+        Some(u) -> add(m, 0 - u.au_band, 1.0, u.au_x, u.au_z)
+        None -> m
+      end end
+      _ -> m
+    end)
+    Map.fold(all, r, fn (a, id, v) -> match v do (n, x, z) ->
+      if id > 0 do (if n >= 2.0 do show(a, RsMoment(0, x, z, Math.min_float(1.0, 0.25 +. n *. 0.06))) else a end)
+      else if n >= 7.0 do show(a, RsMoment(5, x, z, Math.min_float(0.5, 0.1 +. n *. 0.02))) else a end end end)
+  end
   pfn army_event(r : Realm, e : (Int, Int, Float, Float, Float, Int, Int)) : Realm do
     match e do
       (0, id, harm0, _, _, from, side) ->
@@ -561,6 +615,10 @@ mod Leviathan.Realm do
         if id >= 1000000 do (if Option.is_some(StrataTowns.place(r.rm_towns, id)) do wreck(r, id, harm) else match StrataTowns.hurt(r.rm_towns, id, harm) do (ts, v) -> town_events({ r with rm_towns: ts }, v) end end)
         else if id >= 900000 do snared(wound(r, id - 900000, harm), id - 900000, kind)
         else r end end
+      (1, _, _, x, z, 16, side) ->
+        let left = List.any(r.rm_army.af_units, fn u -> u.au_kind == 16 && u.au_side == side && hypot(u.au_x -. x, u.au_z -. z) < 30.0)
+        let r1 = show(r, RsBurst(1, x, z, 1.0))
+        if left do r1 else show(say(r1, side, "Your captain has fallen."), RsMoment(2, x, z, 0.8)) end
       (1, _, _, x, z, _, _) -> show(r, RsBurst(1, x, z, 1.0))
       (2, id, _, x, z, kind, _) -> if (RmA.kind_of(r.rm_army, kind)).ak_shot <= 0.0 do r else match RmA.unit(r.rm_army, id) do
         Some(u) -> show(r, RsShot(kind, u.au_x, u.au_z, x, z))
@@ -568,13 +626,26 @@ mod Leviathan.Realm do
       end end
       (3, kind, rad, x, z, _, _) ->
         if kind == 7 do show(dent(r, x, z, 2.0, 0.8), RsBurst(3, x, z, rad)) else if rad > 0.0 do show(r, RsBurst(2, x, z, rad)) else r end end
+      (5, id, _, x, z, 3, side) -> fled(r, id, x, z, side)
       (5, id, _, _, _, mood, 0) -> match RmA.band(r.rm_army, id) do
         Some(b) -> let who = "Your " ++ plural((RmA.kind_of(r.rm_army, b.ab_kind)).ak_name)
-          say(r, 0, if mood == 3 do who ++ " break and run." else who ++ " rally." end)
+          say(r, 0, who ++ " rally.")
         None -> r
       end
       _ -> r
     end
+  end
+  -- a regiment breaks; when most of those of its side about it run too, the army does
+  pfn fled(r : Realm, id : Int, x : Float, z : Float, side : Int) : Realm do
+    let about_ = List.filter(r.rm_army.af_bands, fn b -> b.ab_side == side && hypot(b.ab_mx -. x, b.ab_mz -. z) < 90.0)
+    let running = List.length(List.filter(about_, fn b -> RmA.broken(b)))
+    let men = List.fold_left(about_, 0, fn (n, b) -> n + b.ab_full)
+    let r1 = match RmA.band(r.rm_army, id) do
+      Some(b) -> show(say(r, side, "Your " ++ plural((RmA.kind_of(r.rm_army, b.ab_kind)).ak_name) ++ " break and run."), RsMoment(1, x, z, Math.min_float(0.9, 0.3 +. 0.02 *. int_to_float(b.ab_full))))
+      None -> r
+    end
+    -- once, by the one that tips it over
+    if running >= 3 && running * 10 >= List.length(about_) * 6 && (running - 1) * 10 < List.length(about_) * 6 do show(r1, RsMoment(7, x, z, Math.min_float(1.0, 0.5 +. 0.004 *. int_to_float(men)))) else r1 end
   end
   doc "A soldier's name for many of them."
   fn plural(name : String) : String do
@@ -700,7 +771,10 @@ mod Leviathan.Realm do
         let new_ = r.rm_army.af_next
         match (at, parade(r, w, p)) do ((x, z), (px, pz, yaw)) ->
           let r1 = List.fold_left(List.range(0, RmR.file(k)), deed(r, side, [(0, 0.5)]), fn (a, i) -> { a with rm_next: a.rm_next + 1, rm_army: RmA.raise_at(a.rm_army, a.rm_next, k, side, x +. int_to_float(i % 3 - 1) *. 1.2, z +. int_to_float(i / 3) *. 1.2, t, (px, pz), yaw) })
-          if r1.rm_army.af_next > new_ && RmR.harries(k) do { r1 with rm_army: RmA.stance(r1.rm_army, [new_], 3) } else r1 end
+          if r1.rm_army.af_next == new_ do r1
+          else
+            let f = RmA.bred(r1.rm_army, [new_], people_of(r, t))
+            { r1 with rm_army: if RmR.harries(k) do RmA.stance(f, [new_], 3) else f end } end
         end
       _ -> r
     end
@@ -1015,7 +1089,7 @@ mod Leviathan.Realm do
         if d == 9 do show(wound(r, id - 900000, harm), RsBurst(7, c.cr_x, c.cr_z, 2.0))
         else if d == 8 do match RmA.unit(r.rm_army, id) do
           -- a blow sweeps all who stand near
-          Some(u) -> show(match RmA.blast(r.rm_army, u.au_x, u.au_z, 2.6 +. 2.4 *. c.cr_size, harm, 5.0, fn o -> o.au_side != g) do (f, v) -> army_events({ r with rm_army: f }, v) end, RsBurst(7, u.au_x, u.au_z, 2.0))
+          Some(u) -> show(match RmA.blast(r.rm_army, u.au_x, u.au_z, 2.6 +. 2.4 *. c.cr_size, harm, 5.0, fn o -> o.au_side != g) do (f, v) -> army_events({ mauled(r, c, u.au_x, u.au_z) with rm_army: f }, v) end, RsBurst(7, u.au_x, u.au_z, 2.0))
           None -> r
         end
         else match StrataTowns.place(r.rm_towns, id) do
@@ -1036,7 +1110,7 @@ mod Leviathan.Realm do
       (6, _, _, _, _) ->
         -- its own soldiers lose heart to see it, and the others take it
         let seen_ = RmA.stir(RmA.stir(r.rm_army, c.cr_x, c.cr_z, 50.0, -14.0, fn b -> b.ab_side == g), c.cr_x, c.cr_z, 50.0, 10.0, fn b -> foes(g, b.ab_side))
-        quip(show({ r with rm_army: seen_ }, RsSay(g, (if g == 0 do "Your leviathan" else RmR.god_name(g) ++ "'s leviathan" end) ++ " is beaten.")), if g == 0 do worst(r) else g end, if g == 0 do 3 else 2 end)
+        quip(show(show({ r with rm_army: seen_ }, RsMoment(3, c.cr_x, c.cr_z, 0.6 +. 0.4 *. c.cr_size)), RsSay(g, (if g == 0 do "Your leviathan" else RmR.god_name(g) ++ "'s leviathan" end) ++ " is beaten.")), if g == 0 do worst(r) else g end, if g == 0 do 3 else 2 end)
       (7, _, _, _, _) -> say(r, g, "Your leviathan gets up.")
       (8, _, _, _, _) -> say(r, g, "Your leviathan pays you no heed.")
       (9, _, _, _, 11) -> if g == 0 do show(r, RsSay(0, "Your leviathan has learnt to swim. No river will stop it now.")) else r end
@@ -1047,6 +1121,11 @@ mod Leviathan.Realm do
       end
       _ -> r
     end
+  end
+  -- three or more struck at once is a hole in a line
+  pfn mauled(r : Realm, c : StrataCreature.Mind.CrMind, x : Float, z : Float) : Realm do
+    let n = List.length(List.filter(r.rm_army.af_units, fn u -> u.au_side != c.cr_side && hypot(u.au_x -. x, u.au_z -. z) < 2.6 +. 2.4 *. c.cr_size))
+    if n < 3 do r else show(r, RsMoment(4, x, z, Math.min_float(1.0, 0.35 +. 0.05 *. int_to_float(n) +. 0.2 *. c.cr_size))) end
   end
   pfn nearest_own(r : Realm, g : Int, x : Float, z : Float) : Option(Int) do
     Option.map(List.fold_left(towns_of(r, g), None, fn (b, t) -> match b do
