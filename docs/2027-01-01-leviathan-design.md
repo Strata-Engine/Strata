@@ -205,6 +205,8 @@ Enter goes down to the nearest one (`Leviathan.Fight`), and Enter again leaves.
 - **Over the field** are both armies' men and morale, and how the strength is
   shared. An army's morale is its regiments' nerve, man for man. Those who run
   count as nothing. Enemies you cannot see are not counted.
+- **Attacks** are shown by corners on the ground about the enemy, and by a thin arc
+  one can see through, from each regiment picked to the one it is to attack.
 - **Under it** is a card for each regiment: men, the one thing that matters most
   now, and bars for nerve, breath and supplies. A click picks it, Shift adds it,
   a second click goes to it. The orders are over the cards.
