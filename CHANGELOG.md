@@ -5,6 +5,16 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Other gods to deal with.** `strata_accord` is a new plugin. It keeps what sides
+and places think of each other, offers, alliances and truces, leagues, trade
+routes and travellers on foot, and characters with aims. In Leviathan villages
+trade, and belief goes both ways along the road. Missionaries carry it one way.
+Gods can be allies, and allies can win together. Each rival has a character, and
+an aim that is never told but shows in what it does. On a large map with three
+rivals or more there are junior gods with one village each, and three allied gods
+can become a pantheon. I opens the panel for all of it. `StrataFaith.tell` and
+`StrataTowns.send_off` are new. Saves from before are refused (version 16).
+
 **Seats of power.** `strata_seats` is a new plugin. It finds the peaks, river
 banks, capes, woods and hollows of a land, and keeps the strength of a holy place
 that is only as strong as its stones and the land it stands on. In Leviathan a

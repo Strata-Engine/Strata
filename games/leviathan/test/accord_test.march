@@ -1,0 +1,356 @@
+-- Trade, missionaries, alliances, and what the gods hold against each other.
+mod Leviathan.Test.Accord do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias Leviathan.Realm as AtM
+  alias Leviathan.Envoys as AtE
+  alias Leviathan.Pacts as AtP
+  alias StrataAccord.Bonds as AtB
+  alias StrataAccord.Roads as AtR
+  alias StrataAccord.Tempers as AtT
+  alias Leviathan.Natures as AtN
+
+  -- three gods on a small map, nobody's leviathan about
+  pfn land() : Leviathan.Realm.Realm do { AtM.make(7, 256.0, 2, 0) with rm_minds: Nil } end
+  pfn road(r : Leviathan.Realm.Realm, n : Int) : Leviathan.Realm.Realm do if n <= 0 do r else road(Tuple.first(AtM.take_shows(AtE.step(AtM.step(r)))), n - 1) end end
+  pfn belief(r : Leviathan.Realm.Realm, t : Int, g : Int) : Float do
+    match StrataFaith.town_of(r.rm_faith, t) do
+      Some(f) -> StrataFaith.belief(f, g)
+      None -> 0.0
+    end
+  end
+  pfn home(r : Leviathan.Realm.Realm, g : Int) : StrataTowns.TwTown do
+    match AtM.towns_of(r, g) do
+      Cons(t, _) -> t
+      Nil -> panic("no village")
+    end
+  end
+  -- the village of none that [g]'s people can walk to and trade with
+  pfn free_one(r : Leviathan.Realm.Realm, g : Int) : (Leviathan.Realm.Realm, Int) do
+    let from = (home(r, g)).tw_id
+    match List.find(AtM.towns_of(r, -1), fn t -> Tuple.second(AtE.trade(r, from, t.tw_id)) == "") do
+      Some(t) -> (Tuple.first(AtE.trade(r, from, t.tw_id)), t.tw_id)
+      None -> panic("nobody to trade with")
+    end
+  end
+  pfn where(r : Leviathan.Realm.Realm) : String do String.join(List.map(r.rm_roads.ky_walkers, fn w -> float_to_string(w.kw_x) ++ "," ++ float_to_string(w.kw_z)), " ") end
+  pfn men(r : Leviathan.Realm.Realm, side : Int, n : Int, x : Float, z : Float) : Leviathan.Realm.Realm do
+    List.fold_left(List.range(0, n), r, fn (a, i) -> { a with rm_next: a.rm_next + 1, rm_army: StrataArmy.Field.raise_at(a.rm_army, a.rm_next, 0, side, x +. int_to_float(i % 4), z +. int_to_float(i / 4), (home(r, side)).tw_id, (x, z), 0.0) })
+  end
+  pfn bond(r : Leviathan.Realm.Realm, a : Int, b : Int) : Float do AtB.between(r.rm_bonds, a, b) end
+
+  describe "trade" do
+    test "a trader walks there and back, and each village hears of the other's god" do
+      let r0 = land()
+      let a = (home(r0, 0)).tw_id
+      let b = (home(r0, 1)).tw_id
+      let way = [((home(r0, 0)).tw_x, (home(r0, 0)).tw_z +. 9.0), ((home(r0, 0)).tw_x +. 9.0, (home(r0, 0)).tw_z +. 9.0)]
+      -- a route laid by hand, so that the test does not turn on the map
+      let r1 = { r0 with rm_roads: AtR.open_(r0.rm_roads, a, b, 0, way, 0.0) }
+      let w = Tuple.first(AtR.set_out(r1.rm_roads, 0, 0, a, b, (match AtR.route_between(r1.rm_roads, a, b) do
+        Some(q) -> q.kr_id
+        None -> -1
+      end), way, (1, 20.0), 0, 900.0, 40.0))
+      let r2 = road({ r1 with rm_roads: w }, 60)
+      let _ = Test.assert_true(belief(r2, b, 0) > 5.0, "they hear of yours")
+      let r3 = road(r2, 120)
+      let _ = Test.assert_true(belief(r3, a, 1) > 5.0, "yours hear of theirs")
+      Test.assert_true(bond(r3, 0, 1) > 0.0 && AtB.of_place(r3.rm_bonds, b, 0) > 0.0 && AtB.of_place(r3.rm_bonds, a, 1) > 0.0, "and all think the better of it")
+    end
+    test "the stronger faith is heard more of" do
+      let _ = Test.assert_true(AtP.talk(90.0, 1.0) > 2.0 *. AtP.talk(30.0, 1.0), "in proportion")
+      Test.assert_true(AtP.talk(0.0, 1.0) == 0.0, "nothing from no belief")
+    end
+    test "real traders carry goods between villages, and a route ends when a village has had enough of a god" do
+      match free_one(land(), 0) do (r1, t) ->
+        let a = (home(r1, 0)).tw_id
+        let r2 = { r1 with rm_towns: StrataTowns.give(r1.rm_towns, a, 0.0, 400.0, 0.0) }
+        let r3 = road(r2, 60)
+        let _ = Test.assert_true(List.any(r3.rm_roads.ky_walkers, fn w -> w.kw_what == 0 && Tuple.second(w.kw_load) > 5.0), "on the road with a load")
+        let r4 = road(r3, 1600)
+        let _ = Test.assert_true(List.any(r4.rm_roads.ky_routes, fn q -> q.kr_trips >= 1), "and home again")
+        let _ = Test.assert_true(belief(r4, t, 0) > 5.0, "your god is spoken of")
+        let r5 = road({ r4 with rm_bonds: AtB.touch(r4.rm_bonds, t, 0, -90.0) }, 20)
+        Test.assert_eq(0, List.length(r5.rm_roads.ky_routes), "closed") end
+    end
+    test "a trader killed is robbed, and it is held against who did it" do
+      let r0 = land()
+      let a = home(r0, 0)
+      let way = [(a.tw_x +. 30.0, a.tw_z), (a.tw_x +. 90.0, a.tw_z)]
+      let r1 = { r0 with rm_roads: Tuple.first(AtR.set_out(r0.rm_roads, 0, 0, a.tw_id, (home(r0, 1)).tw_id, -1, way, (1, 25.0), 0, 900.0, 40.0)) }
+      let r2 = AtM.strike(r1, 1, a.tw_x +. 30.0, a.tw_z, 3.0, 90.0, 0.0, 0.0)
+      let _ = Test.assert_eq(0, List.length(r2.rm_roads.ky_walkers), "dead")
+      let _ = Test.assert_true((home(r2, 1)).tw_wood > (home(r1, 1)).tw_wood +. 20.0, "robbed")
+      Test.assert_true(bond(r2, 0, 1) < 0.0 && AtB.of_place(r2.rm_bonds, a.tw_id, 1) < 0.0, "remembered")
+    end
+  end
+
+  describe "missionaries" do
+    test "one is paid for, and only the village preached to is moved" do
+      let r0 = land()
+      let a = home(r0, 0)
+      let r1 = { r0 with rm_faith: StrataFaith.give(r0.rm_faith, a.tw_id, 200.0) }
+      match List.find(AtM.towns_of(r1, -1), fn t -> Tuple.second(AtE.mission(r1, 0, a.tw_id, t.tw_id)) == "") do
+        None -> Test.assert_true(false, "nowhere to go")
+        Some(t) ->
+          let r2 = Tuple.first(AtE.mission(r1, 0, a.tw_id, t.tw_id))
+          let _ = Test.assert_true(AtM.purse(r2, 0, "faith") < AtM.purse(r1, 0, "faith") -. 50.0, "faith")
+          let _ = Test.assert_eq(StrataTowns.people(a) - 1, StrataTowns.people(home(r2, 0)), "and one of the people")
+          let before = belief(r2, a.tw_id, 1)
+          let r3 = road(r2, 2400)
+          let _ = Test.assert_true(belief(r3, t.tw_id, 0) > 15.0 || AtM.side_of_town(r3, t.tw_id) == 0, "they believe")
+          Test.assert_true(belief(r3, a.tw_id, 1) <= before, "and yours hear nothing")
+      end
+    end
+    test "they are heard, driven out or killed by what is thought of their god" do
+      Test.assert_eq("0 1 2", String.join(List.map([0.0, -40.0, -80.0], fn v -> int_to_string(AtP.reception(v, 0.5))), " "), "by regard")
+    end
+    test "preaching among a god's people is held against the preacher's" do
+      let r0 = land()
+      let r1 = { r0 with rm_bonds: AtP.done(r0.rm_bonds, 12, 0, (home(r0, 1)).tw_id, 1) }
+      Test.assert_true(bond(r1, 0, 1) < -3.0, "down")
+    end
+  end
+
+  describe "relations" do
+    test "harm is remembered by the village and its god, and a village listens by what it thinks" do
+      let r0 = land()
+      let t = home(r0, 1)
+      let r1 = AtM.strike(r0, 0, t.tw_x, t.tw_z, 30.0, 500.0, 0.0, 1.0)
+      let _ = Test.assert_true(bond(r1, 0, 1) < -5.0, "its god")
+      let b = AtB.touch(AtB.touch(AtB.start(), 1, 0, -80.0), 2, 0, 80.0)
+      let _ = Test.assert_true(AtP.ear(b, 1, -1, 0) < 0.7 && AtP.ear(b, 2, -1, 0) > 1.3 && AtP.ear(b, 3, -1, 0) == 1.0, "ears")
+      Test.assert_true(!AtP.trades(b, 1, -1, 0, false) && AtP.trades(b, 2, -1, 0, false), "trade")
+    end
+    test "a gift is given, once in a while" do
+      let r0 = land()
+      let r1 = { r0 with rm_towns: StrataTowns.give(r0.rm_towns, (home(r0, 0)).tw_id, 200.0, 200.0, 0.0) }
+      match AtE.gift(r1, 0, 1) do (r2, why) ->
+        let _ = Test.assert_eq("", why, "given")
+        let _ = Test.assert_true(bond(r2, 0, 1) > 10.0, "thanked")
+        Test.assert_true(AtE.gift_bars(r2, 0, 1) != "", "not twice") end
+    end
+  end
+
+  describe "alliances" do
+    test "allies do not harm each other" do
+      let r0 = land()
+      let t = home(r0, 1)
+      let r1 = AtE.allied(r0, 0, 1)
+      let _ = Test.assert_true(AtM.foes(r0, 0, 1) && !AtM.foes(r1, 0, 1) && AtM.foes(r1, 0, 2), "foes")
+      let r2 = AtM.strike(men(r1, 1, 8, t.tw_x +. 20.0, t.tw_z), 0, t.tw_x, t.tw_z, 30.0, 500.0, 0.0, 1.0)
+      let _ = Test.assert_eq(StrataTowns.people(t), StrataTowns.people(home(r2, 1)), "the people")
+      let _ = Test.assert_eq(8, List.length(r2.rm_army.af_units), "the soldiers")
+      -- and eight of yours at the store do not take it
+      let r3 = road(men(r1, 0, 12, t.tw_x +. 9.0, t.tw_z), 50)
+      let _ = Test.assert_true(List.is_empty(r3.rm_holds), "not held")
+      let r4 = road(men(r0, 0, 12, t.tw_x +. 9.0, t.tw_z), 50)
+      Test.assert_true(!List.is_empty(r4.rm_holds), "as it is without the alliance")
+    end
+    test "a broken one costs the breaker with everyone, and a truce comes first" do
+      let r0 = AtE.allied(land(), 0, 1)
+      match AtE.break_pact(r0, 0, 1) do (r1, why) ->
+        let _ = Test.assert_eq("", why, "broken")
+        let _ = Test.assert_true(bond(r1, 0, 1) < -30.0 && bond(r1, 0, 2) < -10.0 && AtB.of_place(r1.rm_bonds, (home(r1, 2)).tw_id, 0) < -10.0, "the cost")
+        let _ = Test.assert_true(!AtM.foes(r1, 0, 1), "the truce")
+        Test.assert_true(AtM.foes(road(r1, 230), 0, 1) && AtE.ally_bars(r1, 0, 1) != "", "and its end") end
+    end
+    test "a rival answers by how it gets on with you" do
+      let r0 = Tuple.first(AtE.offer_pact(land(), 0, 1))
+      let cold = Leviathan.Diplomat.turn(r0, 1)
+      let _ = Test.assert_true(!AtB.allied(cold.rm_bonds, 0, 1) && List.is_empty(AtB.offers_to(cold.rm_bonds, 1)), "a stranger is refused")
+      let warm = Leviathan.Diplomat.turn({ r0 with rm_bonds: AtB.stir(r0.rm_bonds, 0, 1, 60.0) }, 1)
+      Test.assert_true(AtB.allied(warm.rm_bonds, 0, 1), "a friend is not")
+    end
+    test "the last two standing win together when they are allies, and go on with the war when they are not" do
+      let r0 = land()
+      let gone = fn r -> { r with rm_gods: List.map(r.rm_gods, fn g -> if g.go_id == 2 do { g with go_out: true } else g end), rm_towns: { r.rm_towns with ts_towns: List.map(r.rm_towns.ts_towns, fn t -> if t.tw_side == 2 do { t with tw_side: -1 } else t end) } }
+      let _ = Test.assert_eq(-2, (road(gone(r0), 12)).rm_won, "war goes on")
+      let won = road(gone(AtE.allied(r0, 0, 1)), 12)
+      Test.assert_eq("0 0,1", int_to_string(won.rm_won) ++ " " ++ String.join(List.map(AtM.victors(won), fn g -> int_to_string(g)), ","), "won by both")
+    end
+  end
+
+  -- a large map with three rivals: gods 0 to 3, and junior gods 4 and 5
+  pfn wide() : Leviathan.Realm.Realm do { AtM.make(3, 448.0, 3, 0) with rm_minds: Nil } end
+  pfn like(r : Leviathan.Realm.Realm, g : Int, k : Int) : Leviathan.Realm.Realm do { r with rm_gods: List.map(r.rm_gods, fn o -> if o.go_id == g do { o with go_nature: k } else o end) } end
+  pfn after_(r : Leviathan.Realm.Realm, g : Int, what : Int, on_ : Int) : Leviathan.Realm.Realm do { r with rm_aims: AtT.set_on(r.rm_aims, g, what, on_) } end
+  -- seconds of what goes on between gods, without the war
+  pfn talks(r : Leviathan.Realm.Realm, n : Int) : Leviathan.Realm.Realm do if n <= 0 do r else talks(AtE.step({ r with rm_tick: r.rm_tick + 10, rm_time: r.rm_time +. 1.0 }), n - 1) end end
+  pfn calm(r : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do { r with rm_tick: 7 } end
+  pfn leagued(r : Leviathan.Realm.Realm) : String do match r.rm_league do
+    Some(l) -> String.join(List.map(List.sort_by(l.kl_sides, fn (a, b) -> a <= b), fn g -> int_to_string(g)), "+")
+    None -> "none"
+  end end
+  pfn lost(r : Leviathan.Realm.Realm, g : Int) : Leviathan.Realm.Realm do { r with rm_gods: List.map(r.rm_gods, fn o -> if o.go_id == g do { o with go_out: true } else o end), rm_towns: { r.rm_towns with ts_towns: List.map(r.rm_towns.ts_towns, fn t -> if t.tw_side == g do { t with tw_side: -1 } else t end) }, rm_bonds: AtB.gone(r.rm_bonds, g) } end
+
+  describe "characters and aims" do
+    test "no two gods on a map are alike, on any seed" do
+      Test.assert_true(List.all(List.range(1, 60), fn seed -> match List.map(List.range(1, 8), fn g -> AtP.character(g, seed)) do ks -> List.all(ks, fn k -> k >= 0 && k < 9 && List.length(List.filter(ks, fn o -> o == k)) == 1) end), "dealt once each")
+    end
+    test "two rivals in the same place do different things" do
+      let r0 = { land() with rm_bonds: AtB.stir(AtB.start(), 0, 1, 20.0) }
+      let asked = Tuple.first(AtE.offer_pact(r0, 0, 1))
+      let kind_ = Leviathan.Diplomat.turn(like(asked, 1, 7), 1)
+      let shy = Leviathan.Diplomat.turn(like(asked, 1, 8), 1)
+      let _ = Test.assert_true(AtB.allied(kind_.rm_bonds, 0, 1) && !AtB.allied(shy.rm_bonds, 0, 1), "one says yes, one says no")
+      let sour = { AtE.allied(land(), 0, 1) with rm_bonds: AtB.stir((AtE.allied(land(), 0, 1)).rm_bonds, 0, 1, -30.0) }
+      let true_ = Leviathan.Diplomat.turn(like(sour, 1, 3), 1)
+      let false_ = Leviathan.Diplomat.turn(like(sour, 1, 6), 1)
+      Test.assert_true(AtB.allied(true_.rm_bonds, 0, 1) && !AtB.allied(false_.rm_bonds, 0, 1), "one keeps its word, one does not")
+    end
+    test "an aim steers choices against a god's character" do
+      let r0 = { like(land(), 1, 7) with rm_bonds: AtB.stir(AtB.start(), 0, 1, 20.0) }
+      let _ = Test.assert_true(AtE.willing(after_(r0, 1, 5, -1), 1, 0) && !AtE.willing(after_(r0, 1, 3, 0), 1, 0), "no ally of one it wants gone")
+      let t = home(r0, 0)
+      let _ = Test.assert_true(AtN.pull(after_(r0, 1, 3, 0), 1, t) > 50.0 && AtN.pull(after_(r0, 1, 3, 2), 1, t) == 0.0, "who it marches on")
+      Test.assert_true(AtN.leaves(after_(r0, 1, 4, -1), 1, t) && !AtN.leaves(after_(r0, 1, 5, -1), 1, t), "or does not")
+    end
+    test "an aim that is met gives way to another" do
+      let r1 = AtN.pursued(lost(after_(land(), 1, 3, 2), 2))
+      Test.assert_true(AtN.told(r1, 1) != "3/2" && AtN.told(r1, 1) != "none", "another")
+    end
+    test "nothing tells of an aim before there is something to see, and then only what was seen" do
+      let all_ = [(0, 0), (1, 0), (2, -1), (3, 2), (4, -1), (5, -1), (6, -1)]
+      let _ = Test.assert_true(List.all(all_, fn p -> match p do (k, o) -> let r = after_(land(), 1, k, o)
+        List.is_empty(AtN.noticed(r, 1)) && AtN.guessed(r, 1) == "" end), "silence")
+      -- what it says hints at the kind of thing, and never names who
+      let _ = Test.assert_true(List.all(all_, fn p -> match p do (k, o) -> let r = AtN.slipped(after_(land(), 1, k, o), 1)
+        AtN.guessed(r, 1) == "" && List.length(AtN.noticed(r, 1)) == 1 && !List.any(AtN.noticed(r, 1), fn s -> String.contains(s, "Maren") || String.contains(s, "your")) end), "a hint")
+      -- deeds speak, whatever it is really after
+      let r0 = after_(land(), 1, 5, -1)
+      let t = (home(r0, 2)).tw_id
+      let r1 = List.fold_left(List.range(0, 3), r0, fn (a, _) -> AtM.felt(a, 4, 1, t))
+      Test.assert_eq("It may want Maren gone.", AtN.guessed(r1, 1), "what it looks like")
+    end
+  end
+
+  describe "junior gods" do
+    test "only a large map with three rivals has them, and each has one village in it" do
+      let _ = Test.assert_true(!AtM.grand(land()) && !AtM.grand(AtM.make(3, 448.0, 2, 0)) && !AtM.grand(AtM.make(3, 384.0, 4, 0)), "nowhere else")
+      let r = AtM.make(3, 448.0, 3, 0)
+      let _ = Test.assert_eq("4 5", String.join(List.filter_map(r.rm_gods, fn g -> if g.go_small do Some(int_to_string(g.go_id)) else None end), " "), "two")
+      let _ = Test.assert_true(List.length(AtM.towns_of(r, 4)) == 1 && List.length(AtM.towns_of(r, 5)) == 1, "a village each")
+      Test.assert_true(Option.is_none(AtM.beast(r, 4)) && !AtM.foes(r, 1, 4) && !AtM.foes(r, 4, 1), "no leviathan, and no fight begun")
+    end
+    test "one joins a god it likes whose land it lies in, and all the allies of that god with it" do
+      let r0 = AtE.allied(wide(), 0, 1)
+      let j = home(r0, 4)
+      -- a village of yours beside it
+      let r1 = { r0 with rm_towns: { r0.rm_towns with ts_towns: List.map(r0.rm_towns.ts_towns, fn t -> if t.tw_side == 0 do { t with tw_x: j.tw_x +. 60.0, tw_z: j.tw_z } else t end) } }
+      let _ = Test.assert_true(AtE.inside(r1, 0, 4) && !AtE.willing(r1, 4, 0), "a stranger")
+      let r2 = { r1 with rm_bonds: AtB.stir(r1.rm_bonds, 0, 4, 30.0) }
+      let _ = Test.assert_true(AtE.willing(r2, 4, 0) && AtE.ally_bars(r2, 0, 4) == "", "a friend")
+      let r3 = Leviathan.Diplomat.small(Tuple.first(AtE.offer_pact(r2, 0, 4)), 4)
+      let _ = Test.assert_true(AtB.allied(r3.rm_bonds, 0, 4) && AtB.allied(r3.rm_bonds, 1, 4), "with you, and with your ally")
+      let r4 = talks({ r3 with rm_bonds: AtB.stir(r3.rm_bonds, 0, 4, -90.0), rm_tick: 7 }, 2)
+      Test.assert_true(!AtB.allied(r4.rm_bonds, 0, 4), "lost when it thinks ill of you")
+    end
+    test "a war with junior gods in it still ends" do
+      let r = road(lost(lost(lost(wide(), 1), 2), 3), 12)
+      Test.assert_eq("0 true", int_to_string(r.rm_won) ++ " " ++ bool_to_string(!List.is_empty(AtM.towns_of(r, 4))), "won, with a junior god left")
+    end
+  end
+
+  describe "pantheons" do
+    test "two gods and a junior one allied for three minutes are a pantheon, with its gifts; losing the junior one ends it" do
+      let r0 = calm(AtE.allied(AtE.allied({ wide() with rm_minds: (AtM.make(3, 448.0, 3, 0)).rm_minds }, 0, 1), 0, 4))
+      let early = talks(r0, 140)
+      let _ = Test.assert_eq("none", leagued(early), "not yet")
+      let _ = Test.assert_true(match AtE.rising(early) do
+        Some((c, left)) -> List.length(c) == 3 && left > 20.0 && left < 60.0
+        None -> false
+      end, "the time left is told")
+      let r1 = talks(early, 60)
+      let _ = Test.assert_eq("0+1+4", leagued(r1), "formed")
+      let _ = Test.assert_true(AtM.fervour(r1, 0) > AtM.fervour(r0, 0) *. 1.14 && AtM.fervour(r1, 2) == AtM.fervour(r0, 2), "faith")
+      let might = fn (r, g) -> Option.unwrap_or(Option.map(AtM.beast(r, g), fn c -> c.cr_might), 0.0)
+      let _ = Test.assert_true(might(r1, 1) > might(r0, 1) *. 1.14 && might(r1, 2) == might(r0, 2), "leviathans")
+      let _ = Test.assert_true(bond(r1, 2, 3) > 5.0 && bond(r1, 2, 0) < -5.0, "the others draw together")
+      let r2 = talks(lost(r1, 4), 2)
+      let _ = Test.assert_eq("none", leagued(r2), "over")
+      Test.assert_true(Math.abs(might(r2, 1) -. might(r0, 1)) < 0.001, "and its gifts gone")
+    end
+    test "one cannot form without a second full god, or on a small map" do
+      let r0 = talks(calm(AtE.allied(AtE.allied(wide(), 0, 4), 0, 5)), 300)
+      let _ = Test.assert_eq("none", leagued(r0), "one god and two junior ones")
+      let s = { AtM.make(7, 256.0, 3, 0) with rm_minds: Nil }
+      let _ = Test.assert_true(AtE.ally_bars(AtE.allied(s, 0, 1), 0, 2) != "", "one ally there")
+      Test.assert_eq("none", leagued(talks(calm(AtE.allied(AtE.allied(AtE.allied(s, 0, 1), 1, 2), 0, 2)), 300)), "a small map")
+    end
+    test "betraying one is a break with all of it, and dear" do
+      let r0 = calm(AtE.allied(AtE.allied(AtE.allied(wide(), 0, 1), 1, 2), 0, 2))
+      let r1 = talks(r0, 260)
+      let _ = Test.assert_eq("0+1+2", leagued(r1), "formed")
+      let r2 = Tuple.first(AtE.break_pact(r1, 0, 1))
+      let _ = Test.assert_true(!AtB.allied(r2.rm_bonds, 0, 2) && bond(r2, 0, 2) < -10.0 && bond(r2, 0, 3) < -30.0, "with everyone")
+      let _ = Test.assert_true(AtM.purse(r2, 0, "faith") < 0.75 *. AtM.purse(r1, 0, "faith"), "and faith")
+      Test.assert_eq("none", leagued(talks(r2, 2)), "over")
+    end
+    test "the war is over when every full god left is allied with every other, and not before" do
+      let r0 = AtE.allied(AtE.allied(wide(), 0, 1), 0, 2)
+      let _ = Test.assert_eq(-2, (road(lost(r0, 3), 12)).rm_won, "two of them are no allies")
+      let r1 = road(lost(AtE.allied(r0, 1, 2), 3), 12)
+      Test.assert_eq("0 0,1,2", int_to_string(r1.rm_won) ++ " " ++ String.join(List.map(List.sort_by(AtM.victors(r1), fn (a, b) -> a <= b), fn g -> int_to_string(g)), ","), "won by all three")
+    end
+    test "aims, what was seen and the pantheon are saved" do
+      let r1 = talks(after_(calm(AtE.allied(AtE.allied(wide(), 0, 1), 0, 4)), 2, 1, 0), 260)
+      match Leviathan.Saves.to_realm(Leviathan.Saves.of_realm(r1)) do
+        None -> Test.assert_true(false, "not read")
+        Some(r2) -> Test.assert_eq(leagued(r1) ++ AtN.told(r1, 2) ++ String.join(AtN.noticed(r1, 2), " "), leagued(r2) ++ AtN.told(r2, 2) ++ String.join(AtN.noticed(r2, 2), " "), "as it was")
+      end
+    end
+  end
+
+  describe "the panel of gods" do
+    test "everything on it can be pointed at, and what is on offer can be taken" do
+      let r0 = { AtM.make(3, 448.0, 4, 0) with rm_minds: Nil }
+      let a = home(r0, 0)
+      let b = home(r0, 1)
+      let small = Option.unwrap_or(Option.map(List.find(r0.rm_gods, fn o -> o.go_small), fn o -> o.go_id), -1)
+      let way = [(a.tw_x, a.tw_z), (b.tw_x, b.tw_z)]
+      let r1 = { r0 with rm_roads: Tuple.first(AtR.set_out(AtR.open_(r0.rm_roads, a.tw_id, b.tw_id, 0, way, 50.0), 1, 0, a.tw_id, b.tw_id, -1, way, (0, 0.0), 0, 900.0, 40.0)), rm_aims: AtT.saw(r0.rm_aims, 1, 3, 2, 9.0),
+        rm_bonds: AtB.propose(AtB.propose(AtB.join(AtB.join(AtB.join(r0.rm_bonds, 0, small, 20.0), 0, 2, 20.0), 2, small, 20.0), 1, 0, 0, -1, -1, 60.0), 3, 0, 1, b.tw_id, a.tw_id, 60.0) }
+      let faces = List.concat([List.concat(Leviathan.Court.rows(r1, 1)), List.concat(Leviathan.Court.rows(r1, 2)), List.concat(Leviathan.Court.village(r1, b, 400.0)), List.concat(Leviathan.Court.village(r1, a, 400.0))])
+      let dumb = List.filter(faces, fn f -> f.fc_id != "" && f.fc_id != "shut" && Tuple.first(Leviathan.Court.tip(r1, b.tw_id, f.fc_id)) == "")
+      let _ = Test.assert_eq("", String.join(List.map(dumb, fn f -> f.fc_id), " "), "a tip to each")
+      let has_ = fn id -> List.any(faces, fn f -> f.fc_id == id)
+      let _ = Test.assert_true(List.all(["ally1", "part2", "gift1", "yes4", "no4", "yes13", "stat-pantheon", "stat-guess", "trade", "preach"], has_), "what there is to do")
+      let r2 = Tuple.first(Leviathan.Court.clicked(r1, -1, "no4"))
+      let _ = Test.assert_eq(1, List.length(AtB.offers_to(r2.rm_bonds, 0)), "refused")
+      let r3 = Tuple.first(Leviathan.Court.clicked(r2, -1, "part2"))
+      let _ = Test.assert_true(!AtB.allied(r3.rm_bonds, 0, 2), "broken")
+      match r1.rm_roads.ky_routes do
+        Cons(q, _) -> Test.assert_eq(0, List.length((Tuple.first(Leviathan.Court.clicked(r1, -1, "closeway" ++ int_to_string(q.kr_id)))).rm_roads.ky_routes), "closed")
+        Nil -> Test.assert_true(false, "a route")
+      end
+    end
+    test "it says the same whatever a rival is after, until something is seen" do
+      let r0 = { AtM.make(3, 448.0, 4, 0) with rm_minds: Nil }
+      let said = fn (what, on_) ->
+        let r = { r0 with rm_aims: AtT.set_on(AtT.start(), 1, what, on_) }
+        String.join(List.map(List.concat(Leviathan.Court.rows(r, 1)), fn f -> f.fc_note ++ f.fc_words ++ String.join(Tuple.second(Leviathan.Court.tip(r, -1, f.fc_id)), " ")), "|")
+      let _ = Test.assert_true(List.all([(1, 2), (2, -1), (3, 0), (4, -1), (5, -1), (6, -1)], fn p -> said(Tuple.first(p), Tuple.second(p)) == said(0, 2)), "no word of it")
+      Test.assert_true(!String.contains(said(3, 0), "It seems"), "no guess")
+    end
+  end
+
+  describe "saves" do
+    test "bonds, routes and those on the road are kept" do
+      match free_one(AtE.allied(land(), 0, 2), 0) do (r1, _) ->
+        let r2 = road(r1, 80)
+        match Leviathan.Saves.to_realm(Leviathan.Saves.of_realm(r2)) do
+          None -> Test.assert_true(false, "not read")
+          Some(r3) ->
+            let _ = Test.assert_true(AtB.allied(r3.rm_bonds, 0, 2), "allies")
+            let _ = Test.assert_eq(List.length(r2.rm_roads.ky_walkers), List.length(r3.rm_roads.ky_walkers), "travellers")
+            Test.assert_true(where(road(r2, 40)) == where(road(r3, 40)), "and they go on the same")
+        end end
+    end
+  end
+end

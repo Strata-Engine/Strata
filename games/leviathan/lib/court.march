@@ -1,0 +1,213 @@
+-- Court — the panel of gods: how each stands with the player, what has been
+-- seen of it, what can be offered to it, and the roads between villages. Also
+-- the lines and buttons about all this on a village's own panel, and the
+-- small card that asks when someone has made an offer. Leviathan.Hud puts it
+-- on the screen; `clicked` is what its buttons do.
+--
+-- What a rival is after is never told here. Only what has been seen of it is,
+-- from Leviathan.Natures.noticed and guessed.
+mod Leviathan.Court do
+
+  alias StrataAccord.Bonds as CjB
+  alias StrataAccord.Roads as CjR
+  alias Leviathan.Realm as CjM
+  alias Leviathan.Rules as CjU
+  alias Leviathan.Pacts as CjP
+  alias Leviathan.Natures as CjN
+  alias Leviathan.Envoys as CjV
+  alias Leviathan.Faces as CjF
+
+  pfn num(f : Float) : String do int_to_string(float_to_int(Math.floor(f +. 0.5))) end
+  pfn named(g : Int) : String do if g == 0 do "you" else CjU.god_name(g) end end
+  pfn listed(gs : List(Int)) : String do String.join(List.map(gs, named), ", ") end
+  pfn town_name(r : Leviathan.Realm.Realm, t : Int) : String do Option.unwrap_or(Option.map(StrataTowns.town(r.rm_towns, t), fn x -> x.tw_name), "a village that is gone") end
+  pfn cloth(side : Int) : (Float, Float, Float, Float) do match CjU.colour(side) do (a, b, c) -> (Math.sqrt(a) *. 0.5, Math.sqrt(b) *. 0.5, Math.sqrt(c) *. 0.5, 1.0) end end
+  pfn clock(s : Float) : String do
+    let n = float_to_int(Math.ceil(s))
+    int_to_string(n / 60) ++ ":" ++ (if n % 60 < 10 do "0" else "" end) ++ int_to_string(n % 60)
+  end
+  -- red for anger, through grey, to green for friendship
+  pfn shade(v : Float) : (Float, Float, Float, Float) do if v <= -25.0 do (0.58, 0.17, 0.15, 1.0) else if v <= -6.0 do (0.48, 0.28, 0.16, 1.0) else if v < 6.0 do (0.26, 0.29, 0.36, 1.0) else if v < 25.0 do (0.22, 0.36, 0.30, 1.0) else (0.18, 0.44, 0.22, 1.0) end end end end end
+
+  doc "The other gods still in the war, junior ones last."
+  fn gods(r : Leviathan.Realm.Realm) : List(Int) do List.filter(List.map(r.rm_gods, fn g -> g.go_id), fn g -> g > 0 && CjV.living(r, g)) end
+  doc "The god the panel tells more of: the one chosen, or the first there is; -1 when there is none."
+  fn dealt(r : Leviathan.Realm.Realm, chosen : Int) : Int do match gods(r) do gs -> if List.member(gs, chosen) do chosen else Option.unwrap_or(List.head_opt(gs), -1) end end end
+
+  -- ── The panel ────────────────────────────────────────────────────────────
+  pfn left() : Float do 158.0 end
+  pfn mid() : Float do 158.0 end
+  pfn right() : Float do 430.0 end
+  pfn full() : Float do left() +. mid() +. right() +. 16.0 end
+  doc "The panel's rows: the gods at the left, the chosen one at the right, and under them offers, a pantheon, routes and missionaries."
+  fn rows(r : Leviathan.Realm.Realm, chosen : Int) : List(List(Leviathan.Faces.FcFace)) do
+    let g = dealt(r, chosen)
+    let gs = gods(r)
+    let about = if g < 0 do Nil else one(r, g) end
+    let side = List.map(gs, fn o -> god_row(r, o, o == g))
+    let many = Math.max_int(List.length(side), List.length(about))
+    let both = List.map(List.range(0, many), fn i -> List.append(Option.unwrap_or(List.nth_opt(side, i), [CjF.gap(left(), 28.0), CjF.gap(mid(), 28.0)]), Option.unwrap_or(List.nth_opt(about, i), [CjF.gap(right(), 28.0)])))
+    List.concat([[[CjF.title_("stat-court", "Gods and roads", if List.is_empty(gs) do "no other god is left" else "" end, (0.13, 0.20, 0.42, 1.0), full())]], both, offers(r), circle(r), roads(r), preachers(r),
+      [[CjF.words("Click a village to trade with it or to send a missionary there."), CjF.key("shut", "", "Close (I)", 110.0)]]])
+  end
+  pfn feeling(r : Leviathan.Realm.Realm, g : Int) : Float do CjB.between(r.rm_bonds, 0, g) end
+  pfn god_row(r : Leviathan.Realm.Realm, g : Int, on : Bool) : List(Leviathan.Faces.FcFace) do
+    let v = feeling(r, g)
+    let mark = if CjB.allied(r.rm_bonds, 0, g) do "pact" else if CjB.at_peace(r.rm_bonds, 0, g) do "clock" else "heart" end end
+    [CjF.stood(CjF.key("deal" ++ int_to_string(g), Leviathan.Emblems.icon(CjM.sign_of(r, g)), CjU.god_name(g) ++ (if CjM.junior(r, g) do ", junior" else "" end), left()), if on do 1 else 0 end), CjF.bar("stat-feel" ++ int_to_string(g), mark, CjP.word(v) ++ " " ++ num(v), (v +. 100.0) /. 200.0, shade(v), mid())]
+  end
+  -- what there is to say of a god, a row at a time
+  pfn one(r : Leviathan.Realm.Realm, g : Int) : List(List(Leviathan.Faces.FcFace)) do
+    let w = right()
+    let small = CjM.junior(r, g)
+    let line = fn (id, about, s) -> [CjF.line("stat-" ++ id, about, s, w)]
+    let friends = List.sort_by(CjB.allies(r.rm_bonds, g), fn (a, b) -> a <= b)
+    let seen = List.take(CjN.noticed(r, g), 3)
+    let guess = CjN.guessed(r, g)
+    let can = fn (f, why) -> if why == "" do f else CjF.stood(f, 2) end
+    let pact = if CjB.allied(r.rm_bonds, 0, g) do CjF.key("part" ++ int_to_string(g), "pact", "Break the alliance", 190.0) else can(CjF.key("ally" ++ int_to_string(g), "pact", "Offer an alliance", 190.0), CjV.ally_bars(r, 0, g)) end
+    let give = can(CjF.key("gift" ++ int_to_string(g), "gift", "Send a gift", 140.0), CjV.gift_bars(r, 0, g))
+    List.concat([[[{ CjF.title_("stat-who", CjU.god_name(g), (if small do "a junior god" else match List.length(CjM.towns_of(r, g)) do n -> int_to_string(n) ++ (if n == 1 do " village" else " villages" end) end end), cloth(g), w) with fc_h: 28.0 }]],
+      [line("kind", "Nature", (CjN.temper_of(r, g)).kt_name)], [line("stands", "Allies", if List.is_empty(friends) do "none" else listed(friends) end)],
+      List.map(List.enumerate(seen), fn e -> match e do (i, s) -> line("seen" ++ int_to_string(i), if i == 0 do "Noticed" else "" end, s) end),
+      if guess == "" do Nil else [line("guess", "It seems", guess)] end, [[pact, give]]])
+  end
+  -- what a pantheon is or is coming to
+  pfn circle(r : Leviathan.Realm.Realm) : List(List(Leviathan.Faces.FcFace)) do
+    match (r.rm_league, CjV.rising(r)) do
+      (Some(l), _) -> [[CjF.bar("stat-pantheon", "temple", capital(CjP.pantheon(l.kl_name)) ++ ": " ++ listed(l.kl_sides), 1.0, (0.50, 0.33, 0.05, 1.0), full())]]
+      (_, Some((gs, left_))) -> [[CjF.bar("stat-pantheon", "temple", "A pantheon in " ++ clock(left_) ++ ", if they stay allies: " ++ listed(gs), 1.0 -. left_ /. CjP.rising(), (0.40, 0.28, 0.10, 1.0), full())]]
+      _ -> Nil
+    end
+  end
+  pfn capital(s : String) : String do if String.starts_with(s, "the ") do "The " ++ String.slice_bytes(s, 4, String.byte_size(s) - 4) else s end end
+  pfn mine(r : Leviathan.Realm.Realm, q : StrataAccord.Roads.KnRoute) : Bool do match (CjM.side_of_town(r, q.kr_a), CjM.side_of_town(r, q.kr_b)) do (a, b) -> a == 0 || b == 0 end end
+  pfn roads(r : Leviathan.Realm.Realm) : List(List(Leviathan.Faces.FcFace)) do
+    let all_ = List.filter(r.rm_roads.ky_routes, fn q -> mine(r, q))
+    List.append(List.map(List.take(all_, 5), fn q -> match int_to_string(q.kr_id) do n ->
+      [CjF.chip("stat-route" ++ n, "trade", town_name(r, q.kr_a) ++ " and " ++ town_name(r, q.kr_b) ++ ", " ++ int_to_string(q.kr_trips) ++ (if q.kr_trips == 1 do " journey" else " journeys" end), full() -. 98.0), CjF.key("closeway" ++ n, "", "Close", 90.0)] end),
+      match List.length(all_) - 5 do n -> if n > 0 do [[CjF.words("And " ++ int_to_string(n) ++ " more.")]] else Nil end end)
+  end
+  pfn preachers(r : Leviathan.Realm.Realm) : List(List(Leviathan.Faces.FcFace)) do
+    List.map(List.take(List.filter(r.rm_roads.ky_walkers, fn w -> w.kw_what == 1 && (w.kw_side == 0 || CjM.side_of_town(r, w.kw_to) == 0)), 4), fn w ->
+      let who = if w.kw_side == 0 do "Your missionary " else "A missionary of " ++ CjU.god_name(w.kw_side) ++ "'s " end
+      [CjF.chip("stat-preacher" ++ int_to_string(w.kw_id), "preach", who ++ (if w.kw_leg == 2 do "preaches in " ++ town_name(r, w.kw_to) ++ ", " ++ num(w.kw_left) ++ " s left" else if w.kw_leg == 1 do "goes home to " ++ town_name(r, w.kw_from) else "is on the way to " ++ town_name(r, w.kw_to) end end), full())])
+  end
+
+  -- ── Offers ───────────────────────────────────────────────────────────────
+  pfn code(o : StrataAccord.Bonds.KnOffer) : String do int_to_string(o.ko_from * 4 + o.ko_what) end
+  doc "What has been offered to the player, each with a yes and a no."
+  fn offers(r : Leviathan.Realm.Realm) : List(List(Leviathan.Faces.FcFace)) do
+    List.map(List.take(CjB.offers_to(r.rm_bonds, 0), 3), fn o ->
+      let words = CjU.god_name(o.ko_from) ++ (if o.ko_what == 0 do " offers you an alliance" else " offers trade from " ++ town_name(r, o.ko_a) ++ " to " ++ town_name(r, o.ko_b) end) ++ " (" ++ num(o.ko_left) ++ " s)"
+      [CjF.chip("stat-offer" ++ code(o), if o.ko_what == 0 do "pact" else "trade" end, words, 430.0), CjF.key("yes" ++ code(o), "", "Yes", 70.0), CjF.key("no" ++ code(o), "", "No", 70.0)])
+  end
+  pfn offer_of(r : Leviathan.Realm.Realm, n : Int) : Option(StrataAccord.Bonds.KnOffer) do if n < 0 do None else List.find(CjB.offers_to(r.rm_bonds, 0), fn o -> o.ko_from * 4 + o.ko_what == n) end end
+
+  -- ── On a village's panel ─────────────────────────────────────────────────
+  -- the player's village that would send, and what bars it: the nearest with nothing against it, or the nearest
+  pfn sender(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown, bars : StrataTowns.TwTown -> String) : Option((Int, String)) do
+    let near = List.sort_by(List.filter(CjM.towns_of(r, 0), fn o -> o.tw_id != t.tw_id), fn (a, b) -> CjV.apart(a, t) <= CjV.apart(b, t))
+    let all_ = List.map(near, fn o -> (o.tw_id, bars(o)))
+    match List.find(all_, fn p -> Tuple.second(p) == "") do
+      Some(p) -> Some(p)
+      None -> List.head_opt(all_)
+    end
+  end
+  pfn trader_of(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown) : Option((Int, String)) do sender(r, t, fn o -> CjV.trade_bars(r, o.tw_id, t.tw_id)) end
+  pfn preacher_of(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown) : Option((Int, String)) do sender(r, t, fn o -> CjV.mission_bars(r, 0, o.tw_id, t.tw_id)) end
+  doc "The rows a village's panel has about all this: what its people think of the player if it is another's, and what can be sent to it."
+  fn village(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown, wide : Float) : List(List(Leviathan.Faces.FcFace)) do
+    let v = CjB.regard(r.rm_bonds, t.tw_id, t.tw_side, 0)
+    let key = fn (id, icon, s, w, from) -> match from do
+      None -> Nil
+      Some((_, why)) -> [if why == "" do CjF.key(id, icon, s, w) else CjF.stood(CjF.key(id, icon, s, w), 2) end]
+    end
+    let ways = match List.length(CjR.routes_of(r.rm_roads, t.tw_id)) do n -> CjF.chip("stat-ways", "trade", int_to_string(n) ++ " of " ++ int_to_string(CjP.routes()) ++ " routes", 130.0) end
+    if t.tw_side == 0 do [Cons(ways, key("trade", "trade", "Trade with it", 150.0, trader_of(r, t)))]
+    else [[CjF.bar("stat-regard", "pact", "What they think of you: " ++ CjP.word(v) ++ " " ++ num(v), (v +. 100.0) /. 200.0, shade(v), wide)],
+      List.append(key("trade", "trade", "Trade", 90.0, trader_of(r, t)), List.append(key("preach", "preach", "Send a missionary", 170.0, preacher_of(r, t)), [ways]))] end
+  end
+
+  -- ── What the buttons do ──────────────────────────────────────────────────
+  doc "Is this one of the buttons here?"
+  fn has(id : String) : Bool do id == "trade" || id == "preach" || List.any(["ally", "part", "gift", "closeway", "yes", "no"], fn k -> numbered(id, k) >= 0) end
+  doc "A button here clicked while village [t] is picked (-1 for none): the realm after it, and what to tell the player if it could not be done."
+  fn clicked(r : Leviathan.Realm.Realm, t : Int, id : String) : (Leviathan.Realm.Realm, String) do
+    let n = fn k -> numbered(id, k)
+    let told = fn o -> match o do (r1, why) -> (r1, if why == "" do "" else "Not now: " ++ why ++ "." end) end
+    let reply = fn (code_, yes) -> match offer_of(r, code_) do
+      Some(o) -> told(CjV.answer(r, o, yes))
+      None -> (r, "")
+    end
+    if id == "trade" || id == "preach" do match StrataTowns.town(r.rm_towns, t) do
+      None -> (r, "")
+      Some(o) ->
+        let who = if id == "trade" do trader_of(r, o) else preacher_of(r, o) end
+        match who do
+          None -> (r, "")
+          Some((from, _)) -> told(if id == "trade" do CjV.trade(r, from, t) else CjV.mission(r, 0, from, t) end)
+        end
+    end
+    else if n("ally") >= 0 do told(CjV.offer_pact(r, 0, n("ally")))
+    else if n("part") >= 0 do told(CjV.break_pact(r, 0, n("part")))
+    else if n("gift") >= 0 do told(CjV.gift(r, 0, n("gift")))
+    else if n("closeway") >= 0 do told(CjV.close(r, 0, n("closeway")))
+    else if n("yes") >= 0 do reply(n("yes"), true)
+    else if n("no") >= 0 do reply(n("no"), false)
+    else (r, "") end end end end end end end
+  end
+  pfn numbered(id : String, name : String) : Int do
+    if String.starts_with(id, name) do match String.to_int(String.slice_bytes(id, String.byte_size(name), String.byte_size(id) - String.byte_size(name))) do
+      Ok(n) -> n
+      Err(_) -> -1
+    end else -1 end
+  end
+
+  -- ── What things are ──────────────────────────────────────────────────────
+  doc "What a control here is, for the pointer resting on it: its name and some lines; an empty name if it is not one of these. [t] is the village picked."
+  fn tip(r : Leviathan.Realm.Realm, t : Int, id : String) : (String, List(String)) do
+    let n = fn k -> numbered(id, k)
+    let not_ = fn why -> if why == "" do Nil else ["Not now: " ++ why ++ "."] end
+    let grand = CjM.grand(r)
+    let sent = fn (from, words) -> match Option.flat_map(StrataTowns.town(r.rm_towns, t), from) do
+      Some((a, why)) -> List.append(words, if why == "" do ["From " ++ town_name(r, a) ++ ", your nearest village that can."] else not_(why) end)
+      None -> words
+    end
+    if id == "trade" do ("Trade", sent(fn o -> trader_of(r, o), ["Traders walk between the two with what one has more of, and bring back what it lacks. Both sides think better of each other.", "Belief goes both ways: each village hears of the other's god, and the stronger faith is heard most."]))
+    else if id == "preach" do ("Send a missionary", sent(fn o -> preacher_of(r, o), ["One of your people and " ++ num(CjP.mission_cost()) ++ " faith. For " ++ num(Tuple.first(CjP.preaching())) ++ " seconds the village hears of you, and you hear nothing back.", "Its god likes it little. A village that is angry drives a missionary out, and one that hates you kills them."]))
+    else if id == "stat-regard" do ("What they think of you", ["What you did to this village, and half of what its god thinks of you. Trade and gifts raise it. Attacks, thrown people and broken walls lower it.", "Below -20 they will not trade. The better they think of you, the more your wonders move them."])
+    else if id == "stat-ways" do ("Trade routes", ["A village keeps " ++ int_to_string(CjP.routes()) ++ " at most. They are listed in the panel of gods (I)."])
+    else if id == "court" do ("Gods and roads", ["How you stand with the other gods, what you have noticed of them, and your routes and missionaries (I)."])
+    else if id == "stat-court" do ("Gods and roads", ["Feelings go slowly back to indifference, and between allies to friendship.", if grand do "Three gods who stay allies for " ++ clock(CjP.rising()) ++ " are a pantheon. One of them may be a junior god." else "On this land a god may have one ally. Pantheons need a large land with three rivals or more." end])
+    else if n("deal") >= 0 do (CjU.god_name(n("deal")), ["Click to see what it is like and what you have noticed."])
+    else if n("stat-feel") >= 0 do ("What " ++ CjU.god_name(n("stat-feel")) ++ " thinks of you", ["From -100 to 100. Trade, gifts and help against an enemy raise it. Attacks, missionaries among its people and broken promises lower it.",
+      if CjB.allied(r.rm_bonds, 0, n("stat-feel")) do "You are allies." else if CjB.at_peace(r.rm_bonds, 0, n("stat-feel")) do "There is a truce between you." else "You are not allies, and may fight." end end])
+    else if n("ally") >= 0 do ("Offer an alliance", List.append(["Allies do not fight, nor take each other's villages. They carry half as much again in trade, and study for a fifth less what the other knows.",
+      if CjM.junior(r, n("ally")) do "A junior god joins those it likes well (" ++ num(Tuple.first(CjP.trust())) ++ "), whose land it lies in."
+      else if List.length(List.filter(gods(r), fn g -> !CjM.junior(r, g))) <= 1 do "Only the two of you are left. An alliance would end the war, and you would win it together. It wants to be very sure of you (" ++ num(Tuple.second(CjP.alliance())) ++ ")."
+      else "It thinks of how you get on, of enemies you share and of trade between you. When every god left is allied with every other, you win together." end end], not_(CjV.ally_bars(r, 0, n("ally")))))
+    else if n("part") >= 0 do ("Break the alliance", ["It will hate you for it, and everyone who hears of it thinks the worse of you. A truce holds for " ++ num(match CjP.treachery() do (_, _, s, _) -> s end) ++ " seconds."] |> List.append(if StrataAccord.Leagues.member(r.rm_league, 0) && StrataAccord.Leagues.member(r.rm_league, n("part")) do ["You would break with the whole pantheon, and lose a third of your faith."] else Nil end))
+    else if n("gift") >= 0 do ("Send a gift", List.append([num(CjP.gift()) ++ " food and " ++ num(CjP.gift()) ++ " wood from your stores to its largest village. It thinks better of you."], not_(CjV.gift_bars(r, 0, n("gift")))))
+    else if n("closeway") >= 0 do ("Close the route", ["The trader on the road goes home, and no other sets out."])
+    else if n("stat-route") >= 0 do match List.find(r.rm_roads.ky_routes, fn q -> q.kr_id == n("stat-route")) do
+      Some(q) -> ("A trade route", [num(CjR.length(q.kr_way)) ++ " m on foot. " ++ (if CjR.busy(r.rm_roads, q.kr_id) do "A trader is on the road." else "The next trader sets out soon." end), "Traders can be robbed and killed on the way. Keep enemies off the road."])
+      None -> ("", Nil)
+    end
+    else if n("stat-preacher") >= 0 do ("A missionary", ["Preaches for " ++ num(Tuple.first(CjP.preaching())) ++ " seconds and goes home. Soldiers and leviathans who are no friends may kill one on the way."])
+    else if n("stat-offer") >= 0 do ("An offer", ["It waits for your answer. If you say nothing, it is taken back."])
+    else if n("yes") >= 0 do ("Yes", [match offer_of(r, n("yes")) do
+      Some(o) -> if o.ko_what == 0 do "You are allies from now on: you do not fight, and help each other." else "Traders begin to walk between the two villages." end
+      None -> "Takes the offer."
+    end])
+    else if n("no") >= 0 do ("No", ["Nobody thinks the worse of you for it. They ask again later."])
+    else if id == "stat-pantheon" do ("A pantheon", ["Three gods or more, all allied with each other for " ++ clock(CjP.rising()) ++ ". Each has a tenth more faith, and a tenth stronger a leviathan, for each full god beside it, and half of that for a junior one; three tenths at most.", "It ends when fewer than three are left. Whoever breaks with it breaks with them all."])
+    else if id == "stat-who" do match dealt_note(r) do s -> ("A god", [s]) end
+    else if id == "stat-kind" do ("Nature", ["What it is like, as everyone knows. It decides how it takes things."])
+    else if id == "stat-stands" do ("Allies", ["Those it does not fight, and who may come to its help."])
+    else if n("stat-seen") >= 0 do ("Noticed", ["What you have seen it do, or heard it say. Old things are forgotten in time."])
+    else if id == "stat-guess" do ("It seems", ["What it may be after, going by what you have noticed. It may be wrong, and a god may change its mind."])
+    else ("", Nil) end end end end end end end end end end end end end end end end end end end end end end end
+  end
+  pfn dealt_note(r : Leviathan.Realm.Realm) : String do if CjM.grand(r) do "A junior god has one village and wants no more. It has no leviathan and no seat of power, attacks nobody, and need not be beaten to win." else "A rival for this land, until you agree on something better." end end
+end
