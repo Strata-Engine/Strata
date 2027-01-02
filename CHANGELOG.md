@@ -5,6 +5,17 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**A god of something.** In Leviathan, what a god does in the Stone Age decides
+what its people name it for when the Bronze Age comes: War, Love, Harvest,
+Storms, Fire, Rivers, the Forest, the Open Sky, the Mountains, Beasts or Dread.
+Each has a gift, a smaller price and a hand of its own. Saves from before are
+refused.
+
+**Leviathan's title is the game itself.** A leviathan stands over a village at
+first light and the view turns slowly about it, behind carved buttons. The
+leviathan and the sign you choose change there at once. Bridges have rails, and
+harpoons in flight look like harpoons.
+
 **Regiments.** `StrataArmy.Field` holds regiments (`ArBand`) now, not lone
 soldiers. Each has a front, a formation, a stance and a nerve, and breaks and runs
 before its last man falls. Orders (`march`, `attack`, `halt`, `stance` and the new
@@ -22,17 +33,6 @@ arrangement so that another army can take it. `StrataCommand.Saved` writes it to
 kinds to 22. There are four ready made army formations and five places for your own, which are
 kept between wars. Rivals raise mixed armies, flank, and withdraw. Barding is a new
 tech. Saves from before are refused.
-
-**A god of something.** In Leviathan, what a god does in the Stone Age decides
-what its people name it for when the Bronze Age comes: War, Love, Harvest,
-Storms, Fire, Rivers, the Forest, the Open Sky, the Mountains, Beasts or Dread.
-Each has a gift, a smaller price and a hand of its own. Saves from before are
-refused.
-
-**Leviathan's title is the game itself.** A leviathan stands over a village at
-first light and the view turns slowly about it, behind carved buttons. The
-leviathan and the sign you choose change there at once. Bridges have rails, and
-harpoons in flight look like harpoons.
 
 **The hand is a god's hand.** `StrataHand.Pose` is made anew: three joints a
 finger, nine moving clips (rest, point, reach, clutch, pinch, fist, cradle, wind
