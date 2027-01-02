@@ -12,7 +12,7 @@ The code is in `games/leviathan`.
 | Control of the leviathan | It is taught, and has a leash. It acts on its own needs. Praise and blame change what it likes to do and how well it obeys. |
 | How far the techs go | Stone, bronze, iron, gunpowder. |
 | Armies | Direct control of regiments: box selection, control groups, fronts drawn on the ground, formations, nerve. |
-| Winning | Take villages by force or by belief. A god with no village is out. The war is over when every god left is allied with every other; junior gods do not count. |
+| Winning | Take villages by force or by belief. A god with no village is out. The war is also won when every god left has been allied with every other for five minutes and you are in the Bronze Age; junior gods do not count. |
 
 ## How the plugins meet
 
@@ -709,7 +709,9 @@ and 21 with everyone else. A truce of 20 seconds comes first, and the two make n
 new alliance for 300.
 
 **Winning with an ally.** The war is over when every full god that is left is
-allied with every other, and they win together. When only two are left the other
+allied with every other, and they win together. The youngest of those alliances
+must be five minutes old, and you must be in the Bronze Age; the panel of gods
+shows the time left. When only two are left the other
 says yes only at a feeling of 70, so the last two mostly fight it out. The last
 stand of a god without a village, and the seats, work as before.
 
