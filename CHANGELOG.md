@@ -5,6 +5,21 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Villages grow and shrink for reasons.** In `strata_towns` people have an age:
+children grow up before they work, and the old die. `StrataTowns.Life` is new
+and holds the sums of births, room, food, health and hunger. People move between
+towns of a side, `settle` founds a town from another, `labour` sets a great work
+and `life` tells what makes a town grow. `TwPerson`, `TwTown` and `TwPerks` have
+new fields, and there are four new events. `newborn` is now `arrival` and takes
+an age. In `strata_faith` a god's only town now asks three times the belief.
+
+**Techs with choices, and ages that take more.** `strata_tech` trees can say
+`instead` (one or the other), `only` (for a trait) and, for an era, `asks`. An
+era that asks for something is entered by the game with `coming` and `enter`. A
+tech that has to wait no longer holds up what is queued behind it. In Leviathan
+an age takes people, goods and a great work, and every tech does something.
+Leviathan's saves from before are refused.
+
 **A god of something.** In Leviathan, what a god does in the Stone Age decides
 what its people name it for when the Bronze Age comes: War, Love, Harvest,
 Storms, Fire, Rivers, the Forest, the Open Sky, the Mountains, Beasts or Dread.
