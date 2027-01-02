@@ -89,10 +89,11 @@ mod Leviathan.Warlord do
   end
 
   -- ── Leading ──────────────────────────────────────────────────────────────
-  doc "An enemy soldier or leviathan at one of god [g]'s villages, and where."
+  doc "An enemy soldier or leviathan at one of god [g]'s villages or at its seat of power, and where."
   fn threat(r : Leviathan.Realm.Realm, g : Int) : Option((Float, Float)) do
     let ts = WaM.towns_of(r, g)
-    let near_ = fn (x, z) -> List.any(ts, fn t -> hypot(x -. t.tw_x, z -. t.tw_z) < 48.0)
+    let holy = List.filter(r.rm_seats, fn s -> s.se_side == g && !s.se_broken)
+    let near_ = fn (x, z) -> List.any(ts, fn t -> hypot(x -. t.tw_x, z -. t.tw_z) < 48.0) || List.any(holy, fn s -> hypot(x -. s.se_x, z -. s.se_z) < 42.0)
     match List.find(foes(r, g), fn b -> near_(b.ab_mx, b.ab_mz)) do
       Some(b) -> Some((b.ab_mx, b.ab_mz))
       None -> Option.map(List.find(r.rm_minds, fn c -> !WaM.spares(r, g, c.cr_side) && !WaC.down(c) && near_(c.cr_x, c.cr_z) && c.cr_deed >= 7 && c.cr_deed <= 9), fn c -> (c.cr_x, c.cr_z))
@@ -118,11 +119,24 @@ mod Leviathan.Warlord do
       let late = Math.max_float(0.0, (r1.rm_time -. 900.0) /. 600.0)
       let most = WaM.room(r1, g) *. 0.6
       let enough = Math.min_float(most, (if nature == 0 do 7.0 else 10.0 end) +. int_to_float(r1.rm_tick / 3000) *. 1.5) /. (keen *. (1.0 +. 0.15 *. late))
-      if total(free) *. 2.0 < total(rest) || total(free) < enough do r1
-      else match prey(r1, g, rest, r1.rm_time > 480.0 /. keen, 0.9 +. 0.2 *. Math.min_float(3.0, late)) do
-        Some(t) -> assault(r1, g, free, t)
-        None -> r1
-      end end
+      let war = r1.rm_time > 480.0 /. keen
+      let bold = 0.9 +. 0.2 *. Math.min_float(3.0, late)
+      -- those who wear a seat down stay at it until it breaks, or until they are met
+      match besieged(r1, g, rest) do
+        Some(_) -> r1
+        None ->
+          if total(free) *. 2.0 < total(rest) || total(free) < enough do r1
+          else
+            let town = prey(r1, g, rest, war, bold)
+            match holy_prey(r1, g, rest, war, bold, Option.is_none(town)) do
+              Some(s) -> sacked(r1, free, s)
+              None -> match town do
+                Some(t) -> assault(r1, g, free, t)
+                None -> r1
+              end
+            end
+          end
+      end
     end
   end
   pfn standing(r : Leviathan.Realm.Realm, g : Int) : List(StrataArmy.Field.ArBand) do List.filter(WaA.bands_of(r.rm_army, g), fn b -> !WaA.broken(b)) end
@@ -253,6 +267,48 @@ mod Leviathan.Warlord do
           (Some((_, d)), (_, e)) -> if e < d do Some(s) else b end
         end), fn p -> Tuple.first(p))
     end
+  end
+  pfn seats_of_foes(r : Leviathan.Realm.Realm, g : Int, war : Bool) : List(StrataSeats.Seat.SeSeat) do
+    List.filter(r.rm_seats, fn s -> !s.se_broken && !WaM.spares(r, g, s.se_side) && (war || s.se_side != 0))
+  end
+  -- the seat some of these stand at now
+  pfn besieged(r : Leviathan.Realm.Realm, g : Int, us : List(StrataArmy.Field.ArBand)) : Option(StrataSeats.Seat.SeSeat) do
+    List.find(seats_of_foes(r, g, true), fn s -> total(near(us, s.se_x, s.se_z, 24.0)) *. 2.0 >= total(us) && !List.is_empty(us))
+  end
+  -- another god's seat of power to march on. A god that is after that seat goes for it most of the time; another goes now and then, more often
+  -- against a god with three villages or more, whose strength it takes at one blow; and any god that finds no village to go for
+  pfn holy_prey(r : Leviathan.Realm.Realm, g : Int, us : List(StrataArmy.Field.ArBand), war : Bool, bold : Float, idle_ : Bool) : Option(StrataSeats.Seat.SeSeat) do
+    match us do
+      Nil -> None
+      Cons(u, _) ->
+        -- one mind for five minutes, so that an army does not turn about on its way
+        let roll = Strata.Seed.cell(r.rm_seed, 827, r.rm_tick / 3000, g, 0) / 64 % 100
+        let fit = List.filter(seats_of_foes(r, g, war), fn s ->
+          let guards = total(List.filter(near(r.rm_army.af_bands, s.se_x, s.se_z, 60.0), fn o -> o.ab_side == s.se_side))
+          let chance = if Leviathan.Natures.wants(r, g, 0, s.se_side) do 70 else if List.length(WaM.towns_of(r, s.se_side)) >= 3 do 35 else 18 end end
+          let way = WaW.stand_near(r.rm_ways, WaW.walker(), s.se_x, s.se_z, 14.0)
+          (idle_ || roll < chance) && guards <= total(us) *. bold *. 0.9 && Option.is_some(way))
+        let far = fn s -> hypot(u.ab_mx -. s.se_x, u.ab_mz -. s.se_z)
+        List.fold_left(fit, None, fn (b, s) -> match b do
+          None -> Some(s)
+          Some(o) -> if far(s) < far(o) do Some(s) else b end
+        end)
+    end
+  end
+  -- drawn up short of the seat, then in about its stones
+  pfn sacked(r : Leviathan.Realm.Realm, us : List(StrataArmy.Field.ArBand), s : StrataSeats.Seat.SeSeat) : Leviathan.Realm.Realm do
+    let (mx, mz) = middle(us)
+    let d = Math.max_float(1.0, hypot(mx -. s.se_x, mz -. s.se_z))
+    let at = fn (x, z, by_) -> Option.unwrap_or(WaW.stand_near(r.rm_ways, WaW.walker(), x, z, by_), (s.se_x, s.se_z))
+    let (x, z) = if d > 100.0 do at(s.se_x +. (mx -. s.se_x) /. d *. 78.0, s.se_z +. (mz -. s.se_z) /. d *. 78.0, 20.0) else at(s.se_x, s.se_z, 14.0) end
+    if d > 100.0 do sent(r, us, 0, x, z, true)
+    else List.fold_left(List.enumerate(us), r, fn (a, e) -> match e do (i, b) ->
+      -- four places close about it, where they count, and a second ring to guard them
+      let turn = 1.571 *. int_to_float(i % 4) +. (if i >= 4 do 0.785 else 0.0 end)
+      let out = if i < 4 do 10.0 else 22.0 end
+      match at(s.se_x +. out *. Math.sin(turn), s.se_z +. out *. Math.cos(turn), 8.0) do (px, pz) ->
+        if post_off(b, px, pz) < 6.0 do a else { a with rm_army: WaA.march(a.rm_army, a.rm_ways, [WaA.post(b.ab_id, px, pz, turn, 0)], true, false, false) } end end
+    end) end
   end
   -- a look at the village first, by someone quick; then to a place short of it, drawn up; then in together, engines stopping to break its walls; and once there, in round its store
   pfn assault(r : Leviathan.Realm.Realm, g : Int, us : List(StrataArmy.Field.ArBand), t : StrataTowns.TwTown) : Leviathan.Realm.Realm do
