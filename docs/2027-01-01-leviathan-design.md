@@ -11,7 +11,7 @@ The code is in `games/leviathan`.
 |---|---|
 | Control of the leviathan | It is taught, and has a leash. It acts on its own needs. Praise and blame change what it likes to do and how well it obeys. |
 | How far the techs go | Stone, bronze, iron, gunpowder. |
-| Armies | Direct control of each soldier: box selection, control groups, formations. |
+| Armies | Direct control of regiments: box selection, control groups, fronts drawn on the ground, formations, nerve. |
 | Winning | Take villages by force or by belief. A god with no village is out. |
 
 ## How the plugins meet
@@ -24,8 +24,8 @@ others' rules, and none edits the world. The game joins them.
 | `strata_tech` | a tree read from text, and one side's study | nothing |
 | `strata_land` | heights, start places, resource nodes, ways to walk | Strata |
 | `strata_tiles` | block textures from a pattern, two colours and a seed | Strata |
-| `strata_command` | the selection, control groups, formations, the camera | Strata |
-| `strata_army` | kinds of soldier, and soldiers in the field | `strata_land` |
+| `strata_command` | the selection, control groups, fronts drawn with the mouse, army formations, the camera | Strata |
+| `strata_army` | kinds of soldier, regiments in the field, their formations and nerve | `strata_land` |
 | `strata_creature` | a creature's mind, and its body and clips | `strata_land` |
 | `strata_faith` | towns' faith, influence, belief | Strata |
 | `strata_hand` | a hand that lifts and throws, and thrown-body flight | `strata_command` |
@@ -62,6 +62,91 @@ and the bench work:
   minutes on "fairly". Leviathans may still come.
 - **Terrain change is small on purpose.** Raise Land, Sink Land, meteors,
   earthquakes and cannon change the ground. Nothing else digs.
+
+## Armies
+
+Soldiers live and fight in regiments (`StrataArmy.Field`). A regiment has a
+banner, a front, a formation, a stance, and a nerve of its own. Orders go to
+regiments. Each man has a place in the ranks and keeps to it; when one falls,
+another steps up.
+
+One order at a war yard takes one villager and raises a file: six foot, four
+hunters, skirmishers or grenadiers, three riders, or one engine. The button
+orders a full regiment, as far as the village can pay. Against leviathans,
+buildings and villagers a man counts for his part of a file (`share`), so a
+file does there what one soldier did before.
+
+| To do this | Do this |
+|---|---|
+| Pick regiments | click a man or a banner, or drag a box |
+| March | right click. They keep the army formation in use. |
+| Attack | right click on an enemy |
+| Draw the front | drag with the right button from left to right. They face away from you. |
+| Fight on the way, add orders, stop | F, Shift, X |
+| Formation, stance, run, shoot at will, join up | G, Y, N, U, M |
+| Army formation | Alt and 1 to 9 |
+| Keep one of your own | Ctrl Alt and 5 to 9, or "Keep this" |
+| Control groups | Ctrl and 1 to 9, then 1 to 9 |
+
+**Formations** (`StrataArmy.Ranks`). A kind knows only those that suit it.
+
+| Formation | Good for | Bad for |
+|---|---|---|
+| Line | the most blows and shots to the front | its flanks |
+| Column | quick marches, gates and bridges | fighting |
+| Square | no flank and no rear; stops riders | marching, and shots fall thick in it |
+| Wedge | a charge that goes deep | standing to be hit |
+| Loose order | fewer hit by shots and stones | being charged |
+| Shield wall | shots from the front, standing fast | slow, and hits less |
+
+**Stances.** Hold: stand, fight only what comes. Guard: meet what comes near and
+go back. Charge: go at what is seen. Skirmish: shoot, and draw off.
+
+**Nerve** (`StrataArmy.Nerve`) goes from 0 to 100. It drifts toward what the
+moment calls for, down faster than up. The marks are steady, shaken (under 50),
+wavering (under 32) and running (under 16). These wear it down: men lost, blows
+from the flank and the rear, a charge taken, weariness, greater numbers, friends
+who run, and an enemy's leviathan near. These lift it: a captain, a shrine, your own
+leviathan, a healing, and time. Fire from the sky frightens all it falls among. A
+broken regiment runs to the nearest village of its god. There it may come together
+again. The bar on the banner is the nerve; its colour is the mood.
+
+**Army formations** (`StrataCommand.Array`, `drills.march`). Four are ready made:
+battle line, bows forward, horns, hedge. Five places are for your own. A kept one
+holds each regiment's place, width, formation and stance, and what part it plays. Set
+on another army, each place is filled by the same kind if there is one, then by
+the same role, then by one that can stand in. Regiments left over stand beside
+their own sort. They are in `formations.save` beside the saved wars, so they serve
+in every war.
+
+**Soldiers.** Each has a job and something to fear (`job` in `rules.march`).
+
+| Age | Soldier | Opened by | Job | Fears |
+|---|---|---|---|---|
+| Stone | Clubman | the start | cheap line | arrows, everything later |
+| Stone | Skirmisher | the start | harries, and bites through armour | archers, riders |
+| Stone | Archer | Archery | shoots over the line | riders |
+| Bronze | Spearman | Spearmen | holds, stops riders | archers, swords |
+| Bronze | Axeman | Bronze Working | hews armour and doors | arrows, riders |
+| Bronze | Captain | Bronze Working | steadies those near him | being reached |
+| Bronze | Horseman | Riding | flanks, runs down archers | spears |
+| Bronze | Harpooner | Harpoons | slows a leviathan | soldiers |
+| Bronze | each people's own | the Bronze age | see Peoples | |
+| Iron | Swordsman | Swordsmen | beats other foot | axes, bolts, guns |
+| Iron | Pikeman | Iron Working | no charge gets through | flanks, shots |
+| Iron | Crossbowman | Ballistics | pierces armour | being reached while loading |
+| Iron | Cataphract | Barding | one great charge | pikes, bolts, tiring |
+| Iron | Catapult, Ballista | Siegecraft, Ballistics | walls and deep ranks; leviathans | anyone near |
+| Powder | Grenadier | Gunpowder | bombs on packed men and walls | longer reach, riders |
+| Powder | Musketeer | Muskets | volleys from two ranks | swords between shots |
+| Powder | Cannon, Harpoon Gun | Cannon, Harpoon Guns | walls and ranks; leviathans | anyone near |
+
+**Rivals** (`warlord.march`) raise whole regiments of the role their army most
+lacks. They choose an army formation by who they will meet, send riders round the side at
+the shooters, keep engines on the walls, and go home when outmatched or when their men
+lose heart. They count strength in villagers, and keep at most 64 under arms.
+
+`STRATA_BENCH=2` times a battle of four hundred men. `STRATA_SHOW=10` draws one.
 
 ## Fighting a leviathan
 
@@ -220,6 +305,8 @@ if not.
 - `icons.march` holds the icons, 12 by 12, as rows of letters. They go to the
   renderer as one image when the game starts.
 - `style.march` draws the carved panels.
+- `warcard.march` is the card for the regiments picked, and its tips.
+  `banners.march` draws the banners, and the front as it is drawn on the ground.
 - `emblems.march` holds the twelve signs a god can go by, as rows of `#`. The
   sigil over a village and the icon on a panel are both made from them. A god's
   is `go_sign`; the seed deals the rivals theirs.

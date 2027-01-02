@@ -16,6 +16,24 @@ first light and the view turns slowly about it, behind carved buttons. The
 leviathan and the sign you choose change there at once. Bridges have rails, and
 harpoons in flight look like harpoons.
 
+**Regiments.** `StrataArmy.Field` holds regiments (`ArBand`) now, not lone
+soldiers. Each has a front, a formation, a stance and a nerve, and breaks and runs
+before its last man falls. Orders (`march`, `attack`, `halt`, `stance` and the new
+`formed`, `running`, `firing`, `merge`) take regiment ids, and `march` takes posts
+(`post`). `step_suited` takes a scene (`ArScene`): marks, auras that give heart or dread,
+and where the broken run to. `StrataArmy.Ranks` has six formations and
+`StrataArmy.Nerve` the rules of nerve. Flanks, charges, braced spears and tiredness count.
+
+**Army formations.** In `strata_command`, a drag with the right button draws a
+front (`CmLined`, `lining`, `front`), and alt with a number asks for an army formation
+(`CmPlanned`). `StrataCommand.Array` draws several regiments up by role, and keeps an
+arrangement so that another army can take it. `StrataCommand.Saved` writes it to a file.
+
+**War in Leviathan.** Armies are regiments with banners. Seven new soldiers bring the
+kinds to 22. There are four ready made army formations and five places for your own, which are
+kept between wars. Rivals raise mixed armies, flank, and withdraw. Barding is a new
+tech. Saves from before are refused.
+
 **The hand is a god's hand.** `StrataHand.Pose` is made anew: three joints a
 finger, nine moving clips (rest, point, reach, clutch, pinch, fist, cradle, wind
 up, fling) and `HpManner`, which eases it from one way of

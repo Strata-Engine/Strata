@@ -1,0 +1,85 @@
+-- Captaincy — orders to regiments, as the player gives them: the realm in,
+-- the realm out. The screen (Leviathan) turns keys and clicks into these, and
+-- Leviathan.Warcard has the buttons.
+mod Leviathan.Captaincy do
+
+  alias StrataArmy.Field as CpA
+  alias StrataCommand.Hand as CpH
+  alias Leviathan.Drills as CpD
+  alias Leviathan.Realm as CpM
+
+  doc "The player's regiments among [ids]."
+  fn mine(r : Leviathan.Realm.Realm, ids : List(Int)) : List(Int) do List.filter_map(r.rm_army.af_bands, fn b -> if b.ab_side == 0 && List.member(ids, b.ab_id) do Some(b.ab_id) else None end) end
+  pfn first(r : Leviathan.Realm.Realm, ids : List(Int)) : Option(StrataArmy.Field.ArBand) do List.find(r.rm_army.af_bands, fn b -> b.ab_side == 0 && List.member(ids, b.ab_id)) end
+  pfn with_army(r : Leviathan.Realm.Realm, f : StrataArmy.Field.ArField) : Leviathan.Realm.Realm do { r with rm_army: f } end
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+
+  doc "Where they would stand for army formation [plan] if sent to (x, z): facing the way they go, or as they do if it is a step away."
+  fn sent(r : Leviathan.Realm.Realm, ids : List(Int), kept : List((Int, StrataCommand.Array.CmPlan)), plan : Int, x : Float, z : Float) : List(StrataCommand.Array.CmStand) do
+    match CpD.middle(r.rm_army, ids) do
+      (mx, mz) -> CpD.stands(r.rm_army, ids, kept, plan, x, z, if hypot(x -. mx, z -. mz) < 12.0 do CpD.facing(r.rm_army, ids) else Math.atan2(x -. mx, z -. mz) end, 0.0)
+    end
+  end
+  doc "Where they would stand on a front drawn from its left end to its right."
+  fn fronted(r : Leviathan.Realm.Realm, ids : List(Int), kept : List((Int, StrataCommand.Array.CmPlan)), plan : Int, line : ((Float, Float), (Float, Float))) : List(StrataCommand.Array.CmStand) do
+    match line do (a, b) -> match CpH.front(a, b) do (x, z, yaw, wide) -> CpD.stands(r.rm_army, ids, kept, plan, x, z, yaw, Math.max_float(3.0, wide)) end end
+  end
+  doc "The regiments sent to stands: [push] to fight what they meet, [more] after the orders they have."
+  fn march(r : Leviathan.Realm.Realm, ss : List(StrataCommand.Array.CmStand), push : Bool, more : Bool) : Leviathan.Realm.Realm do with_army(r, CpD.send(r.rm_army, r.rm_ways, ss, push, more)) end
+  doc "Drawn up in army formation [plan] about where they are."
+  fn drawn_up(r : Leviathan.Realm.Realm, ids : List(Int), kept : List((Int, StrataCommand.Array.CmPlan)), plan : Int) : Leviathan.Realm.Realm do
+    match CpD.middle(r.rm_army, ids) do (x, z) -> march(r, CpD.stands(r.rm_army, ids, kept, plan, x, z, CpD.facing(r.rm_army, ids), 0.0), false, false) end
+  end
+  doc "The regiments in formation [n], those that know it."
+  fn formed(r : Leviathan.Realm.Realm, ids : List(Int), n : Int) : Leviathan.Realm.Realm do with_army(r, CpA.formed(r.rm_army, ids, n)) end
+  doc "The next formation the first of them knows, for all of them."
+  fn next_form(r : Leviathan.Realm.Realm, ids : List(Int)) : Leviathan.Realm.Realm do
+    match first(r, ids) do
+      None -> r
+      Some(b) ->
+        let known = (CpA.kind_of(r.rm_army, b.ab_kind)).ak_forms
+        formed(r, ids, List.find(known, fn k -> k > b.ab_form) |> Option.unwrap_or(0))
+    end
+  end
+  doc "A stance for them, or the next one after the first's if [n] is -1. Only those who shoot can skirmish."
+  fn stance(r : Leviathan.Realm.Realm, ids : List(Int), n : Int) : Leviathan.Realm.Realm do
+    match first(r, ids) do
+      None -> r
+      Some(b) ->
+        let shoots = fn i -> match CpA.band(r.rm_army, i) do
+          Some(o) -> match CpA.kind_of(r.rm_army, o.ab_kind) do k -> k.ak_shot > 0.0 && !k.ak_steady end
+          None -> false
+        end
+        let s = if n >= 0 do n else (b.ab_stance + 1) % (if shoots(b.ab_id) do 4 else 3 end) end
+        with_army(r, CpA.stance(r.rm_army, if s == 3 do List.filter(ids, shoots) else ids end, s))
+    end
+  end
+  doc "Running if they walk, and walking if they run."
+  fn run(r : Leviathan.Realm.Realm, ids : List(Int)) : Leviathan.Realm.Realm do
+    match first(r, ids) do
+      Some(b) -> with_army(r, CpA.running(r.rm_army, ids, !b.ab_run))
+      None -> r
+    end
+  end
+  doc "Shooting at will if they wait for the word, and waiting if they do not."
+  fn fire(r : Leviathan.Realm.Realm, ids : List(Int)) : Leviathan.Realm.Realm do
+    match first(r, ids) do
+      Some(b) -> with_army(r, CpA.firing(r.rm_army, ids, !b.ab_fire))
+      None -> r
+    end
+  end
+  doc "Worn regiments of a kind made into fuller ones."
+  fn merge(r : Leviathan.Realm.Realm, ids : List(Int)) : Leviathan.Realm.Realm do with_army(r, CpA.merge(r.rm_army, ids)) end
+  doc "The regiments stopped."
+  fn halt(r : Leviathan.Realm.Realm, ids : List(Int)) : Leviathan.Realm.Realm do with_army(r, CpA.halt(r.rm_army, ids)) end
+  doc "Is the id something of another god's that can be attacked: a regiment, a leviathan, a building or one of the people? Those who follow no god may be too."
+  fn target(r : Leviathan.Realm.Realm, id : Int) : Bool do
+    if id < 0 do false
+    else match CpA.band(r.rm_army, id) do
+      Some(b) -> b.ab_side != 0
+      None -> List.any(CpM.marks(r), fn m -> m.am_id == id && CpM.foes(0, m.am_side))
+    end end
+  end
+  doc "The regiments sent at it."
+  fn attack(r : Leviathan.Realm.Realm, ids : List(Int), id : Int, more : Bool) : Leviathan.Realm.Realm do with_army(r, CpA.attack(r.rm_army, ids, id, more)) end
+end

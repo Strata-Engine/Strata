@@ -91,8 +91,8 @@ parts that open a window.
 | `plugins/strata_tech` | tech trees: a tree from text, study that runs, queues and spreads; needs nothing else |
 | `plugins/strata_land` | strategy maps: an island's heights, start places, resources |
 | `plugins/strata_tiles` | block textures painted from a pattern, two colours and a seed |
-| `plugins/strata_command` | RTS hands: selection, control groups, formations, orders, a camera |
-| `plugins/strata_army` | soldiers in the field: marching, fighting, shots, sieges |
+| `plugins/strata_command` | RTS hands: selection, control groups, fronts drawn with the mouse, army formations, a camera |
+| `plugins/strata_army` | regiments in the field: formations, nerve, flanks, charges, shots, sieges |
 | `plugins/strata_creature` | giant animals with needs, habits that praise and blame shape, and a leash |
 | `plugins/strata_faith` | gods' influence, and villages' faith and belief |
 | `plugins/strata_hand` | an animated voxel hand of a god over the land: press and hold to lift, swing to throw, and how thrown things fly, skip and roll |

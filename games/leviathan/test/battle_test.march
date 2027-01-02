@@ -1,0 +1,146 @@
+mod BattleTest do
+  alias Leviathan.Rules as BtR
+  alias Leviathan.Realm as BtM
+  alias Leviathan.Drills as BtD
+  alias Leviathan.Captaincy as BtC
+  alias StrataArmy.Field as BtA
+
+  pfn small() : Leviathan.Realm.Realm do BtM.make(3, 256.0, 1, 0) end
+  pfn run(r : Leviathan.Realm.Realm, n : Int) : Leviathan.Realm.Realm do if n <= 0 do r else run(Tuple.first(BtM.take_shows(BtM.step(r))), n - 1) end end
+  pfn first(r : Leviathan.Realm.Realm, side : Int) : StrataTowns.TwTown do
+    match BtM.towns_of(r, side) do
+      Cons(t, _) -> t
+      Nil -> panic("no village")
+    end
+  end
+  -- regiments of (kind, men, x, z) on a side, in full
+  pfn with_(r : Leviathan.Realm.Realm, side : Int, yaw : Float, them : List((Int, Int, Float, Float))) : Leviathan.Realm.Realm do
+    List.fold_left(List.enumerate(them), r, fn (a, e) -> match e do (i, (k, n, x, z)) -> { a with rm_army: BtA.raise_band(a.rm_army, 300000 + side * 10000 + i * 100, n, k, side, x, z, yaw, 0) } end)
+  end
+  pfn bare(r : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do { r with rm_minds: Nil } end
+  pfn ids(r : Leviathan.Realm.Realm, side : Int) : List(Int) do List.map(BtA.bands_of(r.rm_army, side), fn b -> b.ab_id) end
+  pfn stand_of(r : Leviathan.Realm.Realm, ss : List(StrataCommand.Array.CmStand), kind : Int) : List((Float, Float)) do
+    List.filter_map(ss, fn s -> match BtA.band(r.rm_army, s.ms_id) do
+      Some(b) -> if b.ab_kind == kind do Some((s.ms_x, s.ms_z)) else None end
+      None -> None
+    end)
+  end
+
+  describe "Army formations" do
+    test "the battle line puts foot before shooters and riders on both wings" do
+      let r = with_(small(), 0, 0.0, [(1, 18, 0.0, 0.0), (0, 18, 10.0, 0.0), (3, 9, 20.0, 0.0), (3, 9, 30.0, 0.0), (2, 18, 40.0, 0.0)])
+      let ss = BtD.stands(r.rm_army, ids(r, 0), Nil, 1, 0.0, 0.0, 0.0, 0.0)
+      Test.assert_eq(5, List.length(ss), "a place for each")
+      match (stand_of(r, ss, 1), stand_of(r, ss, 0), stand_of(r, ss, 3)) do
+        ([(ax, az)], [(cx, cz)], [(r1x, _), (r2x, _)]) ->
+          Test.assert_true(az < cz -. 2.0, "archers behind")
+          Test.assert_true(Math.min_float(r1x, r2x) < Math.min_float(ax, cx) && Math.max_float(r1x, r2x) > Math.max_float(ax, cx), "a wing each")
+        _ -> panic("other stands")
+      end
+    end
+    test "an arrangement kept is set again, and another army fills its places by role" do
+      -- clubmen with archers well out to the right of them and riders behind
+      let r = with_(small(), 0, 0.0, [(0, 18, 0.0, 0.0), (1, 18, -30.0, -4.0), (3, 9, 0.0, -25.0)])
+      let p = BtD.taken(r.rm_army, ids(r, 0), "Hook")
+      let kept = [(5, p)]
+      Test.assert_eq(("Hook", "Empty"), (BtD.name(kept, 5), BtD.name(kept, 6)), "its name")
+      let place = fn (r1, k) -> match stand_of(r1, BtD.stands(r1.rm_army, ids(r1, 0), kept, 5, 100.0, 100.0, 0.0, 0.0), k) do
+        Cons(q, _) -> q
+        Nil -> panic("no place")
+      end
+      match (place(r, 0), place(r, 1), place(r, 3)) do ((cx, cz), (ax, az), (hx, hz)) ->
+        Test.assert_true(Math.abs(cx -. ax -. 30.0) < 1.5 && Math.abs(cz -. az -. 4.0) < 1.5 && Math.abs(cz -. hz -. 25.0) < 1.5 && Math.abs(cx -. hx) < 1.5, "the same again")
+      end
+      -- years later: swordsmen, crossbowmen, cataphracts, and a second of crossbowmen
+      let r2 = with_(small(), 0, 1.0, [(20, 9, 0.0, 0.0), (19, 18, 5.0, 0.0), (4, 18, 9.0, 0.0), (19, 18, 30.0, 0.0)])
+      Test.assert_eq(4, List.length(BtD.stands(r2.rm_army, ids(r2, 0), kept, 5, 100.0, 100.0, 0.0, 0.0)), "no one left out")
+      match (place(r2, 4), place(r2, 19), place(r2, 20)) do ((cx, cz), (ax, _), (_, hz)) ->
+        Test.assert_true(cx -. ax > 12.0, "crossbowmen where the archers were")
+        Test.assert_true(cz -. hz > 12.0, "cataphracts where the riders were")
+      end
+    end
+    test "formations are kept in a file of their own, and come back" do
+      let r = with_(small(), 0, 0.0, [(0, 18, 0.0, 0.0), (1, 18, 0.0, -9.0)])
+      let p = BtD.taken(r.rm_army, ids(r, 0), "Two rows")
+      match Strata.Pack.decode(Strata.Pack.encode(BtD.of_kept([(7, p)]))) do
+        Ok(v) -> Test.assert_eq([(7, p)], BtD.to_kept(v), "the same")
+        Err(why) -> panic(why)
+      end
+      Test.assert_eq(Nil, BtD.to_kept(Strata.Pack.PkInt(4)), "something else is nothing")
+      Test.assert_eq(5, BtD.spare(Nil), "the first place free")
+    end
+    test "a front drawn is stood on, and facing away from who drew it" do
+      let r0 = bare(small())
+      let t = first(r0, 0)
+      let r = with_(r0, 0, 0.0, [(0, 18, t.tw_x +. 8.0, t.tw_z +. 8.0), (2, 18, t.tw_x -. 8.0, t.tw_z +. 8.0)])
+      let ss = BtC.fronted(r, ids(r, 0), Nil, 0, ((t.tw_x +. 16.0, t.tw_z +. 14.0), (t.tw_x -. 16.0, t.tw_z +. 14.0)))
+      -- from left at +x to right at -x is facing +z
+      Test.assert_true(List.all(ss, fn s -> Math.abs(s.ms_yaw) < 0.01), "the way they face")
+      let r1 = run(BtC.march(r, ss, false, false), 300)
+      Test.assert_true(List.all(BtA.bands_of(r1.rm_army, 0), fn b -> List.any(ss, fn s -> s.ms_id == b.ab_id && Math.abs(b.ab_x -. s.ms_x) < 9.0 && Math.abs(b.ab_z -. s.ms_z) < 9.0)), "they are there")
+    end
+  end
+
+  describe "Banners" do
+    test "banners that would meet are one, an enemy's moves aside, and no man is left out" do
+      let r = with_(with_(small(), 0, 0.0, [(0, 18, 0.0, 0.0), (1, 18, 9.0, 0.0), (2, 18, 18.0, 0.0)]), 1, 0.0, [(4, 18, 0.0, 9.0)])
+      let at = fn b -> if b.ab_side == 1 do (b, 104.0, 102.0) else if b.ab_kind == 2 do (b, 300.0, 100.0) else (b, 100.0 +. int_to_float(b.ab_kind) *. 6.0, 100.0) end end
+      let fs = Leviathan.Banners.laid(List.map(r.rm_army.af_bands, at), Nil, 32.0, 42.0)
+      Test.assert_eq(3, List.length(fs), "two together, one alone, one enemy")
+      Test.assert_eq(72, List.fold_left(fs, 0, fn (n, f) -> n + f.bf_men), "all counted")
+      Test.assert_true(List.all(fs, fn f -> List.all(fs, fn o -> (f.bf_x == o.bf_x && f.bf_y == o.bf_y) || Math.abs(f.bf_x -. o.bf_x) >= 32.0 || Math.abs(f.bf_y -. o.bf_y) >= 42.0)), "none over another")
+    end
+  end
+
+  describe "Regiments in the realm" do
+    test "a full regiment is ordered as far as a village can pay, and comes out as one" do
+      let r0 = bare(small())
+      let t = first(r0, 0)
+      let yard = { StrataTowns.plot(r0.rm_towns, t.tw_id, 5, t.tw_x +. 14.0, t.tw_z, 20, 10.0, 8.0, 0) with tp_id: 99003, tp_born: true, tp_hp: 480.0 }
+      let rich = { r0 with rm_towns: { r0.rm_towns with ts_places: Cons(yard, r0.rm_towns.ts_places), ts_towns: List.map(r0.rm_towns.ts_towns, fn o -> if o.tw_id == t.tw_id do { o with tw_food: 400.0, tw_wood: 400.0 } else o end) } }
+      match BtM.muster(rich, t.tw_id, 0) do
+        (_, why) -> Test.assert_eq("", why, "ordered")
+      end
+      let r1 = run(Tuple.first(BtM.muster(rich, t.tw_id, 0)), 900)
+      match BtA.bands_of(r1.rm_army, 0) do
+        [b] -> Test.assert_eq(18, b.ab_men, "three orders of six")
+        bs -> Test.assert_eq(1, List.length(bs), "one regiment")
+      end
+    end
+    test "a beaten regiment runs home before the last man falls, and comes together there" do
+      let r0 = bare(small())
+      let t = first(r0, 0)
+      let e = first(r0, 1)
+      let ux = e.tw_x -. t.tw_x
+      let uz = e.tw_z -. t.tw_z
+      let d = Math.sqrt(ux *. ux +. uz *. uz)
+      let at = fn far -> match StrataLand.Ways.stand_near(r0.rm_ways, StrataLand.Ways.walker(), t.tw_x +. ux /. d *. far, t.tw_z +. uz /. d *. far, 12.0) do
+        Some(p) -> p
+        None -> (t.tw_x, t.tw_z)
+      end
+      match (at(55.0), at(66.0)) do ((ax, az), (bx, bz)) ->
+        let yaw = Math.atan2(ux, uz)
+        let r1 = with_(with_(r0, 0, yaw, [(0, 18, ax, az)]), 1, yaw +. 3.1416, [(4, 18, bx, bz), (4, 18, bx +. 4.0, bz +. 14.0)])
+        let r2 = { r1 with rm_army: BtA.stance(r1.rm_army, ids(r1, 1), 2) }
+        -- the men when it broke, if it did
+        let broke = List.fold_left(List.range(0, 120), (r2, -1), fn (acc, _) -> match acc do (r, n) -> if n >= 0 do acc else
+          let r3 = run(r, 5)
+          (r3, match BtA.bands_of(r3.rm_army, 0) do
+            Cons(b, _) -> if BtA.broken(b) do b.ab_men else -1 end
+            Nil -> 0
+          end) end end)
+        Test.assert_true(Tuple.second(broke) >= 4, "men are left when it breaks: " ++ int_to_string(Tuple.second(broke)))
+      end
+    end
+    test "a rival raises more than one kind and keeps them in regiments" do
+      let r = Leviathan.Bench.run(BtM.make(5, 384.0, 2, 0), 4200, true)
+      let bs = r.rm_army.af_bands
+      Test.assert_true(List.length(List.dedup(List.sort_by(List.map(bs, fn b -> b.ab_kind), fn (a, b) -> a < b))) >= 3, "kinds")
+      Test.assert_true(List.any(bs, fn b -> b.ab_men >= 12), "and whole regiments")
+    end
+    test "every soldier has a job, and every kind that stands in an army a role" do
+      Test.assert_true(List.all(List.range(0, 22), fn k -> BtR.job(k) != "" && BtR.file(k) > 0 && !List.is_empty(BtD.roles(k))), "each")
+      Test.assert_eq(4, List.length(BtD.built()), "ready made")
+    end
+  end
+end
