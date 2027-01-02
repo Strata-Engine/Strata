@@ -93,7 +93,7 @@ parts that open a window.
 | `plugins/strata_tiles` | block textures painted from a pattern, two colours and a seed |
 | `plugins/strata_command` | RTS hands: selection, control groups, fronts drawn with the mouse, army formations, a camera |
 | `plugins/strata_army` | regiments in the field: formations, nerve, flanks, charges, shots, sieges |
-| `plugins/strata_creature` | giant animals with needs, habits that praise and blame shape, and a leash |
+| `plugins/strata_creature` | giant animals with needs, habits that praise and blame shape, skills they learn by doing and by watching, roles, and a leash |
 | `plugins/strata_faith` | gods' influence, and villages' faith and belief |
 | `plugins/strata_hand` | an animated voxel hand of a god over the land: press and hold to lift, swing to throw, and how thrown things fly, skip and roll |
 | `plugins/strata_seats` | holy places: finds a land's peaks, river banks, capes, woods and hollows, and keeps the strength of a seat that lives by the land it stands on |

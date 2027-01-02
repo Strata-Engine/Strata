@@ -1,8 +1,9 @@
 -- Bestiary: every species of strata_creature in a row on a plain, playing a clip.
 --
--- Left and right turn the camera, 1 to 8 choose the clip, Escape quits.
+-- Left and right turn the camera, 1 to 8 choose the clip, up and down go through all of them, Escape quits.
 -- STRATA_CLIP and STRATA_YAW choose at the start; STRATA_ONLY=n shows one species,
--- close; STRATA_DIST is how far off, in metres; STRATA_FRAMES=n runs n frames and writes one to STRATA_SHOT.
+-- close; STRATA_LOAD=1 puts a stone in each one's hands;
+-- STRATA_DIST is how far off, in metres; STRATA_FRAMES=n runs n frames and writes one to STRATA_SHOT.
 mod Bestiary do
 
   needs IO
@@ -30,16 +31,33 @@ mod Bestiary do
       Err(_) -> BsBl.empty()
     end
   end
-  type Shown = { bs_fig : Int, bs_x : Float, bs_clips : List(Int) }
+  type Shown = { bs_fig : Int, bs_x : Float, bs_clips : List(Int), bs_load : Int }
   pfn voxel() : Float do 0.25 end
   pfn cloth(i : Int) : (Float, Float, Float) do List.nth_opt([(0.10, 0.28, 0.85), (0.78, 0.07, 0.05), (0.06, 0.55, 0.2), (0.42, 0.08, 0.6), (0.75, 0.42, 0.03)], i) |> Option.unwrap_or((0.5, 0.5, 0.5)) end
-  pfn stand(a : Strata.Anim.Anim, one : Int, clip : Int) : (Strata.Anim.Anim, List(Shown), List(Strata.Rig.Rig)) do
+  -- a grey stone, [n] voxels across
+  pfn stone(n : Int) : Strata.Rig.Rig do
+    let size = n * n * n
+    let c = int_to_float(n) *. 0.5
+    let sq = fn i -> match int_to_float(i) +. 0.5 -. c do d -> d *. d end
+    let grid = List.fold_left(List.range(0, size), NativeArray.make_u8(size, 0), fn (a, i) -> if sq(i % n) +. sq(i / n % n) +. sq(i / (n * n)) < c *. c do NativeArray.set_u8(a, i, 1) else a end)
+    match Strata.Rig.part(Strata.Rig.colour(Strata.Rig.new(0.5), 1, 0.42, 0.42, 0.45, 0.95, 0.0), -1, 0.0, 0.0, 0.0, n, n, n) do (r, p) -> Strata.Rig.anchor(Strata.Rig.with_grid(r, p, grid), p, c, c, c) end
+  end
+  -- the stone between its palms
+  pfn held(a : Strata.Anim.Anim, s : Shown) : Strata.Anim.Anim do
+    if s.bs_load < 0 do a
+    else match (Strata.Anim.socket(a, s.bs_fig, 2), Strata.Anim.socket(a, s.bs_fig, 3)) do
+      (Some((ax, ay, az, _)), Some((bx, by, bz, _))) -> Strata.Anim.place(a, s.bs_load, (ax +. bx) *. 0.5, (ay +. by) *. 0.5, (az +. bz) *. 0.5, Strata.Math.Quat.identity())
+      _ -> a
+    end end
+  end
+  pfn stand(a : Strata.Anim.Anim, one : Int, clip : Int, load : Int) : (Strata.Anim.Anim, List(Shown), List(Strata.Rig.Rig)) do
     List.fold_left(List.enumerate(BsB.species()), (a, Nil, Nil), fn (acc, p) -> match (acc, p) do
       ((w, shown, rigs), (i, b)) -> if one >= 0 && one != i do acc else match BsB.finish(w, b, voxel(), cloth(i)) do
         (w1, rid, clips) ->
           let x = if one >= 0 do 0.0 else int_to_float(i - 2) *. 21.0 end
           match Strata.Anim.spawn_at(w1, rid, x, 1.0, 0.0, Strata.Math.Quat.from_axis_angle(0.0, 1.0, 0.0, 0.0)) do
-            (w2, f) -> (play(w2, f, clips, clip), Cons({ bs_fig: f, bs_x: x, bs_clips: clips }, shown), Cons(rig_or(w2, rid), rigs))
+            (w2, f) -> match (if load >= 0 do Strata.Anim.spawn_at(w2, load, x, 1.0, 0.0, Strata.Math.Quat.identity()) else (w2, -1) end) do
+              (w3, l) -> (play(w3, f, clips, clip), Cons({ bs_fig: f, bs_x: x, bs_clips: clips, bs_load: l }, shown), Cons(rig_or(w3, rid), rigs)) end
           end
       end end
     end)
@@ -63,9 +81,9 @@ mod Bestiary do
     Strata.Ffi.Vk.poll()
     if Strata.Ffi.Vk.should_close() || Strata.Ffi.Vk.key(256) || (frames > 0 && frame >= frames) do ()
     else
-      let k = key_down(0, 0)
+      let k = if frame % 8 == 0 && Strata.Ffi.Vk.key(265) do (clip + 1) % BsB.clip_count() else if frame % 8 == 0 && Strata.Ffi.Vk.key(264) do (clip + BsB.clip_count() - 1) % BsB.clip_count() else key_down(0, 0) end end
       let a1 = if k >= 0 && k != clip do List.fold_left(shown, a, fn (w, f) -> play(w, f.bs_fig, f.bs_clips, k)) else a end
-      let a2 = Strata.Anim.update(a1, 1.0 /. 30.0)
+      let a2 = List.fold_left(shown, Strata.Anim.update(a1, 1.0 /. 30.0), held)
       let y1 = yaw +. (if Strata.Ffi.Vk.key(262) do 0.03 else 0.0 end) -. (if Strata.Ffi.Vk.key(263) do 0.03 else 0.0 end)
       match Strata.Render.sync(r, Strata.Stream.tick(s)) do
         (r1, s1) ->
@@ -102,12 +120,16 @@ mod Bestiary do
       let gen = Strata.Terrain.gen(fn (k, _seed) -> if Strata.Coord.ky(k) < 0 do Strata.Chunk.uniform(1) else Strata.Chunk.uniform(0) end)
       let st0 = Strata.Stream.set_focus(Strata.Stream.start(Strata.World.new(reg, gen, 1, 0.5), Strata.Stream.config(6, 2, 64, 3)), [(0.0, 1.0, 0.0)])
       let st = Strata.Stream.run_until_settled(st0, 100000)
-      match stand(Strata.Anim.open(16), one, clip) do
-        (a, shown, rigs) ->
+      let w0 = Strata.Anim.open(16)
+      match (if Authority.must(Env.get_int("STRATA_LOAD", 0)) == 1 do Strata.Anim.finish_rig(w0, stone(12)) else (w0, -1) end) do (w1, load) ->
+      match stand(w1, one, clip, load) do
+        (a, shown, rigs0) ->
+          let rigs = if load >= 0 do Cons(stone(12), rigs0) else rigs0 end
           let a0 = List.fold_left(shown, a, fn (w, f) -> Strata.Anim.place(w, f.bs_fig, f.bs_x, 0.0, 0.0, Strata.Math.Quat.identity()))
           match Strata.Render.sync(Strata.Render.new(8192), st) do
             (r, st2) -> loop_(st2, Strata.Render.figures(r, a0, rigs), a0, shown, clip, int_to_float(Authority.must(Env.get_int("STRATA_YAW", 30))) *. 0.01745, int_to_float(Authority.must(Env.get_int("STRATA_DIST", if one >= 0 do 38 else 78 end))), 0, frames, NativeArray.make_f32(16, 0.0))
           end
+      end
       end
       Strata.Ffi.Vk.close()
     end
