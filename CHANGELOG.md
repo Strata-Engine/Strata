@@ -5,6 +5,22 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Creatures that learn.** `StrataCreature.Craft` is new: the deeds a creature
+can do, the skills they use and the roles it can be given, as plain records a
+game adds to. A creature gets better at a skill by doing it, by being shown, by
+practice and by praise, its head has only so much room, and what it does not use
+fades. `born`, `step`, `teach` and `doing` now take the craft. Swimming is
+skill 0, so `cr_swim` is gone, and so are `deeds`, `deed_name` and `nature`. The
+body has 25 clips. `StrataTowns.aided` is work on a building by someone from
+outside the town.
+
+**Training your leviathan.** In Leviathan, K opens a panel with what it is doing
+and why, what praise would be for, its last lesson, its ten skills and its role.
+It builds, harvests, hauls, throws, fights other leviathans in turns, works
+miracles it has watched you work, performs, menaces villages, guards, puts out
+fires and plants trees. It is bad at all of them to begin with. Rivals train
+theirs by their nature. Saves from before are refused.
+
 **Seats of power.** `strata_seats` is a new plugin. It finds the peaks, river
 banks, capes, woods and hollows of a land, and keeps the strength of a holy place
 that is only as strong as its stones and the land it stands on. In Leviathan a

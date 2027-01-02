@@ -188,6 +188,67 @@ The world is a strange myth, not low fantasy.
   `lib/voice.march`.
 - Flowers spring from a kind leviathan's steps, embers from a cruel one's.
 
+## Training a leviathan
+
+A leviathan has skills from 0 to 1, shown as untaught, beginner (0.15), able
+(0.4), skilled (0.65) and master (0.88). `StrataCreature.Craft` holds the
+deeds, skills and roles as plain records, and `StrataCreature.Mind` does them
+and learns. `Leviathan.Lessons` is this game's own list, and says what each
+deed does to the realm as a list of acts. `Leviathan.Realm` carries those out.
+
+| Skill | Untaught | Master | Shown by |
+|---|---|---|---|
+| Swimming | wades | swims | nothing: time in the water |
+| Building | 16 s of a person's work a load | 52 s, and mends walls and the seat | putting a tree or boulder by hand on a building that wants work |
+| Tending | 7 food a load, 34 harm to the field | 25 food, no harm; plants woods | planting by hand; Bounty, Grove, Rain, Clear Skies |
+| Lifting | throws land up to 13 m off; 0.9 of a tree's wood | on the spot; 1.8 of it | lifting and throwing by hand |
+| War | a sweep, half of it felt by its own side | sweep, stomp, roar and charge; spares its own | its god's soldiers fighting near it; cruel miracles |
+| Wrestling | blows | guards, grapples and throws | nothing: doing it |
+| Magic | miracles 0.35 as strong as its god's | 0.8 | watching any miracle |
+| Showing off | a dance | a dance, a bow, a feat of strength, a leap, a song | another leviathan's feats |
+| Menace | 3 belief lost a roar | 10 | cruel miracles |
+| Guarding | 2 heart to soldiers by it | 8; puts out fires well | soldiers standing near it; Healing, Mist |
+
+**How it learns.** A deed done gives 0.035. Praise for it gives 0.045 more, and
+makes it like the deed better. Being shown gives 0.07, up to 0.5. Practice
+gives 0.009 every three seconds, up to 0.42, so mastery takes real work.
+Praise and blame are always for the deed it did last, and the training panel
+says which that is before you press.
+
+**Limits.** Its head holds 2.2 skills and 1.2 more for each point of its
+species' wits. Past that, each thing learnt pushes out what it has not used for
+longest. Skills also fade slowly when unused. Swimming takes no room.
+
+**Magic.** It learns a miracle by seeing it about three times, and holds four.
+It learns none that shape the land, and not Earthquake or Meteor. It then works
+it by itself, at most every half minute, at the cost of its own rest. A kind
+one looks for the hungry and the hurt, a cruel one for enemies.
+
+**Mistakes.** The less it knows, the more goes wrong: the chance is 0.32 for the
+untaught and falls with the square of what is still to learn. It drops trees on
+houses, eats the harvest it carries, drops a boulder on its own foot, fans a
+fire, eats the sapling and sets off magic in its own face.
+
+**Roles.** As it likes, Builder, Gatherer, Warrior, Entertainer, Guard, Terror.
+A role makes its deeds up to three times as pressing, and others a quarter, as
+far as the leviathan heeds it. While its village has less than 20 ore it takes
+home a boulder before a tree. It heeds it as it obeys, and less when the role
+is against its manner: a kind one makes a poor Terror. Hunger, rest and wounds
+come first. An order still goes before a role.
+
+**Rivals.** `Lessons.schooling` gives a role and a skill to practise by a god's
+nature, and `Lessons.regard` what it praises. Warlike gods raise warriors and
+terrors, devout ones entertainers and mages, learned ones builders and
+gatherers. All turn to war when an enemy is at their gates. One
+under two thirds of its strength is slower to go looking for a fight, and one
+under a third does not.
+
+A fight between two goes in turns of 1.6 seconds: blows, guards, grapples and
+throws, and one that is out of breath stands open. Against soldiers the blow of
+a master is 1.1 of the old one and that of the untaught 0.66.
+
+For pictures, `STRATA_ACT=k` plays on until your leviathan does clip k.
+
 ## Saving
 
 A save is the realm, not the blocks: the world is made from the realm on
