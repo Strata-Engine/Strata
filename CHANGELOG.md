@@ -5,6 +5,11 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Rain stops.** In `Strata.Weather`, rain and storm that are no longer wanted now
+reach zero. They only got fainter before, so thin streaks fell from a clear sky
+for good. In Leviathan the end of a war is told on a card, with what each rival
+was after all along.
+
 **Other gods to deal with.** `strata_accord` is a new plugin. It keeps what sides
 and places think of each other, offers, alliances and truces, leagues, trade
 routes and travellers on foot, and characters with aims. In Leviathan villages
