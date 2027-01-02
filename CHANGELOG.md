@@ -55,6 +55,15 @@ front (`CmLined`, `lining`, `front`), and alt with a number asks for an army for
 (`CmPlanned`). `StrataCommand.Array` draws several regiments up by role, and keeps an
 arrangement so that another army can take it. `StrataCommand.Saved` writes it to a file.
 
+**Battles worth fighting.** `strata_army` has regiments that hide (`unseen`), dig in, crowd
+each other (`jammed`), learn, lose heart when friends run and wheel off to charge again.
+`ArBand` has `ab_jam`. In Leviathan a general leads each computer army: it scouts, draws up,
+sends its wings round and goes in as one. Each people has three soldiers of its own, eight
+of them new, and is good at some common kinds and poor at others. War yards keep so many soldiers and no
+more, and rivals dare more as a war grows long. Men are thrown by charges, and arms,
+banners and trampled earth stay on the field for a while. Drums, cheers and a word after the
+battle. `STRATA_BENCH=3` fights trial battles. Saves from before are refused.
+
 **War in Leviathan.** Armies are regiments with banners. Seven new soldiers bring the
 kinds to 22. There are four ready made army formations and five places for your own, which are
 kept between wars. Rivals raise mixed armies, flank, and withdraw. Barding is a new

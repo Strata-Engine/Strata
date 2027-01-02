@@ -132,7 +132,7 @@ in every war.
 | Bronze | Captain | Bronze Working | steadies those near him | being reached |
 | Bronze | Horseman | Riding | flanks, runs down archers | spears |
 | Bronze | Harpooner | Harpoons | slows a leviathan | soldiers |
-| Bronze | each people's own | the Bronze age | see Peoples | |
+| each | each people's own, three of them | its age | see Peoples | |
 | Iron | Swordsman | Swordsmen | beats other foot | axes, bolts, guns |
 | Iron | Pikeman | Iron Working | no charge gets through | flanks, shots |
 | Iron | Crossbowman | Ballistics | pierces armour | being reached while loading |
@@ -145,9 +145,47 @@ in every war.
 **Rivals** (`warlord.march`) raise whole regiments of the role their army most
 lacks. They choose an army formation by who they will meet, send riders round the side at
 the shooters, keep engines on the walls, and go home when outmatched or when their men
-lose heart. They count strength in villagers, and keep at most 64 under arms.
+lose heart. They count strength in villagers. They prefer the kinds a village's people
+are good at. Little idle regiments of one kind join up. An attack gathers first. One
+quick regiment scouts, the army stops about 80 m short and draws up, and only then it
+goes in. The regiments at home meet whoever comes near. Late in a war they dare more,
+and most of all against the strongest god, so that wars end.
 
-`STRATA_BENCH=2` times a battle of four hundred men. `STRATA_SHOW=10` draws one.
+**How many.** A god can keep six files and eight more for each village with a war yard,
+sixty at most (`Realm.room`). The tip of the soldier count shows both numbers.
+
+**Generals** (`general.march`) lead both sides in a battle, whoever owns them. Shooters
+go first while the line waits behind. Riders and axemen on a wing go round, out of
+sight, and come in from behind. Points turn a square to riders and a line to foot. Foot
+that comes late goes in at the side of someone a friend already holds. An army that is
+stronger by an eighth keeps one regiment in four back until a third of the line is at
+it. Equals keep none: the trials show that a reserve is then a hole in the line.
+
+**Ground** (`terrain.march`). Woods hide a regiment that stands quiet in them until an
+enemy is about 20 m away. They break up close order and slow riders. Mud and fords slow
+all but light feet. High ground gives shots reach and blows weight. Regiments that
+crowd each other fight worse.
+
+**Experience.** Regiments that fight learn, in three steps, and keep it. Recruits who
+join them thin it out. The gold lines on a banner count the steps. A red wedge at each side of a
+banner means that they are struck from the flank or the rear.
+
+**What is seen** (`fray.march`). Those who fall go over, and a charge, a bomb or a
+leviathan flings them. Shields, spears, arrows and fallen banners lie where they fell. Earth
+is trampled where lines lock and burnt where bombs burst. All of it fades in time, and
+there is a fixed most of each: 90 fallen and 320 things. None of it is in the war, so it is
+not saved and cannot change who wins. Each regiment carries a standard in its front rank.
+Drums beat faster as lines close. A word about the fight comes ten seconds after the last
+blow. `RsMoment` tells the camera of turning points: a charge, a rout, a captain's fall, a
+leviathan down.
+
+**Trials** (`trials.march`). `STRATA_BENCH=3` fights battles between generals, with no
+window and no villages. `STRATA_TRIAL` is 1 for one regiment against one, 2 for plans, 3
+for one kind against a mixed army at equal cost, 4 for the peoples, 5 for how long
+battles last; `STRATA_TIMES` is how many of each. Change a number in the rules, then run them.
+
+`STRATA_BENCH=2` times a battle of four hundred men. `STRATA_SHOW=10` draws one,
+`STRATA_WARP` seconds in, and with `STRATA_FILM` as the camera sees it.
 
 ## Fighting a leviathan
 
@@ -219,12 +257,22 @@ picks one. Villages that follow no god get the people their land suits: high,
 wooded, by water or open, shared out evenly. Each god, the player too, wakes
 among the people of the nearest such village.
 
-| People | Gift to all their god's villages | Soldier of their own |
+| People | Gift to all their god's villages | Soldiers of their own |
 |---|---|---|
-| Ashkar | builds faster, stands longer | guard: long reach, ruins riders |
-| Ixim | learns faster | jaguar warrior: quick, hits hard, unarmoured |
-| Sumari | richer fields | net thrower: holds leviathans, brings riders down |
-| Oruk | has more children, sends settlers from a smaller village | horse archer: shoots from the saddle, weak when caught |
+| Ashkar | builds faster, stands longer | slinger (Stone): outranges bows, further from a height; guard (Bronze): ruins riders; sapper (Powder): digs in, shots do half |
+| Ixim | learns faster | blowpiper (Stone): hides, its darts tire; jaguar warrior (Bronze): fierce charge, unarmoured; eagle runner (Iron): flanks on foot through woods |
+| Sumari | richer fields | net thrower (Bronze): holds leviathans, brings riders down; chariot (Bronze): shakes all who face it; firepot thrower (Iron): scares, burns houses |
+| Oruk | has more children, sends settlers from a smaller village | horse archer (Bronze): shoots from the saddle; keshik (Iron): charges, wheels off, charges again; war wagon (Powder): a wall on wheels with guns |
+
+Each people is also good at some of the soldiers all can raise, and poor at others
+(`cu_bents`). It goes with the village that raised the regiment.
+
+| People | Good at | Poor at |
+|---|---|---|
+| Ashkar | points and heavy foot: stand longer, longest on high ground | riders: weak charge, soon tired |
+| Ixim | light foot, axemen, skirmishers: quick, long winded, at home in woods | armour and horses: lose heart sooner |
+| Sumari | points and shooters: turn and close ranks faster, load faster, not slowed by mud and fords | clubs, axes and swords: tire and lose heart sooner |
+| Oruk | riders: quicker, harder, longer winded, and they wheel off after a charge | foot loses heart sooner, and engines load slower |
 
 `lib/build.march` paints what each people builds: a table says what it builds
 with in each age and which shapes it takes, and the painters share their parts.
@@ -237,7 +285,7 @@ plain felt tents to painted ones about a gilded log hall. `STRATA_PEOPLE` and
 soldiers.
 
 A village keeps its people whoever rules it, and only they can train their own
-soldier, from the Bronze age on. So which village to take is a choice, and a
+soldiers, each from its age on. So which village to take is a choice, and a
 god with many peoples has a richer army. The gift goes by the god's own
 people, not the village's, so it does not change as villages change hands.
 
