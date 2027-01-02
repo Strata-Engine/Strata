@@ -28,7 +28,7 @@
 /* Rewritten by build_shaders.sh whenever the shaders change: forge decides
  * whether to recompile this file from its text alone, not from the headers
  * it includes (GAPS S14). */
-#define STRATA_SHADERS_STAMP "0010f77c5f6608c1"
+#define STRATA_SHADERS_STAMP "8ecbea91a3447435"
 #include "strata_shaders.h"
 #include "strata_particles.h"
 #include "strata_alloc.h"
@@ -378,8 +378,8 @@ static struct {
  * sun colour 72, light volume size 76 (ints). */
 #define UBO_SEA 440            /* vec4: x, z the wind's direction (unit), the open sea's wave height in metres (0: no sea state), whitecaps 0..1 (sv_set_sea) */
 #define UBO_SEA_MAP 444        /* vec4: x0, z0 the sea map's low corner and its cell size, in metres (sv_set_sea_map) */
-#define UBO_SEA_GRID 448       /* vec4: the sea map's cells across and down (0: no map) */
-#define SV_SEA_CELLS 16384     /* the sea map's cells at most */
+#define UBO_SEA_GRID 448       /* vec4: the sea map's cells across and down (0: no map), 0, 1 when it is a shore map (sv_set_shore_map) */
+#define SV_SEA_CELLS 65536     /* the sea map's cells at most */
 #define SV_SEA_TILE 512        /* the sea's height tile: 512 x 512 cells of 0.5 m, 256 m square (sea.comp) */
 #define SV_SEA_TILE_M 256.0f
 #define UBO_SEA_WAVES 452      /* 9 vec4: the sea's waves (sv_set_sea): x, z its wavevector (radians a metre, whole cycles across the height tile), its wavenumber, its angular speed (radians a second) */
@@ -4519,6 +4519,14 @@ int64_t sv_set_sea_map(void *cells, int64_t w, int64_t h, double x0, double z0, 
     m[0] = (float)x0; m[1] = (float)z0; m[2] = (float)cell; m[3] = 0.0f;
     float *gr = g.ubo_map + UBO_SEA_GRID;
     gr[0] = (float)w; gr[1] = (float)h; gr[2] = 0.0f; gr[3] = 0.0f;
+    return 1;
+}
+
+/* The same grid as a shore map: each cell holds how far its water is from land,
+ * in metres, and water that is not the ocean's breaks along that shore. */
+int64_t sv_set_shore_map(void *cells, int64_t w, int64_t h, double x0, double z0, double cell) {
+    if (!sv_set_sea_map(cells, w, h, x0, z0, cell)) return 0;
+    g.ubo_map[UBO_SEA_GRID + 3] = 1.0f;
     return 1;
 }
 

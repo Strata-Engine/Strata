@@ -1,0 +1,74 @@
+-- Fauna: flocks go up and come down without a jump, and every figure is sound.
+mod StrataFauna.Test.Fauna do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataFauna.Flock as FtF
+  alias StrataFauna.Bodies as FtB
+  alias StrataFauna.Herd as FtH
+
+  pfn far(a : StrataFauna.Flock.FaOne, b : StrataFauna.Flock.FaOne) : Float do
+    Math.sqrt((a.fo_x -. b.fo_x) *. (a.fo_x -. b.fo_x) +. (a.fo_y -. b.fo_y) *. (a.fo_y -. b.fo_y) +. (a.fo_z -. b.fo_z) *. (a.fo_z -. b.fo_z))
+  end
+  pfn leaps(f : StrataFauna.Flock.FaFlock, n : Int, most : Float) : Float do
+    if n <= 0 do most
+    else
+      let g = FtF.step(f, 0.05, n % 900 == 0)
+      let m = List.fold_left(List.zip(FtF.all(f), FtF.all(g)), most, fn (a, p) -> match p do (x, y) -> Math.max_float(a, far(x, y)) end)
+      leaps(g, n - 1, m)
+    end
+  end
+
+  describe "Flocks" do
+    test "no member ever jumps, up or down or frightened" do
+      let fast = List.filter_map(List.range(0, 6), fn k -> match leaps(FtF.flock(k, 10.0, -20.0, 12.0, 6, 1234 + k * 77), 2400, 0.0) do v -> if v > 1.9 do Some((k, v)) else None end end)
+      Test.assert_eq(Nil, fast, "metres in a twentieth of a second")
+    end
+    test "a fright puts them up, and they come down in time" do
+      let f = { FtF.flock(0, 0.0, 0.0, 12.0, 5, 9) with ff_up: 0.0, ff_rise: false, ff_left: 50.0 }
+      let up = List.fold_left(List.range(0, 80), f, fn (a, i) -> FtF.step(a, 0.05, i == 0))
+      let _ = Test.assert_true(up.ff_up > 0.95, "up")
+      let _ = Test.assert_true(List.all(FtF.all(up), fn o -> o.fo_y > 3.0), "all of them")
+      let later = List.fold_left(List.range(0, 1300), up, fn (a, _) -> if a.ff_up <= 0.0 do a else FtF.step(a, 0.05, false) end)
+      Test.assert_eq(0.0, later.ff_up, "down again")
+    end
+    test "fish stay under the water but for a leap" do
+      let f = FtF.flock(4, 0.0, 0.0, 5.0, 7, 31)
+      let up = List.length(List.filter(List.range(0, 400), fn i -> List.any(FtF.all({ f with ff_time: int_to_float(i) *. 0.25 }), fn o -> o.fo_high)))
+      Test.assert_true(up > 0 && up < 60, "leaps: " ++ int_to_string(up))
+    end
+  end
+  describe "Herds" do
+    test "a herd stays by its pasture, and out of what it cannot walk in" do
+      let free = fn (x, z) -> x > -6.0 || z > 3.0
+      let h0 = List.fold_left(List.range(0, 6), FtH.none(50), fn (h, i) -> FtH.born(h, 1, i % 2, int_to_float(i), 0.0, 0.0))
+      let h = List.fold_left(List.range(0, 3000), h0, fn (a, t) -> FtH.step(a, 7, t, fn _ -> (0.0, 0.0), free, Nil, 0.1))
+      let _ = Test.assert_eq(6, List.length(FtH.of_home(h, 1)), "all still there")
+      let _ = Test.assert_true(List.all(h.fh_all, fn b -> Math.abs(b.fb_x) < 20.0 && Math.abs(b.fb_z) < 20.0), "near home")
+      let _ = Test.assert_true(List.all(h.fh_all, fn b -> free(b.fb_x, b.fb_z)), "on ground it can walk")
+      Test.assert_false(List.any(h.fh_all, fn b -> FtH.young(b)), "and grown up")
+    end
+    test "they run from what frightens them, and are the same after a save" do
+      let h0 = FtH.born(FtH.none(50), 1, 0, 1.0, 0.0, 500.0)
+      let h = List.fold_left(List.range(0, 60), h0, fn (a, t) -> FtH.step(a, 7, t, fn _ -> (0.0, 0.0), fn (_, _) -> true, [{ ft_x: 0.0, ft_z: 0.0, ft_far: 9.0 }], 0.1))
+      let _ = Test.assert_true(List.all(h.fh_all, fn b -> Math.sqrt(b.fb_x *. b.fb_x +. b.fb_z *. b.fb_z) > 8.0), "out of its reach")
+      match StrataFauna.Saved.to_herds(StrataFauna.Saved.of_herds(h)) do
+        Some(b) -> Test.assert_true(b.fh_next == h.fh_next && List.map(b.fh_all, fn o -> (o.fb_id, o.fb_x, o.fb_left, o.fb_was_z)) == List.map(h.fh_all, fn o -> (o.fb_id, o.fb_x, o.fb_left, o.fb_was_z)), "saved")
+        None -> Test.assert_true(false, "no herds")
+      end
+    end
+  end
+  describe "Bodies" do
+    test "no part or key of any figure is refused" do
+      let odd = List.filter_map(List.range(0, 8), fn k ->
+        let r = FtB.rig(k, k, 1.0)
+        let cs = FtB.clips(k, r)
+        if Strata.Rig.refused(r) > 0 do Some((k, Strata.Rig.why(r))) else if List.length(cs) != 3 do Some((k, "clips")) else Option.map(List.find(cs, fn c -> Strata.Clip.refused(c) > 0), fn c -> (k, Strata.Clip.why(c))) end end)
+      Test.assert_eq(Nil, odd, "refused")
+    end
+  end
+end

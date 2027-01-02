@@ -35,6 +35,8 @@ others' rules, and none edits the world. The game joins them.
 | `strata_works` | the pieces of walls and ditches, and how they join | nothing |
 | `strata_weather` | the sky, how wet the soil is, and fire | Strata |
 | `strata_plans` | street plans: a grid, a warren, rings, plazas on an axis, and plots along them | none |
+| `strata_flora` | plants, rocks and ruins as shapes, and patches to scatter them in | nothing |
+| `strata_fauna` | flocks, schools and herds, and their figures | Strata |
 | `strata_towns` | people, goods, buildings | `strata_land`, `strata_plans` |
 
 The names of things live in the game: `lib/rules.march` holds the techs, the
@@ -220,6 +222,18 @@ The world is a strange myth, not low fantasy.
   `STRATA_SHOW=6` lays out every building in every age.
 - Block textures come from `strata_tiles`, at 32 pixels a side. `lib/look.march`
   names each block's pattern and colours.
+- Ground is painted in patches: grass, meadow, leaf litter, moss, pebbles and
+  cracked earth. `lib/garden.march` puts grasses, flowers, reeds and mushrooms
+  on it, and now and then a bush, a log, a boulder or a ruin. They block no one.
+  Building on them or moving the earth clears them.
+- The sea can be seen into, and darkens with depth. Waves roll in and wash up
+  the shore. `StrataLand.Shore` says how far each piece of water is from land.
+  Rivers and pools have no waves.
+- Gulls keep to the shore, small birds to the woods, crows to dark ground and
+  eagles to high ground. Fish swim in the shallows and dolphins further out.
+  Birds on the ground fly up when a leviathan or a regiment comes near, and crows
+  come to where men have fallen. `lib/fauna.march` decides where they live. They
+  are for the eye and ear only and are not saved.
 - Woods grow in groves: green, blossom, gold, or teal with giant mushrooms.
 - Off the shore stand older things: leviathan bones, stone hands that hold a
   light, and isles in the air. No one walks there, so they block nothing.
@@ -377,6 +391,22 @@ A village keeps its people whoever rules it, and only they can train their own
 soldiers, each from its age on. So which village to take is a choice, and a
 god with many peoples has a richer army. The gift goes by the god's own
 people, not the village's, so it does not change as villages change hands.
+
+## Herds
+
+The Ashkar keep sheep, the Sumari keep cows and the Oruk keep both. The Ixim
+keep none. `lib/herds.march` has the numbers.
+
+- A herd grazes on open, level ground outside its village and moves to a new
+  place every three minutes. Lambs and calves grow up in two minutes.
+- It grows with the village, up to nine beasts, or eleven for the Oruk. A
+  village short of food has no young ones.
+- A grown sheep brings in a sixth of what a grown villager eats, and a cow a
+  third. A whole herd feeds less than a fifth of its village.
+- Beasts run from leviathans and regiments. A hungry leviathan may eat one,
+  whoever's it is. That is a deed of its own, so praise and punishment teach it.
+- Miracles, boulders and blasts kill them.
+- A captured village keeps its herd.
 
 ## Streets, and rebuilding
 

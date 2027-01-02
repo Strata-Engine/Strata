@@ -5,6 +5,20 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Waves on a shore, birds, fish and herds.** `Strata.Render.set_shore` takes a
+grid of how far water is from land, and waves then break along that shore on
+water made of blocks. The ocean's own swell is unchanged, and so is water with
+no shore set. The sea map may now have 65536 cells. `StrataLand.Shore` makes the
+grid. `strata_fauna` is a new plugin: flocks of birds, schools of fish, dolphins,
+and herds of sheep and cows. In Leviathan birds fly up from leviathans and
+armies, crows come to a battlefield, and three of the four peoples keep
+livestock. Saves from before are refused (version 21).
+
+**Ground cover.** `strata_flora` is a new plugin: small voxel plants, rocks and
+ruins, and patches to scatter them in. `strata_tiles` has sprites with clear
+pixels for grasses and flowers, six more ground patterns, and see-through tiles.
+In `strata_land`, `cells` asks for a surface block by its place.
+
 **Rain stops.** In `Strata.Weather`, rain and storm that are no longer wanted now
 reach zero. They only got fainter before, so thin streaks fell from a clear sky
 for good. In Leviathan the end of a war is told on a card, with what each rival

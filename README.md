@@ -102,6 +102,8 @@ parts that open a window.
 | `plugins/strata_weather` | sky, soil and fire: rain, drought and storms from a seed, how wet the ground is, fire that spreads |
 | `plugins/strata_works` | walls, ditches and other long works, piece by piece |
 | `plugins/strata_plans` | street plans for towns: a grid, a warren of lanes, rings, plazas on an axis, with plots along them |
+| `plugins/strata_flora` | bushes, logs, boulders, cactus, palms, bamboo, flowers and ruins as voxel shapes, and where to scatter them |
+| `plugins/strata_fauna` | small animals: birds that flock and take fright, fish and dolphins, herds of sheep and cows, and their voxel figures |
 | `plugins/strata_towns` | villages that feed, house and build for themselves |
 | `browser/` | the WebAssembly build: native/WASM parity tests, a WebGPU terrain sandbox, and a game packager; [Ur](https://github.com/Ch4s3/ur)'s browser build lives in the Ur repo and uses this runtime |
 | `animcheck/`, `entcheck/`, `savecheck/`, `soundcheck/` | headless check apps the gate runs |

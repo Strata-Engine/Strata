@@ -1,0 +1,82 @@
+-- Herds — sheep and cattle that belong to a place.
+--
+-- Each beast grazes about its home's pasture, walks on to fresh grass now
+-- and then, and runs from what frightens it. It keeps away from wherever the
+-- caller says it cannot stand. Numbers, food and who owns what are the
+-- caller's business: here a beast is only born, moved and taken away.
+mod StrataFauna.Herd do
+
+  -- fb_home: whose it is; kind 0 a sheep, 1 a cow; where it is bound; seconds until it moves on; fb_fear: seconds it still runs; fb_age in seconds
+  type FaBeast = { fb_id : Int, fb_home : Int, fb_kind : Int, fb_x : Float, fb_z : Float, fb_was_x : Float, fb_was_z : Float, fb_yaw : Float, fb_to_x : Float, fb_to_z : Float, fb_left : Float, fb_fear : Float, fb_age : Float }
+  type FaHerds = { fh_next : Int, fh_all : List(FaBeast) }
+  -- what frightens them: a place, and how near is too near
+  type FaFright = { ft_x : Float, ft_z : Float, ft_far : Float }
+
+  doc "No beasts; the first born will have the id [first]."
+  fn none(first : Int) : FaHerds do { fh_next: first, fh_all: Nil } end
+  doc "How long one takes to grow up, in seconds."
+  fn grown() : Float do 120.0 end
+  doc "Is it still a lamb or a calf?"
+  fn young(b : FaBeast) : Bool do b.fb_age < grown() end
+  doc "One more beast of a kind at (x, z), [age] seconds old."
+  fn born(h : FaHerds, home : Int, kind : Int, x : Float, z : Float, age : Float) : FaHerds do
+    { fh_next: h.fh_next + 1, fh_all: Cons({ fb_id: h.fh_next, fb_home: home, fb_kind: kind, fb_x: x, fb_z: z, fb_was_x: x, fb_was_z: z, fb_yaw: int_to_float(h.fh_next % 63) *. 0.1, fb_to_x: x, fb_to_z: z, fb_left: 2.0, fb_fear: 0.0, fb_age: age }, h.fh_all) }
+  end
+  doc "The beasts of one home."
+  fn of_home(h : FaHerds, home : Int) : List(FaBeast) do List.filter(h.fh_all, fn b -> b.fb_home == home) end
+  doc "One beast, by its id."
+  fn find(h : FaHerds, id : Int) : Option(FaBeast) do List.find(h.fh_all, fn b -> b.fb_id == id) end
+  doc "Without the beasts for which [gone] holds."
+  fn without(h : FaHerds, gone : FaBeast -> Bool needs c) : FaHerds needs c do { h with fh_all: List.filter(h.fh_all, fn b -> !gone(b)) } end
+
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  pfn pace(b : FaBeast) : Float do if b.fb_fear > 0.0 do (if b.fb_kind == 0 do 2.4 else 2.1 end) else if b.fb_kind == 0 do 0.9 else 0.8 end end end
+  doc "Is it on the move?"
+  fn walks(b : FaBeast) : Bool do hypot(b.fb_x -. b.fb_was_x, b.fb_z -. b.fb_was_z) > 0.005 end
+
+  doc "All of them [dt] seconds on at step [tick] of a game with [seed]: [pasture] is where a home's beasts graze, [free] whether one can stand at a place, and [frights] what they run from."
+  fn step(h : FaHerds, seed : Int, tick : Int, pasture : Int -> (Float, Float) needs c, free : Float -> Float -> Bool needs c, frights : List(FaFright), dt : Float) : FaHerds needs c do
+    { h with fh_all: List.map(h.fh_all, fn b -> one({ b with fb_was_x: b.fb_x, fb_was_z: b.fb_z, fb_age: b.fb_age +. dt }, Strata.Seed.cell(seed, 1201, tick, b.fb_id, 0), pasture, free, frights, dt)) }
+  end
+  pfn one(b : FaBeast, h : Int, pasture : Int -> (Float, Float), free : Float -> Float -> Bool, frights : List(FaFright), dt : Float) : FaBeast do
+    match List.find(frights, fn f -> Math.abs(f.ft_x -. b.fb_x) < f.ft_far && hypot(f.ft_x -. b.fb_x, f.ft_z -. b.fb_z) < f.ft_far) do
+      Some(f) ->
+        -- straight away from it, give or take, and the other way round when that is no place to go
+        let a = Math.atan2(b.fb_x -. f.ft_x, b.fb_z -. f.ft_z) +. 0.9 *. (Strata.Seed.unit(h) -. 0.5)
+        let to_ = fn t -> (b.fb_x +. 12.0 *. Math.sin(t), b.fb_z +. 12.0 *. Math.cos(t))
+        match (if b.fb_fear > 1.5 do (b.fb_to_x, b.fb_to_z) else to_(a) end) do (x, z) -> along({ b with fb_fear: if b.fb_fear > 1.5 do b.fb_fear -. dt else 3.0 end, fb_to_x: x, fb_to_z: z, fb_left: 3.0 }, free, dt) end
+      None ->
+        let c = { b with fb_fear: Math.max_float(0.0, b.fb_fear -. dt), fb_left: b.fb_left -. dt }
+        if c.fb_left > 0.0 do along(c, free, dt)
+        else
+          -- on to another patch, near the last if that is still in the pasture
+          let u = Strata.Seed.unit(h)
+          let v = Strata.Seed.unit(Strata.Seed.next(h))
+          match pasture(c.fb_home) do (px, pz) ->
+            let out = hypot(c.fb_x -. px, c.fb_z -. pz) > 9.0
+            let x = (if out do px else c.fb_x end) +. (if out do 11.0 else 7.0 end) *. (u -. 0.5)
+            let z = (if out do pz else c.fb_z end) +. (if out do 11.0 else 7.0 end) *. (v -. 0.5)
+            if free(x, z) do { c with fb_to_x: x, fb_to_z: z, fb_left: 7.0 +. 16.0 *. u +. hypot(x -. c.fb_x, z -. c.fb_z) } else { c with fb_left: 1.0 } end end
+        end
+    end
+  end
+  -- towards where it is bound, round what is in the way
+  pfn along(b : FaBeast, free : Float -> Float -> Bool, dt : Float) : FaBeast do
+    let dx = b.fb_to_x -. b.fb_x
+    let dz = b.fb_to_z -. b.fb_z
+    let d = hypot(dx, dz)
+    if d < 0.2 do b
+    else
+      let a = Math.atan2(dx, dz)
+      let s = Math.min_float(d, pace(b) *. dt)
+      let side = if b.fb_id % 2 == 0 do 1.0 else -1.0 end
+      let at = fn t -> (b.fb_x +. s *. Math.sin(t), b.fb_z +. s *. Math.cos(t))
+      -- one that stands where it cannot walks out whichever way it was going
+      let stuck = !free(b.fb_x, b.fb_z)
+      match List.find([0.0, 0.7 *. side, -0.7 *. side, 1.5 *. side, -1.5 *. side], fn t -> match at(a +. t) do (x, z) -> stuck || free(x, z) end) do
+        Some(t) -> match at(a +. t) do (x, z) -> { b with fb_x: x, fb_z: z, fb_yaw: a +. t } end
+        None -> { b with fb_left: Math.min_float(b.fb_left, 0.5), fb_to_x: b.fb_x, fb_to_z: b.fb_z }
+      end
+    end
+  end
+end

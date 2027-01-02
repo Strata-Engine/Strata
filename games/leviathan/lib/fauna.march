@@ -1,0 +1,97 @@
+-- Fauna — the birds, the fish and the surf of a realm, for the eye and ear.
+--
+-- None of it is saved and none of it changes the war. Where the flocks live
+-- is worked out from the land; they fear leviathans and armies, and crows come
+-- to where men have fallen.
+mod Leviathan.Fauna do
+
+  alias StrataLand.Ground as FuG
+  alias StrataLand.Shore as FuS
+  alias StrataFauna.Flock as FuF
+
+  -- the flocks; the fish out of the water, by figure; the shore, and whether the renderer has yet to be given it; seconds since a cry
+  type FuWild = { fu_flocks : List(StrataFauna.Flock.FaFlock), fu_out : List(Int), fu_shore : StrataLand.Shore.LdShore, fu_tide : Bool, fu_tick : Int }
+
+  doc "How many flocks of each kind there are at most: gulls, small birds, crows, eagles, schools of fish, pods."
+  fn most() : List(Int) do [6, 9, 3, 3, 14, 2] end
+  -- how far apart two flocks' homes are, how wide each ranges, the fewest in one and how many more there may be
+  pfn ways(k : Int) : (Float, Float, Int, Int) do List.nth_opt([(26.0, 15.0, 5, 5), (24.0, 9.0, 6, 5), (40.0, 14.0, 5, 4), (60.0, 26.0, 1, 2), (18.0, 4.5, 5, 5), (70.0, 15.0, 3, 2)], k) |> Option.unwrap_or((40.0, 10.0, 1, 1)) end
+
+  doc "What lives on a land."
+  fn wild(g : StrataLand.Ground.LdGround) : FuWild do
+    let shore = FuS.shore(g, 256)
+    let half = FuG.half(g) *. 1.05
+    let homes = List.fold_left(List.range(0, 900), Nil, fn (a, i) ->
+      let h = Strata.Seed.cell(g.gd_seed, 1101, i, 0, 0)
+      let x = half *. (2.0 *. Strata.Seed.unit(h) -. 1.0)
+      let z = half *. (2.0 *. Strata.Seed.unit(Strata.Seed.next(h)) -. 1.0)
+      match lives(g, shore, x, z, h / 32 % 3) do
+        None -> a
+        Some(k) -> match ways(k) do (apart, wide, few, more) ->
+          let same = List.filter(a, fn f -> f.ff_kind == k)
+          if List.length(same) >= (List.nth_opt(most(), k) |> Option.unwrap_or(0)) || List.any(same, fn f -> hypot(f.ff_x -. x, f.ff_z -. z) < apart) do a
+          else Cons(FuF.flock(k, x, z, wide, few + h / 512 % (more + 1), h), a) end end
+      end)
+    { fu_flocks: homes, fu_out: Nil, fu_shore: shore, fu_tide: true, fu_tick: 0 }
+  end
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  -- what is at home at a place, if anything
+  pfn lives(g : StrataLand.Ground.LdGround, s : StrataLand.Shore.LdShore, x : Float, z : Float, pick : Int) : Option(Int) do
+    let vx = FuG.voxel(g, x)
+    let vz = FuG.voxel(g, z)
+    let deep = g.gd_sea - FuG.height(g, vx, vz)
+    let off = FuS.from_land(s, x, z)
+    let k = FuG.skin(g, vx, vz)
+    if deep > 0 do
+      let clear_ = List.all([(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)], fn o -> match o do (a, b) -> wet(g, x +. 17.0 *. a, z +. 17.0 *. b) end)
+      if pick == 0 && off > 18.0 && off < 90.0 && deep > 8 && clear_ do Some(5) else if off > 5.0 && off < 40.0 && deep > 4 do Some(4) else None end end
+    else if k == 1 && Option.is_some(List.find([(7.0, 0.0), (-7.0, 0.0), (0.0, 7.0), (0.0, -7.0)], fn o -> match o do (a, b) -> FuS.from_land(s, x +. a, z +. b) > 0.5 && FuS.from_land(s, x +. a, z +. b) < 20.0 end)) do Some(0)
+    else if k == 5 || k == 0 && pick == 1 do Some(1)
+    else if k == 4 || k == 6 do Some(2)
+    else if k == 2 || k == 3 do Some(3) else None end end end end end
+  end
+  pfn wet(g : StrataLand.Ground.LdGround, x : Float, z : Float) : Bool do g.gd_sea - FuG.height(g, FuG.voxel(g, x), FuG.voxel(g, z)) > 5 end
+
+  doc "After a step: [fallen] is where men lie dead, as the crows see it, and [moved] whether the shore may have changed."
+  fn stepped(w : FuWild, r : Leviathan.Realm.Realm, fallen : List((Float, Float)), moved : Bool) : FuWild do
+    let fear = List.append(List.map(r.rm_minds, fn c -> (c.cr_x, c.cr_z, 20.0)), List.map(r.rm_army.af_bands, fn b -> (b.ab_mx, b.ab_mz, 14.0)))
+    let meal = if w.fu_tick % 50 != 0 || List.length(fallen) < 7 do None else List.nth_opt(fallen, 0) end
+    let flocks = List.map(w.fu_flocks, fn f ->
+      let scared = f.ff_kind < 3 && List.any(fear, fn e -> match e do (x, z, far) -> hypot(f.ff_x -. x, f.ff_z -. z) < far end)
+      let g = if f.ff_kind != 2 do f else match meal do
+        Some((x, z)) -> if hypot(f.ff_x -. x, f.ff_z -. z) > 25.0 && hypot(f.ff_x -. x, f.ff_z -. z) < 220.0 do FuF.moved(f, x, z) else f end
+        None -> f
+      end end
+      -- the clock that carries them is the frame's; here they only learn what to fear
+      if scared do { g with ff_rise: true, ff_left: Math.max_float(g.ff_left, 14.0) } else g end)
+    { w with fu_flocks: flocks, fu_tick: w.fu_tick + 1, fu_shore: if moved do FuS.shore(r.rm_land, 256) else w.fu_shore end, fu_tide: w.fu_tide || moved }
+  end
+  doc "[dt] seconds on, for a frame."
+  fn passed(w : FuWild, dt : Float) : FuWild do { w with fu_flocks: List.map(w.fu_flocks, fn f -> FuF.step(f, dt, false)) } end
+
+  pfn smooth(g : StrataLand.Ground.LdGround, x : Float, z : Float) : Float do
+    let y = fn (a, b) -> Math.max_float(FuG.y_at(g, x +. a, z +. b), FuG.sea_y(g))
+    0.2 *. (y(0.0, 0.0) +. y(5.0, 0.0) +. y(-5.0, 0.0) +. y(0.0, 5.0) +. y(0.0, -5.0))
+  end
+  doc "Everything to draw within [reach] metres of (x, z): (figure, kind, look, x, y, z, yaw, pitch, clip, over the water or not)."
+  fn seen(w : FuWild, g : StrataLand.Ground.LdGround, x : Float, z : Float, reach : Float) : List((Int, Int, Int, Float, Float, Float, Float, Float, Int, Bool)) do
+    List.flat_map(List.enumerate(w.fu_flocks), fn e -> match e do (n, f) ->
+      if hypot(f.ff_x -. x, f.ff_z -. z) > reach do Nil
+      else List.map(List.enumerate(FuF.all(f)), fn m -> match m do (i, o) ->
+        let y = if f.ff_kind >= 4 do FuG.sea_y(g) +. o.fo_y
+          else match f.ff_up do u -> (if u < 1.0 do (1.0 -. u) *. Math.max_float(FuG.y_at(g, o.fo_x, o.fo_z), FuG.sea_y(g)) else 0.0 end) +. (if u > 0.0 do u *. smooth(g, o.fo_x, o.fo_z) else 0.0 end) +. o.fo_y end end
+        (7000000 + n * 32 + i, f.ff_kind, if f.ff_kind == 1 || f.ff_kind == 4 do f.ff_seed / 128 % 4 else 0 end, o.fo_x, y, o.fo_z, o.fo_yaw, o.fo_pitch, o.fo_clip, f.ff_kind >= 4 && o.fo_high) end) end end)
+  end
+  doc "What is heard of them at a step by one who looks at (x, z): (0 a gull, 1 surf, 2 a small bird, 3 a crow, x, z, how loud)."
+  fn heard(w : FuWild, x : Float, z : Float) : List((Int, Float, Float, Float)) do
+    let u = fn i -> Strata.Seed.unit(Strata.Seed.cell(1109, w.fu_tick, i, 0, 0))
+    let cries = List.filter_map(List.enumerate(w.fu_flocks), fn e -> match e do (i, f) ->
+      if f.ff_kind > 2 || hypot(f.ff_x -. x, f.ff_z -. z) > 70.0 || u(i) > (if f.ff_kind == 1 do 0.035 else 0.016 +. 0.02 *. f.ff_up end) do None else Some((if f.ff_kind == 0 do 0 else if f.ff_kind == 1 do 2 else 3 end end, f.ff_x, f.ff_z, 0.5 +. 0.4 *. u(i + 50))) end end)
+    -- a wave comes in about as often as one is seen to
+    if w.fu_tick % 31 != 0 do cries
+    else match List.find([(0.0, 0.0), (14.0, 0.0), (-14.0, 0.0), (0.0, 14.0), (0.0, -14.0), (28.0, 0.0), (-28.0, 0.0), (0.0, 28.0), (0.0, -28.0)], fn o -> match o do (a, b) -> match FuS.from_land(w.fu_shore, x +. a, z +. b) do d -> d > 0.0 && d < 16.0 end end) do
+      Some((a, b)) -> Cons((1, x +. a, z +. b, 0.7), cries)
+      None -> cries
+    end end
+  end
+end

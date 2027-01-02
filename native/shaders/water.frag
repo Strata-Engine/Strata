@@ -40,9 +40,8 @@ float ocean_noise(vec2 p) {
 }
 // How exposed open water at xz (metres) is to the wind: the sea map's cells
 // bilinearly, clamped at its edges; fully exposed when there is no map.
-float sea_exposure(vec2 xz) {
+float sea_cells(vec2 xz) {
     int w = int(u.sea_grid.x), h = int(u.sea_grid.y);
-    if (w < 1 || h < 1) return 1.0;
     vec2 g = (xz - u.sea_map.xy) / u.sea_map.z - 0.5;
     vec2 lo = clamp(floor(g), vec2(0.0), vec2(w - 1, h - 1));
     vec2 hi = min(lo + 1.0, vec2(w - 1, h - 1));
@@ -50,6 +49,36 @@ float sea_exposure(vec2 xz) {
     float a = sea_map_buf.v[int(lo.y) * w + int(lo.x)], b = sea_map_buf.v[int(lo.y) * w + int(hi.x)];
     float c = sea_map_buf.v[int(hi.y) * w + int(lo.x)], d = sea_map_buf.v[int(hi.y) * w + int(hi.x)];
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float sea_exposure(vec2 xz) {
+    if (u.sea_grid.x < 1.0 || u.sea_grid.y < 1.0 || u.sea_grid.w > 0.5) return 1.0;
+    return sea_cells(xz);
+}
+// Waves that come in to a shore (sv_set_shore_map), for water that is a voxel
+// fluid and not the ocean: x how much white water, y how far the wave's back
+// lightens it. They are lines of the same distance from land, a wave every
+// five metres or so, which break up further out and run up to the edge.
+vec2 shore_waves(vec2 xz) {
+    vec2 corner = u.sea_map.xy, far = corner + u.sea_grid.xy * u.sea_map.z;
+    if (any(lessThan(xz, corner)) || any(greaterThan(xz, far))) return vec2(0.0);
+    vec2 q = (floor(xz / u.eye.w * 2.0) + 0.5) * u.eye.w * 0.5;      // in half voxels, to keep the world's grain
+    float d = sea_cells(q);
+    if (d > 13.0) return vec2(0.0);
+    float t = u.light.y;
+    float near = 1.0 - smoothstep(1.5, 11.0, d);
+    float phase = d / 5.0 + t * 0.15 + 0.8 * ocean_noise(q * 0.05 + 3.7);
+    float roll = fract(phase), id = floor(phase);
+    float clump = ocean_noise(q * vec2(0.30, 0.34) + id * 7.31);
+    float fleck = ocean_noise(q * 1.9 + vec2(t * 0.35, id));
+    // the crest, wider and more whole as it comes in, and the lace it leaves behind
+    float whole = smoothstep(mix(0.72, 0.18, near), mix(0.80, 0.34, near), clump);
+    float crest = step(roll, mix(0.05, 0.17, near)) * whole * step(0.16, fleck);
+    float lace = step(roll, mix(0.10, 0.46, near)) * whole * step(mix(0.80, 0.62, near), fleck) * near;
+    // the edge, where the last of it washes up and back
+    float run = 0.55 + 0.55 * sin(t * 0.9 + 6.0 * ocean_noise(q * 0.07));
+    float wash = step(d, 0.35 + run) * step(0.30, fleck);
+    float white = max(max(crest, 0.75 * lace), 0.9 * wash) * (1.0 - smoothstep(9.0, 12.5, d));
+    return vec2(white, near * smoothstep(0.55, 1.0, roll) * whole);
 }
 // The depth in metres here, from the corners.
 float ocean_depth() {
@@ -462,6 +491,13 @@ void main() {
         float lit = clamp(0.25 + 0.85 * max(u.sun.y, 0.0), 0.12, 1.0);
         col = mix(col, vec3(0.80, 0.85, 0.86) * lit * (u.sun_color.rgb * 0.5 + 0.5), foam);
         alpha = max(alpha, mix(alpha, 0.9, foam));
+    }
+    if (!ocean && face == 0u && !turned(v_rot) && u.sea_grid.w > 0.5 && u.sea_grid.x > 0.0) {
+        vec2 wave = shore_waves(v_world.xz);
+        float lit = (0.25 + 0.75 * sun_vis * cloud_shadow(v_world)) * clamp(0.25 + 0.85 * max(u.sun.y, 0.0), 0.12, 1.0);
+        col += wave.y * 0.10 * lit * vec3(0.55, 0.95, 0.90);
+        col = mix(col, vec3(0.90, 0.95, 0.96) * lit * (u.sun_color.rgb * 0.5 + 0.5), 0.92 * wave.x);
+        alpha = max(alpha, mix(alpha, 0.95, wave.x));
     }
     if (memory) { imageStore(wh_now, px, vec4(mirror, sun_mem)); imageStore(wd_now, px, vec4(view_depth)); }
     o_color = vec4(tonemap(fogged(col, v_world)), alpha);
