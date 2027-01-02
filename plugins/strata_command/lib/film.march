@@ -1,0 +1,126 @@
+-- Film — a camera that films a battle by itself, for those who watch.
+--
+-- The game says each frame what there is to see (`CmSpot`: a place, how tall
+-- it is, which way it faces and how much it matters). The camera holds a shot
+-- for some seconds, moving as a camera on rails would, then cuts to another
+-- kind of shot of whatever matters most. Something big cuts in early. It stays
+-- above the land and keeps what it films in sight.
+--
+-- Shots: 0 a low track along the front, looking at their faces, 1 a turn about it, 2 a crane coming
+-- down, 3 down the line from its end, 4 a low push in, 5 from high above.
+mod StrataCommand.Film do
+
+  alias Strata.Math.Mat4 as CfM
+  alias Strata.Math.Vec3 as CfV
+
+  -- cs_yaw is the way the thing faces (0 is +z, toward +x); cs_weight is 0 to 1
+  type CmSpot = { cs_id : Int, cs_x : Float, cs_z : Float, cs_yaw : Float, cs_tall : Float, cs_weight : Float }
+  type CmFilm = { cf_seed : Int, cf_cut : Int, cf_shot : Int, cf_spot : CmSpot, cf_time : Float, cf_long : Float, cf_eye : (Float, Float, Float), cf_at : (Float, Float, Float), cf_fov : Float, cf_just : Int }
+
+  doc "How many kinds of shot there are."
+  fn shots() : Int do 6 end
+  doc "A film that has still to choose its first shot. [just] keeps it to one kind, for a picture; -1 leaves it free."
+  fn film(seed : Int, just : Int) : CmFilm do
+    { cf_seed: seed, cf_cut: 0, cf_shot: -1, cf_spot: { cs_id: -1, cs_x: 0.0, cs_z: 0.0, cs_yaw: 0.0, cs_tall: 1.8, cs_weight: 0.0 }, cf_time: 0.0, cf_long: 0.0, cf_eye: (0.0, 10.0, 0.0), cf_at: (0.0, 0.0, 1.0), cf_fov: 0.8, cf_just: just }
+  end
+  doc "What a shot is of."
+  fn subject(f : CmFilm) : CmSpot do f.cf_spot end
+  doc "Cut to another shot at the next step."
+  fn cut(f : CmFilm) : CmFilm do { f with cf_time: f.cf_long } end
+
+  doc "[dt] seconds on, with what there is to see and the height of what stands at a place (land, and trees or roofs on it). [heads] is how tall anyone standing within two metres of a place is, or 0: the eye goes over them. With nothing to see it stays as it is."
+  fn step(f : CmFilm, spots : List(CmSpot), solid : Float -> Float -> Float needs c, heads : Float -> Float -> Float needs c, dt : Float) : CmFilm needs c do
+    let now_ = List.find(spots, fn s -> s.cs_id == f.cf_spot.cs_id)
+    -- the same thing again, or something near it, is worth a little less
+    let worth = fn s -> s.cs_weight -. (if s.cs_id == f.cf_spot.cs_id do 0.12 else 0.0 end)
+    let best = List.fold_left(spots, None, fn (b, s) -> match b do
+      None -> Some(s)
+      Some(o) -> if worth(s) > worth(o) do Some(s) else b end
+    end)
+    let over_ = f.cf_shot < 0 || f.cf_time >= f.cf_long
+    match best do
+      None -> if f.cf_shot < 0 do f else placed({ f with cf_time: Math.min_float(f.cf_time +. dt, f.cf_long) }, solid, heads, dt, false) end
+      Some(b) ->
+        let held = match now_ do
+          Some(n) -> n.cs_weight
+          None -> 0.0
+        end
+        let sudden = f.cf_time > 2.2 && b.cs_id != f.cf_spot.cs_id && b.cs_weight > held +. 0.3 && b.cs_weight > 0.6
+        if over_ || sudden do placed(next(f, b), solid, heads, dt, true)
+        else
+          -- what moves is followed, a little late
+          let k = 1.0 -. Math.exp(0.0 -. 2.5 *. dt)
+          let o = f.cf_spot
+          let s = match now_ do
+            Some(n) -> { o with cs_x: o.cs_x +. (n.cs_x -. o.cs_x) *. k, cs_z: o.cs_z +. (n.cs_z -. o.cs_z) *. k }
+            None -> o
+          end
+          placed({ f with cf_spot: s, cf_time: f.cf_time +. dt }, solid, heads, dt, false)
+        end
+    end
+  end
+  -- another kind of shot than the last: close ones for what matters, wide ones for what does not
+  pfn next(f : CmFilm, s : CmSpot) : CmFilm do
+    let kinds = if s.cs_weight > 0.75 do [0, 4, 3, 1, 2] else if s.cs_weight > 0.4 do [2, 0, 3, 1, 4, 5] else [1, 2, 5, 4] end end
+    let free = List.filter(kinds, fn k -> k != f.cf_shot)
+    let h = Strata.Seed.cell(f.cf_seed, 977, f.cf_cut, 0, 0)
+    -- the first picture is a wide one, to show where things are
+    let k = if f.cf_just >= 0 do f.cf_just else if f.cf_cut == 0 do 2 else List.nth_opt(free, h / 64 % List.length(free)) |> Option.unwrap_or(1) end end
+    let long = (if k == 2 || k == 1 do 7.5 else if k == 5 do 5.5 else 6.0 end end) +. 1.5 *. Strata.Seed.unit(h)
+    { f with cf_cut: f.cf_cut + 1, cf_shot: k, cf_spot: s, cf_time: 0.0, cf_long: long }
+  end
+
+  -- the eye and what it looks at, for how far the shot has come
+  pfn placed(f : CmFilm, solid : Float -> Float -> Float, heads : Float -> Float -> Float, dt : Float, fresh : Bool) : CmFilm do
+    let s = f.cf_spot
+    let u0 = Math.min_float(1.0, f.cf_time /. Math.max_float(0.1, f.cf_long))
+    -- it starts and stops softly
+    let u = u0 *. 0.7 +. 0.3 *. u0 *. u0 *. (3.0 -. 2.0 *. u0)
+    let way = if f.cf_cut % 2 == 0 do 1.0 else -1.0 end
+    let fx = Math.sin(s.cs_yaw)
+    let fz = Math.cos(s.cs_yaw)
+    let big = 1.0 +. Math.max_float(0.0, s.cs_tall -. 2.0) *. 0.13
+    -- (along the facing, to the side, up) for the eye and for what it looks at, and how wide it sees
+    let shot = if f.cf_shot == 0 do ((6.5, way *. (8.0 -. 16.0 *. u), 1.9), (-5.0, way *. (2.0 -. 4.0 *. u), 1.3), 0.85)
+      else if f.cf_shot == 1 do (match way *. (0.6 +. 0.9 *. u) do a -> ((-20.0 *. Math.cos(a), 20.0 *. Math.sin(a), 8.0 -. 2.0 *. u), (0.0, 0.0, 1.0), 0.75) end)
+      else if f.cf_shot == 2 do ((-46.0 +. 14.0 *. u, way *. 12.0, 27.0 -. 15.0 *. u), (4.0, 0.0, 0.5), 0.8)
+      else if f.cf_shot == 3 do ((-1.5, way *. (15.0 -. 3.0 *. u), 2.2 +. 1.2 *. u), (0.5, way *. -5.0, 1.3), 0.7)
+      else if f.cf_shot == 4 do ((-19.0 +. 9.0 *. u, way *. 4.0, 2.3), (1.5, 0.0, 1.5), 0.8 -. 0.12 *. u)
+      else ((-15.0 +. 8.0 *. u, way *. 3.0, 40.0), (2.0, 0.0, 0.0), 0.7) end end end end end
+    match shot do ((ea, es, eu), (ta, ts, tu), fov) ->
+      let spot = fn (a, b) -> (s.cs_x +. fx *. a -. fz *. b, s.cs_z +. fz *. a +. fx *. b)
+      match (spot(ea *. big, es *. big), spot(ta, ts)) do ((ex, ez), (tx, tz)) ->
+        let base = solid(s.cs_x, s.cs_z)
+        let ty = base +. tu +. Math.max_float(0.0, s.cs_tall -. 2.0) *. 0.55
+        let want = Math.max_float(base +. eu *. (if f.cf_shot == 2 || f.cf_shot == 5 do big else 1.0 end), solid(ex, ez) +. Math.max_float(1.5, heads(ex, ez) +. 0.9))
+        -- up over whatever stands between
+        let need = List.fold_left([0.12, 0.24, 0.36, 0.48, 0.6, 0.72], want, fn (y, q) ->
+          let g = solid(ex +. (tx -. ex) *. q, ez +. (tz -. ez) *. q) +. 0.5
+          Math.max_float(y, (g -. ty *. q) /. (1.0 -. q)))
+        let y1 = Math.min_float(need, base +. 60.0)
+        let y = if fresh do y1 else match f.cf_eye do (_, was, _) -> Math.max_float(solid(ex, ez) +. 0.8, was +. (y1 -. was) *. (1.0 -. Math.exp(0.0 -. (if y1 > was do 6.0 else 1.5 end) *. dt))) end end
+        let ty1 = if fresh do ty else match f.cf_at do (_, was, _) -> was +. (ty -. was) *. (1.0 -. Math.exp(0.0 -. 2.2 *. dt)) end end
+        { f with cf_eye: (ex, y, ez), cf_at: (tx, ty1, tz), cf_fov: fov }
+      end
+    end
+  end
+
+  doc "The film's matrix for a window of this shape (width over height); [shake] metres of a knock, [time] in seconds."
+  fn view_proj(f : CmFilm, aspect : Float, shake : Float, time : Float) : NativeFloatArr do
+    match (eye(f, shake, time), f.cf_at) do
+      ((ex, ey, ez), (ax, ay, az)) -> CfM.mul(CfM.perspective(f.cf_fov, aspect, 0.3, 2400.0), CfM.look_at(CfV.new(ex, ey, ez), CfV.new(ax, ay, az), CfV.new(0.0, 1.0, 0.0)))
+    end
+  end
+  doc "Where the eye is. It is never quite still, as one held in the hand."
+  fn eye(f : CmFilm, shake : Float, time : Float) : (Float, Float, Float) do
+    match f.cf_eye do (x, y, z) -> (x +. 0.05 *. Math.sin(time *. 0.9) +. shake *. Math.sin(time *. 47.0), y +. 0.04 *. Math.sin(time *. 1.3 +. 1.0) +. shake *. Math.sin(time *. 61.0 +. 1.0), z +. 0.05 *. Math.cos(time *. 0.7)) end
+  end
+  doc "The same as a commander's view: what it looks at, from how far and which way, for what goes by that (streaming, sound, fog)."
+  fn as_view(f : CmFilm, v : StrataCommand.View.CmView) : StrataCommand.View.CmView do
+    match (f.cf_eye, f.cf_at) do
+      ((ex, ey, ez), (ax, ay, az)) ->
+        let d = Math.sqrt((ax -. ex) *. (ax -. ex) +. (ay -. ey) *. (ay -. ey) +. (az -. ez) *. (az -. ez))
+        { StrataCommand.View.jump(v, ax, az, Math.max_float(v.cv_near, d), Math.atan2(ax -. ex, az -. ez)) with cv_y: ay }
+    end
+  end
+end

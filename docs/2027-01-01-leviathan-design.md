@@ -385,6 +385,23 @@ part of the realm and its saves. A save, the menu and the end of a war put a
 held thing back where it was picked up. Rival gods do not use a hand.
 `grasp.march` draws it.
 
+## Filming a war
+
+People will watch this game as well as play it, so a battle has to look good with
+nobody at the camera. `StrataCommand.Film` takes a list of places with a weight
+from 0 to 1 and does the rest: it holds a shot for six to nine seconds, then cuts
+to another kind. The first is always a wide one. A place much weightier than the
+one on screen cuts in early.
+
+`Leviathan.Filming` gives the weights. Regiments in contact count most, then
+those about to meet, the broken, leviathans with soldiers round them, and quiet
+villages. Explosions and the realm's `RsMoment` shows are added for a few
+seconds. A great one near the camera runs time at about a quarter speed for two
+seconds, at most once in fourteen.
+
+O films, J cuts, and moving the view goes back to where it was. Z hides the
+panels and leaves the player in control.
+
 ## What a god is the god of
 
 A god starts with no name. What it does in the Stone Age adds up toward eleven

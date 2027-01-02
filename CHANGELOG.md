@@ -5,6 +5,11 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**A camera that films the war.** `StrataCommand.Film` chooses shots of whatever
+matters most, cuts between six kinds of them, and stays above land, woods, roofs
+and heads. In Leviathan, O starts it with nothing else on the screen, J cuts, and
+great blows go by in slow motion. Z only puts the panels away.
+
 **A god of something.** In Leviathan, what a god does in the Stone Age decides
 what its people name it for when the Bronze Age comes: War, Love, Harvest,
 Storms, Fire, Rivers, the Forest, the Open Sky, the Mountains, Beasts or Dread.

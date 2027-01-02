@@ -1,0 +1,91 @@
+-- Filming — what is worth watching in a war, for StrataCommand.Film.
+--
+-- With the film on (O) nothing but the land is drawn: no panels, banners or
+-- hand. Great moments go by in slow motion. Leaving it goes back to the view
+-- there was before.
+mod Leviathan.Filming do
+
+  alias StrataCommand.Film as FiF
+  alias StrataArmy.Field as FiA
+  alias StrataCreature.Mind as FiC
+  alias StrataLand.Ground as FiG
+  alias Leviathan.Realm as FiM
+
+  -- fi_back is the view to go back to; fi_moments are great things seen lately and how long they still count; fi_slow is how long time still runs slowly
+  type FiFilm = { fi_cam : StrataCommand.Film.CmFilm, fi_back : StrataCommand.View.CmView, fi_moments : List((Float, StrataCommand.Film.CmSpot)), fi_slow : Float, fi_rest : Float }
+
+  doc "A film begun from a view. [just] is one kind of shot, or -1 for all."
+  fn begun(seed : Int, back : StrataCommand.View.CmView, just : Int) : FiFilm do { fi_cam: FiF.film(seed, just), fi_back: back, fi_moments: Nil, fi_slow: 0.0, fi_rest: 0.0 } end
+
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  pfn spot(id : Int, x : Float, z : Float, yaw : Float, tall : Float, weight : Float) : StrataCommand.Film.CmSpot do { cs_id: id, cs_x: x, cs_z: z, cs_yaw: yaw, cs_tall: tall, cs_weight: weight } end
+
+  doc "What there is to see: regiments meeting, on the march and running, leviathans, and villages when all is quiet."
+  fn spots(r : Leviathan.Realm.Realm) : List(StrataCommand.Film.CmSpot) do
+    let bands = r.rm_army.af_bands
+    let fights = List.map(bands, fn b -> match nearest(bands, b) do
+      Some((o, d)) ->
+        let men = Math.min_float(1.0, int_to_float(b.ab_men + o.ab_men) /. 40.0)
+        let yaw = Math.atan2(o.ab_mx -. b.ab_mx, o.ab_mz -. b.ab_mz)
+        -- where they meet
+        let q = Math.min_float(0.5, 6.0 /. Math.max_float(1.0, d))
+        let heat = if FiA.broken(b) do 0.42 else if d < 9.0 do 0.62 else if d < 24.0 do 0.5 +. (if b.ab_hurry do 0.12 else 0.0 end) else 0.3 end end end
+        spot(b.ab_id, b.ab_mx +. (o.ab_mx -. b.ab_mx) *. q, b.ab_mz +. (o.ab_mz -. b.ab_mz) *. q, yaw, 2.0, heat +. 0.2 *. men)
+      None -> spot(b.ab_id, b.ab_mx, b.ab_mz, b.ab_yaw, 2.0, 0.2 +. 0.1 *. Math.min_float(1.0, int_to_float(b.ab_men) /. 20.0))
+    end)
+    let giants = List.filter_map(r.rm_minds, fn c -> if FiC.down(c) do None
+      else
+        let by = List.length(List.filter(r.rm_army.af_units, fn u -> u.au_side != c.cr_side && hypot(u.au_x -. c.cr_x, u.au_z -. c.cr_z) < 16.0))
+        Some(spot(1000000 + c.cr_id, c.cr_x, c.cr_z, c.cr_yaw +. 3.14, FiC.voxel(c) *. 80.0, 0.26 +. Math.min_float(0.6, 0.06 *. int_to_float(by)))) end)
+    let towns = List.map(r.rm_towns.ts_towns, fn t -> spot(2000000 + t.tw_id, t.tw_x, t.tw_z, 0.6, 7.0, if t.tw_side == 0 do 0.22 else 0.12 end))
+    List.append(fights, List.append(giants, towns))
+  end
+  pfn nearest(bands : List(StrataArmy.Field.ArBand), b : StrataArmy.Field.ArBand) : Option((StrataArmy.Field.ArBand, Float)) do
+    List.fold_left(bands, None, fn (m, o) -> if !FiM.foes(o.ab_side, b.ab_side) do m
+      else
+        let d = hypot(o.ab_mx -. b.ab_mx, o.ab_mz -. b.ab_mz)
+        if d > 60.0 do m else match m do
+          None -> Some((o, d))
+          Some((_, e)) -> if d < e do Some((o, d)) else m end
+        end end
+      end)
+  end
+
+  doc "Something burst, as the realm's shows number it: how great a moment it is, 0 for none."
+  fn greatness(kind : Int) : Float do
+    if kind == 5 || kind == 6 do 1.0 else if kind == 27 do 0.88 else if kind == 15 || kind == 7 do 0.72 else if kind == 4 do 0.45 else 0.0 end end end end
+  end
+  doc "A moment at (x, z) of a [weight]: it may cut in, and a great one near what is being filmed slows time."
+  fn moment(f : FiFilm, x : Float, z : Float, weight : Float) : FiFilm do
+    if weight <= 0.0 do f
+    else
+      let id = 3000000 + float_to_int(x) * 1009 + float_to_int(z)
+      let s = FiF.subject(f.fi_cam)
+      let near_ = hypot(s.cs_x -. x, s.cs_z -. z) < 34.0
+      { f with fi_moments: List.take(Cons((2.5, spot(id, x, z, s.cs_yaw, 4.0, weight)), f.fi_moments), 8),
+        fi_slow: if near_ && weight >= 0.85 && f.fi_rest <= 0.0 do 2.2 else f.fi_slow end, fi_rest: if near_ && weight >= 0.85 && f.fi_rest <= 0.0 do 14.0 else f.fi_rest end }
+    end
+  end
+  doc "[dt] seconds on, by the clock on the wall."
+  fn step(f : FiFilm, r : Leviathan.Realm.Realm, dt : Float) : FiFilm do
+    let left = List.filter_map(f.fi_moments, fn m -> match m do (t, s) -> if t <= dt do None else Some((t -. dt, s)) end end)
+    { f with fi_cam: FiF.step(f.fi_cam, List.append(List.map(left, fn m -> Tuple.second(m)), spots(r)), solid(r), heads(r), dt), fi_moments: left, fi_slow: Math.max_float(0.0, f.fi_slow -. dt), fi_rest: Math.max_float(0.0, f.fi_rest -. dt) }
+  end
+  doc "How fast time goes: 1, or slower for a great moment, easing in and out."
+  fn pace(f : FiFilm) : Float do
+    if f.fi_slow <= 0.0 do 1.0 else 1.0 -. 0.72 *. Math.min_float(1.0, Math.min_float(f.fi_slow *. 2.0, (2.2 -. f.fi_slow) *. 6.0 +. 0.2)) end
+  end
+  -- how tall the tallest soldier or leviathan by a place is
+  pfn heads(r : Leviathan.Realm.Realm) : Float -> Float -> Float do
+    fn (x, z) ->
+      let men = if List.any(r.rm_army.af_units, fn u -> Math.abs(u.au_x -. x) < 2.2 && Math.abs(u.au_z -. z) < 2.2) do 3.1 else 0.0 end
+      List.fold_left(r.rm_minds, men, fn (y, c) -> if hypot(c.cr_x -. x, c.cr_z -. z) < 1.5 +. FiC.voxel(c) *. 22.0 do Math.max_float(y, FiC.voxel(c) *. 80.0) else y end)
+  end
+  -- how high the land, its water, a wood or a roof is
+  pfn solid(r : Leviathan.Realm.Realm) : Float -> Float -> Float do
+    fn (x, z) ->
+      let y = Math.max_float(FiG.y_at(r.rm_land, x, z), FiG.sea_y(r.rm_land))
+      let roof = List.any(r.rm_towns.ts_places, fn p -> p.tp_kind < 8 && p.tp_kind != 2 && Math.abs(p.tp_x -. x) < p.tp_w *. 0.5 +. 0.5 && Math.abs(p.tp_z -. z) < p.tp_d *. 0.5 +. 0.5)
+      if roof do y +. 7.0 else if List.any(StrataLand.Nodes.near(r.rm_nodes, x, z, 2.6), fn n -> n.nd_kind == 0) do y +. 8.0 else y end end
+  end
+end
