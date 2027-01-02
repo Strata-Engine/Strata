@@ -12,7 +12,7 @@ The code is in `games/leviathan`.
 | Control of the leviathan | It is taught, and has a leash. It acts on its own needs. Praise and blame change what it likes to do and how well it obeys. |
 | How far the techs go | Stone, bronze, iron, gunpowder. |
 | Armies | Direct control of regiments: box selection, control groups, fronts drawn on the ground, formations, nerve. |
-| Winning | Take villages by force or by belief. A god with no village is out. |
+| Winning | Take villages by force or by belief. A god with no village is out. The war is over when every god left is allied with every other; junior gods do not count. |
 
 ## How the plugins meet
 
@@ -30,6 +30,7 @@ others' rules, and none edits the world. The game joins them.
 | `strata_faith` | towns' faith, influence, belief | Strata |
 | `strata_hand` | a hand that lifts and throws, and thrown-body flight | `strata_command` |
 | `strata_seats` | finding peaks, banks, capes, woods and hollows, and the strength of a holy place | `strata_land` |
+| `strata_accord` | feelings between sides and places, offers, alliances, leagues, trade routes, travellers, characters and aims | nothing but Strata |
 | `strata_gesture` | strokes, and which shape one is | nothing |
 | `strata_works` | the pieces of walls and ditches, and how they join | nothing |
 | `strata_weather` | the sky, how wet the soil is, and fire | Strata |
@@ -494,6 +495,113 @@ its seat stands.
 
 Rival gods send leviathans and miracles at seats. Their armies do not aim for
 them yet.
+
+## Relations, trade, missionaries and alliances
+
+`strata_accord` keeps the numbers and walks the travellers. What a deed is worth
+and what follows from it is the game's: `Leviathan.Pacts` has the numbers,
+`Leviathan.Envoys` the rules, `Leviathan.Diplomat` what a rival does with them,
+and `Leviathan.Court` the panel (I).
+
+**Feelings** go from -100 to 100, between each two gods and between each village
+and each god. They go back to nothing by 0.015 a second, and between allies to
+40. What a village makes of a god (its *regard*) is what it thinks of that god
+and half of what its own god thinks.
+
+| Deed | The village | Its god |
+|---|---|---|
+| one of its people killed | -2 | -1 |
+| a building broken | -3 | -1 |
+| someone thrown | -8 | -3 |
+| the village taken | -25 | -15 |
+| won by belief | +10 | -8 |
+| its god's seat of power broken | -10 | -20 |
+| a gift of food by miracle | +8 | +3 |
+| a trader comes | +6 | +2.5 |
+| a gift between gods | +8 | +12 |
+| its trader robbed | -10 | -8 |
+| a missionary comes | 0 | -6 |
+| each ten seconds of preaching | +1 | -1 |
+
+A village that likes a god hears more in its wonders: half as much where it hates
+it, half as much again where it loves it.
+
+**Trade.** Pick a village and press Trade: your nearest village that can opens a
+route. A village has two routes at most, no longer than 420 m and only where
+people can walk. A trader takes up to 30 of what one village has most more of,
+half as much again between allies, and brings something back. Each end hears of
+the god of the other: 14 belief a visit where the other end believes 60, in
+proportion, 24 at most. So trade with a stronger faith can lose you a village.
+Traders can be killed, and who kills one takes the load.
+
+**Missionaries** cost one grown person and 60 faith. They preach for 60 seconds,
+8 belief each ten seconds, times how well the village listens. Nothing comes
+back. Where regard is under about -25 they are driven out, under about -55
+killed, with chance moving that line by 12 either way.
+
+**Alliances.** A god says yes at 30 points: what it thinks of you, 25 for an
+enemy you share (10 more if that one is the stronger), 10 for trade between you,
+15 for a common ally, and what its character and aim add. Allies do not fight:
+soldiers, towers, leviathans, seats of power and miracles leave each other alone,
+nobody takes an ally's village, and rivals come to help one that is attacked.
+What an ally knows costs a fifth less to study. A god has one full ally, or two
+where a pantheon can form. Breaking an alliance costs 60 with the one betrayed
+and 21 with everyone else. A truce of 20 seconds comes first, and the two make no
+new alliance for 300.
+
+**Winning with an ally.** The war is over when every full god that is left is
+allied with every other, and they win together. When only two are left the other
+says yes only at a feeling of 70, so the last two mostly fight it out. The last
+stand of a god without a village, and the seats, work as before.
+
+## Characters and aims
+
+Each rival is dealt one of nine characters from the map's seed, never the same as
+another's. A character is seven traits from 0 to 1 (ally, trade, preach, war,
+forgive, word, care) that set how often it does each thing, how soon it thinks it
+has soldiers enough (0.8 to 1.2 times as many), how fast it forgives and how much
+it bears before it breaks its word. Its manner of building and study (warlike,
+devout, learned) is part of it.
+
+Each rival also has an aim: another god's seat broken, every village of one
+people, a pantheon, one god gone, to be left alone, three trade routes at once,
+or to be believed in by three villages that are not its own. An aim changes which
+village it attacks, whom it courts and what it sends. One that is reached or out
+of reach gives way to another. An aim never wins or ends a war by itself.
+
+The game does not tell an aim. What a god does is counted as evidence, and about
+every five minutes it says a line that hints at it with no name. The panel lists
+what you have noticed. It makes a guess only from 3 points of evidence, and only
+when that is half as much again as for anything else. The guess may be wrong.
+
+## Junior gods and pantheons
+
+They exist on a large map (448 m) with three rivals or more, and the screen for a
+new war says so. There is one junior god for each rival but the first. Each has one
+village, its own name, sign, domain and character, and comes out of the villages
+of no god. It has no leviathan and no seat, never attacks or grows, throws
+lightning at those who besiege it, and need not be beaten to win. One whose
+village is taken or won is gone. Warlike rivals attack them, others leave them be
+and court them.
+
+A junior god joins a god it likes by 25 whose land it lies in: within 150 m of a
+village of that god or an ally, or where its influence reaches. It then stands
+with all the allies of that god. It leaves for another only if it likes that one
+by 25 more. It thinks more of those who keep besiegers off (0.3 a second) and less
+of an ally who does not come.
+
+Three gods or more, two of them full ones, each allied with every other for 180
+seconds, are a **pantheon**. It gets a name, lights over its villages and roaring
+leviathans. Each member has a tenth more faith, and a leviathan a tenth stronger
+and harder, for each other full god and a twentieth for each junior one, three
+tenths at most; a junior god gets half. The gods outside think 15 less of each
+member and 15 more of each other. It ends when fewer than three are left or only
+one is a full god. Who breaks with one member breaks with all, pays the full price
+with each, 36 with everyone else, and a third of its faith.
+
+A pantheon does not keep a war from ending: when no full god is left outside it,
+it has won. Two full allies and no third is the most a god can have, so on a map
+with four rivals there is always someone outside to begin with.
 
 ## What a god is the god of
 

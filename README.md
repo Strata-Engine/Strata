@@ -97,6 +97,7 @@ parts that open a window.
 | `plugins/strata_faith` | gods' influence, and villages' faith and belief |
 | `plugins/strata_hand` | an animated voxel hand of a god over the land: press and hold to lift, swing to throw, and how thrown things fly, skip and roll |
 | `plugins/strata_seats` | holy places: finds a land's peaks, river banks, capes, woods and hollows, and keeps the strength of a seat that lives by the land it stands on |
+| `plugins/strata_accord` | what sides think of each other: feelings, offers, alliances, leagues, trade routes and travellers, and characters with aims that are not told |
 | `plugins/strata_gesture` | shapes drawn with a mouse, pen or finger, told apart |
 | `plugins/strata_weather` | sky, soil and fire: rain, drought and storms from a seed, how wet the ground is, fire that spreads |
 | `plugins/strata_works` | walls, ditches and other long works, piece by piece |
