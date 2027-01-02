@@ -1,0 +1,92 @@
+-- The places found are what was asked for, and a seat stands and falls with its land.
+mod StrataSeats.Test.Seats do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataSeats.Feature as StF
+  alias StrataSeats.Seat as StS
+  alias StrataLand.Ground as StG
+  alias StrataLand.Nodes as StN
+
+  pfn land() : StrataLand.Ground.LdGround do StG.make(StG.rivers(StG.shape(11, 320.0, 6), 2)) end
+  pfn woods(g : StrataLand.Ground.LdGround) : StrataLand.Nodes.LdNodes do StN.woods(StN.empty(), g, 0, 3, 28.0, 30.0, 0.42) end
+  pfn find(g : StrataLand.Ground.LdGround, what : Int) : Option((Float, Float)) do StF.best(g, woods(g), 0, what, (0.0, 0.0), 0.0, 150.0, Nil, fn (_, _) -> true) end
+  pfn up(g : StrataLand.Ground.LdGround, x : Float, z : Float) : Float do StG.y_at(g, x, z) -. StG.sea_y(g) end
+  pfn steps(s : StrataSeats.Seat.SeSeat, land_ : Float, own : Int, foes : Int, n : Int) : (StrataSeats.Seat.SeSeat, List((Int, Int, Int))) do
+    List.fold_left(List.range(0, n), (s, Nil), fn (acc, _) -> match acc do (a, evs) -> match StS.step(a, land_, own, foes, 1, 1.0) do (b, e) -> (b, List.append(evs, List.map(e, fn v -> StS.event_parts(v)))) end end)
+  end
+  pfn seat_on(g : StrataLand.Ground.LdGround, x : Float, z : Float, lives : Int) : StrataSeats.Seat.SeSeat do StS.found(1, 0, 0, x, z, 10, lives, g, woods(g), 0) end
+
+  describe "features" do
+    test "every kind is found on an island with rivers and woods, on dry land" do
+      let g = land()
+      let missing = List.filter(List.range(0, StF.count()), fn k -> match find(g, k) do
+        Some((x, z)) -> !StG.dry(g, x, z)
+        None -> true
+      end)
+      Test.assert_eq("", String.join(List.map(missing, fn k -> int_to_string(k)), ","), "found")
+    end
+    test "a peak is high, a hollow is low, and a wood has trees" do
+      let g = land()
+      match (find(g, 0), find(g, 2), find(g, 5)) do
+        (Some((px, pz)), Some((hx, hz)), Some((wx, wz))) ->
+          let _ = Test.assert_true(up(g, px, pz) > up(g, hx, hz) +. 6.0, "the peak stands over the hollow")
+          Test.assert_true(List.length(StF.trees(woods(g), 0, wx, wz, 14.0)) >= 10, "trees")
+        _ -> Test.assert_true(false, "all three")
+      end
+    end
+    test "nothing is found where it must be clear, or where it may not be" do
+      let g = land()
+      let _ = Test.assert_true(Option.is_none(StF.best(g, woods(g), 0, 6, (0.0, 0.0), 0.0, 100.0, [(0.0, 0.0, 200.0)], fn (_, _) -> true)), "clear")
+      Test.assert_true(Option.is_none(StF.sure(g, woods(g), 0, 6, (0.0, 0.0), 0.0, 100.0, Nil, fn (_, _) -> false)), "not allowed")
+    end
+  end
+  describe "a seat" do
+    test "a grove is as strong as its trees, and a peak as its height" do
+      let g = land()
+      match (find(g, 5), find(g, 0)) do
+        (Some((x, z)), Some((px, pz))) ->
+          let s = seat_on(g, x, z, 3)
+          let _ = Test.assert_eq(1.0, StS.wholeness(s, g, woods(g), 0), "whole")
+          let cut = List.fold_left(List.take(StF.trees(woods(g), 0, x, z, 16.0), 1000), woods(g), fn (ns, n) -> StN.remove(ns, n))
+          let _ = Test.assert_eq(0.0, StS.wholeness(s, g, cut, 0), "felled")
+          let p = seat_on(g, px, pz, 0)
+          match StG.raise(g, px, pz, 12.0, -6.0) do (g1, _) -> Test.assert_true(StS.wholeness(p, g1, woods(g), 0) < 0.2, "the peak is gone") end
+        _ -> Test.assert_true(false, "both")
+      end
+    end
+    test "enemies among its stones break it in about a minute, guards stop them, and it mends" do
+      let s = seat_on(land(), 0.0, 0.0, 0)
+      let _ = match steps(s, 1.0, 1, 12, 90) do (a, _) -> Test.assert_eq(1.0, a.se_hp, "guarded") end
+      match steps(s, 1.0, 0, 12, 70) do
+        (b, evs) ->
+          let _ = Test.assert_true(b.se_broken && List.member(evs, (0, 1, 1)), "broken by side 1")
+          let _ = Test.assert_eq(0.0, StS.strength(b), "no strength")
+          match steps(b, 1.0, 5, 0, 100) do (c, back) -> Test.assert_true(!c.se_broken && List.member(back, (1, 1, 0)), "whole again") end
+      end
+    end
+    test "one great blow breaks it" do
+      match steps(StS.hurt(seat_on(land(), 0.0, 0.0, 0), 3.0, 2), 1.0, 0, 0, 1) do (a, evs) -> Test.assert_eq((true, [(0, 1, 2)]), (a.se_broken, evs), "broken by side 2") end
+    end
+    test "a seat whose land is gone is broken, and stays so until the land is back" do
+      let s = seat_on(land(), 0.0, 0.0, 0)
+      match steps(s, 0.1, 0, 0, 1) do
+        (b, _) ->
+          let _ = Test.assert_true(b.se_broken, "broken")
+          let _ = match steps(b, 0.3, 0, 0, 500) do (c, _) -> Test.assert_true(c.se_broken, "still") end
+          match steps(b, 1.0, 0, 0, 1) do (d, _) -> Test.assert_true(!d.se_broken, "back") end
+      end
+    end
+    test "saved and read back" do
+      let s = StS.hurt(seat_on(land(), 3.0, 4.0, 1), 0.25, 2)
+      match StrataSeats.Saved.to_seat(StrataSeats.Saved.of_seat(s)) do
+        Some(t) -> Test.assert_eq((0.75, 2, 3.0), (t.se_hp, t.se_by, t.se_x), "same")
+        None -> Test.assert_true(false, "read")
+      end
+    end
+  end
+end

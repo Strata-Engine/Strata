@@ -1,0 +1,74 @@
+-- Seat — a holy place, and how strong it stands.
+--
+-- It has two lives. Its stones are broken by blows and by enemies standing
+-- among them. Its land is what made the place holy: the trees of a grove, the
+-- water of a river, the height of a peak. A seat is only as strong as the
+-- weaker of the two. When either fails it is broken, and it comes back when
+-- both are mended.
+mod StrataSeats.Seat do
+
+  alias StrataLand.Ground as SeG
+  alias StrataSeats.Feature as SeF
+
+  -- se_kind is the game's number. se_lives: what its land is measured by (see `measure`); se_was: that measure when it was founded.
+  -- se_hp and se_land: its stones and its land, 0 to 1. se_y: the height of its foot, in voxels. se_by: who broke it, -1 before
+  type SeSeat = { se_id : Int, se_side : Int, se_kind : Int, se_x : Float, se_z : Float, se_y : Int, se_lives : Int, se_was : Float, se_hp : Float, se_land : Float, se_broken : Bool, se_by : Int, se_told : Int }
+  -- it was broken, by a side; it is whole again; it has fallen below two thirds or one third
+  type SeEvent = SvBroken(Int, Int) | SvWhole(Int) | SvFails(Int, Int)
+
+  doc "A seat founded at (x, z), whole, with its foot at [y] voxels: its land is measured by [lives]."
+  fn found(id : Int, side : Int, kind : Int, x : Float, z : Float, y : Int, lives : Int, g : StrataLand.Ground.LdGround, ns : StrataLand.Nodes.LdNodes, tree : Int) : SeSeat do
+    let s = { se_id: id, se_side: side, se_kind: kind, se_x: x, se_z: z, se_y: y, se_lives: lives, se_was: 1.0, se_hp: 1.0, se_land: 1.0, se_broken: false, se_by: -1, se_told: 3 }
+    { s with se_was: Math.max_float(1.0, measure(s, g, ns, tree)) }
+  end
+  doc "Its land now: 0 the height of the ground it stands on, 1 the water within 12 metres, 2 the water within 5, 3 the trees within 16."
+  fn measure(s : SeSeat, g : StrataLand.Ground.LdGround, ns : StrataLand.Nodes.LdNodes, tree : Int) : Float do
+    if s.se_lives == 3 do int_to_float(List.length(SeF.trees(ns, tree, s.se_x, s.se_z, 16.0)))
+    else if s.se_lives == 0 do sampled(s, 5.0, fn (x, z) -> int_to_float(SeG.height(g, SeG.voxel(g, x), SeG.voxel(g, z)))) /. 81.0
+    else sampled(s, if s.se_lives == 1 do 12.0 else 5.0 end, fn (x, z) -> match (SeG.voxel(g, x), SeG.voxel(g, z)) do (i, j) -> if SeG.height(g, i, j) < SeG.sea_at(g, i, j) do 1.0 else 0.0 end end) end end
+  end
+  -- a sum over nine by nine points
+  pfn sampled(s : SeSeat, r : Float, f : Float -> Float -> Float) : Float do
+    List.fold_left(List.range(0, 81), 0.0, fn (n, i) -> n +. f(s.se_x +. r *. 0.25 *. int_to_float(i % 9 - 4), s.se_z +. r *. 0.25 *. int_to_float(i / 9 - 4)))
+  end
+  doc "How whole its land is, 0 to 1. Ground moved up or down by 4 metres ([step] voxels of it) is land gone."
+  fn wholeness(s : SeSeat, g : StrataLand.Ground.LdGround, ns : StrataLand.Nodes.LdNodes, tree : Int) : Float do
+    let m = measure(s, g, ns, tree)
+    let v = if s.se_lives == 0 do 1.0 -. Math.abs(m -. s.se_was) *. g.gd_scale /. 4.0 else m /. s.se_was end
+    Math.max_float(0.0, Math.min_float(1.0, v))
+  end
+  doc "How strong it stands, 0 to 1: nothing while it is broken."
+  fn strength(s : SeSeat) : Float do if s.se_broken do 0.0 else Math.min_float(s.se_hp, s.se_land) end end
+  doc "How much of it is mended or left, broken or not."
+  fn left(s : SeSeat) : Float do Math.min_float(s.se_hp, s.se_land) end
+  doc "Hurt by [share] of its stones, by side [by_]."
+  fn hurt(s : SeSeat, share : Float, by_ : Int) : SeSeat do { s with se_hp: Math.max_float(0.0, s.se_hp -. share), se_by: if s.se_broken || share <= 0.0 do s.se_by else by_ end } end
+  doc "Its stones mended by [share]."
+  fn mend(s : SeSeat, share : Float) : SeSeat do { s with se_hp: Math.min_float(1.0, s.se_hp +. share) } end
+
+  doc "[dt] seconds on. [land] is its land's wholeness, [own] and [foes] the men of its own and of side [foe] who stand there: eight foes and none of its own tear it down in a minute, faster when there are more; with no foe about it mends, slowly, and three times as fast with its own there."
+  fn step(s : SeSeat, land : Float, own : Int, foes : Int, foe : Int, dt : Float) : (SeSeat, List(SeEvent)) do
+    let s1 = { s with se_land: land }
+    let s2 = if foes >= 8 && own == 0 do hurt(s1, dt /. 60.0 *. Math.min_float(2.5, int_to_float(foes) /. 10.0), foe)
+      -- what was struck down at one blow is broken before it can mend
+      else if foes == 0 && (s1.se_broken || s1.se_hp > 0.0) do mend(s1, dt /. 420.0 *. (if own > 0 do 3.0 else 1.0 end))
+      else s1 end end
+    let v = left(s2)
+    if !s2.se_broken do
+      if s2.se_hp <= 0.0 || land < 0.2 do ({ s2 with se_broken: true, se_told: 0 }, [SvBroken(s2.se_id, s2.se_by)])
+      else
+        let third = if v > 0.67 do 3 else if v > 0.34 do 2 else 1 end end
+        ({ s2 with se_told: third }, if third < s2.se_told do [SvFails(s2.se_id, third)] else Nil end)
+      end
+    -- a broken one is holy again when half of it stands and its land is fit
+    else if v >= 0.5 do ({ s2 with se_broken: false, se_by: -1, se_told: 2 }, [SvWhole(s2.se_id)]) else (s2, Nil) end end
+  end
+  doc "An event as plain values: (0 broken, 1 whole again, 2 failing; the seat; who broke it, or how many thirds are left)."
+  fn event_parts(e : SeEvent) : (Int, Int, Int) do
+    match e do
+      SvBroken(id, by_) -> (0, id, by_)
+      SvWhole(id) -> (1, id, 0)
+      SvFails(id, n) -> (2, id, n)
+    end
+  end
+end

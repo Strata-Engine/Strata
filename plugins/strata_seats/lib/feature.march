@@ -1,0 +1,66 @@
+-- Feature — places in a land worth a name: its peaks, river banks, capes,
+-- woods, open heights and low hollows.
+--
+-- A search looks at points a few metres apart, scores each for the feature
+-- asked for, and takes the best that is near enough, far enough from what must
+-- not be crowded, and that can be reached.
+mod StrataSeats.Feature do
+
+  alias StrataLand.Ground as FeG
+  alias StrataLand.Nodes as FeN
+
+  doc "The features: 0 a peak, 1 a river's bank, 2 a low hollow (level, a little above the water, where a pool can be dug), 3 a cape, 4 an open height, 5 a wood, 6 open level ground."
+  fn count() : Int do 7 end
+
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  pfn around(x : Float, z : Float, r : Float, n : Int) : List((Float, Float)) do
+    List.map(List.range(0, n), fn i -> match int_to_float(i) *. 6.2831853 /. int_to_float(n) do a -> (x +. r *. Math.cos(a), z +. r *. Math.sin(a)) end)
+  end
+  pfn up(g : StrataLand.Ground.LdGround, x : Float, z : Float) : Float do int_to_float(FeG.height(g, FeG.voxel(g, x), FeG.voxel(g, z)) - g.gd_sea) *. g.gd_scale end
+
+  doc "How good an example of feature [what] the place (x, z) is, 0 (not one) to 1. Trees are the nodes of [tree] kind."
+  fn score(g : StrataLand.Ground.LdGround, ns : StrataLand.Nodes.LdNodes, tree : Int, what : Int, x : Float, z : Float) : Float do
+    let h = up(g, x, z)
+    let level = fn r -> match FeG.relief(g, x, z, r) do (lo, hi) -> int_to_float(hi - lo) *. g.gd_scale end
+    if h < 0.9 do 0.0
+    else if what == 0 do Math.min_float(1.0, h /. 32.0)
+    else if what == 1 do
+      let wet = List.filter(around(x, z, 7.0, 8), fn p -> match p do (a, b) -> up(g, a, b) < -0.4 end)
+      -- a river has another bank; the sea has not
+      let other = List.any(wet, fn p -> match p do (a, b) -> Option.is_some(FeG.span(g, a, b, 26.0)) end)
+      if !other || h > 2.5 do 0.0 else 1.0 -. 0.15 *. Math.abs(int_to_float(List.length(wet)) -. 3.0) end
+    else if what == 2 do
+      if h > 4.5 || level(6.0) > 3.5 || List.any(around(x, z, 9.0, 12), fn p -> match p do (a, b) -> !FeG.dry(g, a, b) end) do 0.0 else 1.0 -. 0.15 *. level(6.0) -. 0.05 *. h end
+    else if what == 3 do
+      let open_ = int_to_float(List.length(List.filter(around(x, z, 24.0, 16), fn p -> match p do (a, b) -> up(g, a, b) < -1.0 end))) /. 16.0
+      if open_ < 0.35 || level(4.0) > 4.0 do 0.0 else Math.min_float(1.0, open_ +. h *. 0.02) end
+    else if what == 4 do (if level(6.0) > 3.0 do 0.0 else 0.2 +. Math.min_float(0.8, h /. 24.0) end)
+    else if what == 5 do (if level(5.0) > 5.0 do 0.0 else Math.min_float(1.0, int_to_float(List.length(trees(ns, tree, x, z, 14.0))) /. 22.0) end)
+    else if level(6.0) > 3.0 do 0.0 else 1.0 -. 0.25 *. level(6.0) end end end end end end end end
+  end
+  doc "The nodes of one kind within [r] metres."
+  fn trees(ns : StrataLand.Nodes.LdNodes, tree : Int, x : Float, z : Float, r : Float) : List(StrataLand.Nodes.LdNode) do List.filter(FeN.near(ns, x, z, r), fn n -> n.nd_kind == tree) end
+
+  doc "The best place for feature [what] between [near_] and [far] metres from [home], clear of each (x, z, metres) in [clear], where [ok] allows it; None when there is none. Nearer is better, but a much finer one further off wins."
+  fn best(g : StrataLand.Ground.LdGround, ns : StrataLand.Nodes.LdNodes, tree : Int, what : Int, home : (Float, Float), near_ : Float, far : Float, clear : List((Float, Float, Float)), ok : Float -> Float -> Bool needs c) : Option((Float, Float)) needs c do
+    let n = float_to_int(far /. 6.0)
+    match home do (hx, hz) ->
+      let found = List.fold_left(List.range(0, (2 * n + 1) * (2 * n + 1)), (0.0, None), fn (b, i) ->
+        let x = hx +. 6.0 *. int_to_float(i % (2 * n + 1) - n)
+        let z = hz +. 6.0 *. int_to_float(i / (2 * n + 1) - n)
+        let d = hypot(x -. hx, z -. hz)
+        let half = FeG.half(g) -. 14.0
+        if d < near_ || d > far || Math.abs(x) > half || Math.abs(z) > half || List.any(clear, fn c -> match c do (a, b1, r) -> hypot(a -. x, b1 -. z) < r end) do b
+        else
+          let s = score(g, ns, tree, what, x, z)
+          let v = s -. 0.35 *. d /. far
+          match b do (most, at) -> if s <= 0.0 || Option.is_some(at) && v <= most do b else if ok(x, z) do (v, Some((x, z))) else b end end end
+        end)
+      Tuple.second(found)
+    end
+  end
+  doc "The same, looking further and then for plainer things until there is something: [what], then an open height, then level ground, then anywhere [ok] allows."
+  fn sure(g : StrataLand.Ground.LdGround, ns : StrataLand.Nodes.LdNodes, tree : Int, what : Int, home : (Float, Float), near_ : Float, far : Float, clear : List((Float, Float, Float)), ok : Float -> Float -> Bool needs c) : Option((Float, Float)) needs c do
+    List.fold_left([(what, far, clear), (what, far *. 1.8, clear), (4, far, clear), (6, far *. 1.8, clear), (6, far, Nil)], None, fn (b, t) -> if Option.is_some(b) do b else match t do (w, f, c) -> best(g, ns, tree, w, home, near_, f, c, ok) end end)
+  end
+end
