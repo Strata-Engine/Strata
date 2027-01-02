@@ -260,7 +260,8 @@ a village keeps its plan, like its people, whoever rules it:
 
 `STRATA_PEOPLE` and `STRATA_AGE` give your own village to any people in any age,
 and `STRATA_GROWN=26` puts up that many buildings more, with their streets
-(`lib/tableau.march`).
+(`lib/tableau.march`). `STRATA_VISIT=100` stands a grown leviathan, 22 m tall, and two
+regiments in it, to judge the scale.
 
 A village keeps its people whoever rules it, and only they can train their own
 soldier, from the Bronze age on. So which village to take is a choice, and a
