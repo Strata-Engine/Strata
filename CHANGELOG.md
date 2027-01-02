@@ -23,10 +23,22 @@ kinds to 22. There are four ready made army formations and five places for your 
 kept between wars. Rivals raise mixed armies, flank, and withdraw. Barding is a new
 tech. Saves from before are refused.
 
+**A god of something.** In Leviathan, what a god does in the Stone Age decides
+what its people name it for when the Bronze Age comes: War, Love, Harvest,
+Storms, Fire, Rivers, the Forest, the Open Sky, the Mountains, Beasts or Dread.
+Each has a gift, a smaller price and a hand of its own. Saves from before are
+refused.
+
+**Leviathan's title is the game itself.** A leviathan stands over a village at
+first light and the view turns slowly about it, behind carved buttons. The
+leviathan and the sign you choose change there at once. Bridges have rails, and
+harpoons in flight look like harpoons.
+
 **The hand is a god's hand.** `StrataHand.Pose` is made anew: three joints a
 finger, nine moving clips (rest, point, reach, clutch, pinch, fist, cradle, wind
-up, fling), a sign on its back, and `HpManner`, which eases it from one way of
-holding itself to the next. `rig` takes the sign, and `manner` and `stood`
+up, fling) and `HpManner`, which eases it from one way of
+holding itself to the next. `StrataHand.Look` says what it is made of: plain, or
+one of eleven dresses with a sign on its back and plumes that sway. `rig` takes the look and the sign, and `manner` and `stood`
 replace `pointing` and `gripping`. `Grab.carried` and `Grab.flung` are for what
 a game puts in the hand itself: Leviathan's fireball lies in it. A viewer shows
 the hand doing each thing.

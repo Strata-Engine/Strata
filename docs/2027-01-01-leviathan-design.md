@@ -202,6 +202,14 @@ When a saved type changes shape, raise `version` in `lib/saves.march`. Older
 files are then refused with a message. Kinds of soldier and building are kept
 as numbers, so add new ones at the end of their lists.
 
+## The title
+
+`lib/menu.march` is the title: a small map of its own, always the same, with the
+leviathan and sign chosen so far. It is raised after the first two frames and
+streams in while the buttons already work; a painted mound covers it until all
+of it is there. The war then gets a window of its own, so nothing of the title's
+land is left in it. `STRATA_MENU=1` with `STRATA_FRAMES` takes its picture.
+
 ## Peoples
 
 There are four peoples (`Leviathan.Culture`): Ashkar of the highlands, Ixim of
@@ -338,11 +346,13 @@ over their nearest village.
 
 ## The hand
 
-The god's own hand hangs over the land at the pointer: living skin, hennaed
-fingers, a cuff of gold and lapis, the god's sign on its back, and a forearm
-that fades into light. Its first finger is at the pointer and the rest lies
-nearer the viewer, so it does not cover the place. It keeps about the same size
-in the window from any distance.
+The god's own hand hangs over the land at the pointer. In the Stone Age it is a
+plain, simple hand. When the god gets a name (see below) the hand is dressed to
+match (`StrataHand.Look`): a skin, claws, a cuff, the god's sign on its back, an
+eye in its palm and seven plumes of flame, water, leaves or whatever suits. Its
+first finger is at the pointer and the rest lies nearer the viewer, so it does
+not cover the place. It keeps about the same size in the window from any
+distance.
 
 Each finger has three joints, and the hand has a motion for each thing it does
 (`StrataHand.Pose`): it rests with its fingers stirring, points, reaches over a
@@ -374,6 +384,31 @@ run.
 part of the realm and its saves. A save, the menu and the end of a war put a
 held thing back where it was picked up. Rival gods do not use a hand.
 `grasp.march` draws it.
+
+## What a god is the god of
+
+A god starts with no name. What it does in the Stone Age adds up toward eleven
+domains, and when its people enter the Bronze Age they name it for the one it
+leans to most. That is for good. `domain.march` has all of it as data.
+
+| God of | Comes from | Gift | Price |
+|---|---|---|---|
+| War | soldiers, war yards, towers, taking villages | soldiers cost 25% less | villages grow 10% slower |
+| Love | Healing, houses, winning villages by belief | villages grow 15% faster, Healing half price | soldiers cost 15% more |
+| Harvest | Bounty, farms, Rain | fields give 20% more, Bounty half price | study 10% slower |
+| Storms | Lightning, Rain, Tempest | those cost a third less | fields give 8% less |
+| Fire | Fireball, Wildfire | those and Meteor cost a third less | buildings 10% weaker, Rain costs 50% more |
+| Rivers | wells, bridges, any miracle beside a river | leviathan can swim, Part Waters and Rain a third less, fields 8% more | fire miracles cost 25% more |
+| The Forest | Grove, planting trees by hand | wood 25% faster, Grove half price | fire miracles cost 25% more, building 5% slower |
+| The Open Sky | Clear Skies, Mist, halls of study | study 12% faster, those two half price | buildings 8% weaker |
+| The Mountains | Raise and Sink Land, boulders, walls, banks | buildings 20% stronger, land miracles a third less | villages grow 8% slower |
+| Beasts | praising and punishing the leviathan | leviathan learns 25% faster, hits 10% harder | study 10% slower |
+| Dread | throwing people | building 15% faster, Lightning, Meteor and Earthquake 20% less | worship gives 10% less faith |
+
+The player's own choices count for more than what villagers build by themselves.
+The sign at the top left tells what the god leans to, and later its gift and
+price. A god who does nothing is named for its people's land. Rivals are named
+by the same rule, but never take a name that is already another god's.
 
 ## Weather
 
