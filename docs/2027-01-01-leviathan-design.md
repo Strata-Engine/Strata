@@ -155,7 +155,7 @@ and most of all against the strongest god, so that wars end.
 sixty at most (`Realm.room`). The tip of the soldier count shows both numbers.
 
 **Generals** (`general.march`) lead both sides in a battle, whoever owns them. Shooters
-go first while the line waits behind. Riders and axemen on a wing go round, out of
+go first while the line waits behind. Riders and eagle runners go round, out of
 sight, and come in from behind. Points turn a square to riders and a line to foot. Foot
 that comes late goes in at the side of someone a friend already holds. An army that is
 stronger by an eighth keeps one regiment in four back until a third of the line is at
@@ -270,8 +270,8 @@ Each people is also good at some of the soldiers all can raise, and poor at othe
 | People | Good at | Poor at |
 |---|---|---|
 | Ashkar | points and heavy foot: stand longer, longest on high ground | riders: weak charge, soon tired |
-| Ixim | light foot, axemen, skirmishers: quick, long winded, at home in woods | armour and horses: lose heart sooner |
-| Sumari | points and shooters: turn and close ranks faster, load faster, not slowed by mud and fords | clubs, axes and swords: tire and lose heart sooner |
+| Ixim | light foot, axemen, skirmishers, powder carriers: quick, long winded, at home in woods | armour and horses: lose heart sooner |
+| Sumari | points, archers and crossbows: turn and close ranks faster, load faster, not slowed by mud and fords | clubs, axes and swords: tire and lose heart sooner |
 | Oruk | riders: quicker, harder, longer winded, and they wheel off after a charge | foot loses heart sooner, and engines load slower |
 
 `lib/build.march` paints what each people builds: a table says what it builds
