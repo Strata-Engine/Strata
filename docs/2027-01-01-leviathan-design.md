@@ -133,9 +133,12 @@ among the people of the nearest such village.
 | Oruk | grows faster | horse archer: shoots from the saddle, weak when caught |
 
 `lib/build.march` paints what each people builds: a table says what it builds
-with and which shapes it takes, and the painters share their parts. It covers
-the Stone Age, and wells, bridges and walls in every age. Later ages look the
-same for all so far, and Sumari and Oruk borrow Ixim's and Ashkar's shapes.
+with in each age and which shapes it takes, and the painters share their parts.
+A people keeps its outline from Stone to Powder and grows richer: Ashkar from
+mud brick to columns and turquoise domes, Ixim from thatch to white vaults with
+pierced combs, Sumari from reed halls to brick barrels ribbed in blue, Oruk from
+plain felt tents to painted ones about a gilded log hall. `STRATA_PEOPLE` and
+`STRATA_AGE` give your own village to any people in any age.
 `STRATA_SHOW=8` stands one of every building out to look at, and `=9` the
 soldiers.
 
@@ -236,7 +239,8 @@ the god.
 Both can be worked from the start. Lightning strikes one spot, and after Storm
 Rites it leaps on to the three nearest foes within 18 m.
 
-A fireball drawn is not paid for yet: it waits in the hand. Press, swing and
+A fireball chosen or drawn is not paid for yet: it catches light in the hand,
+on the upturned palm. Press, swing and
 let go, and it flies on with the hand's speed (`StrataCommand.Throw`). A click
 drops it, and a right click puts it out at no cost. It must be let go inside
 the god's influence but may land well outside it. `StrataHand.Flight` flies it: it
@@ -247,10 +251,21 @@ over their nearest village.
 
 ## The hand
 
-A stone hand hangs over the land at the pointer. It points, opens over a thing
-it can take, closes on it, and spreads as it throws. Its first finger is at the
-pointer and the rest lies nearer the viewer, so it does not cover the place.
-It keeps about the same size in the window from any distance.
+The god's own hand hangs over the land at the pointer. In the Stone Age it is a
+plain, simple hand. When the god gets a name (see below) the hand is dressed to
+match (`StrataHand.Look`): a skin, claws, a cuff, the god's sign on its back, an
+eye in its palm and seven plumes of flame, water, leaves or whatever suits. Its
+first finger is at the pointer and the rest lies nearer the viewer, so it does
+not cover the place. It keeps about the same size in the window from any
+distance.
+
+Each finger has three joints, and the hand has a motion for each thing it does
+(`StrataHand.Pose`): it rests with its fingers stirring, points, reaches over a
+thing it can take, and closes on it one finger after another. A boulder is
+clutched, a tree held by the trunk in a fist, a person pinched by the scruff,
+and a fire carried on the palm. A throw flings the fingers open. Its turn and
+place ease from one manner to the next, and its grips are turned so that the
+viewer sees what is held.
 
 Press on a tree, a boulder or one of the people and hold still for a fifth of
 a second, and it comes up. A quicker click still selects, and a drag begun at
@@ -274,6 +289,31 @@ run.
 part of the realm and its saves. A save, the menu and the end of a war put a
 held thing back where it was picked up. Rival gods do not use a hand.
 `grasp.march` draws it.
+
+## What a god is the god of
+
+A god starts with no name. What it does in the Stone Age adds up toward eleven
+domains, and when its people enter the Bronze Age they name it for the one it
+leans to most. That is for good. `domain.march` has all of it as data.
+
+| God of | Comes from | Gift | Price |
+|---|---|---|---|
+| War | soldiers, war yards, towers, taking villages | soldiers cost 25% less | villages grow 10% slower |
+| Love | Healing, houses, winning villages by belief | villages grow 15% faster, Healing half price | soldiers cost 15% more |
+| Harvest | Bounty, farms, Rain | fields give 20% more, Bounty half price | study 10% slower |
+| Storms | Lightning, Rain, Tempest | those cost a third less | fields give 8% less |
+| Fire | Fireball, Wildfire | those and Meteor cost a third less | buildings 10% weaker, Rain costs 50% more |
+| Rivers | wells, bridges, any miracle beside a river | leviathan can swim, Part Waters and Rain a third less, fields 8% more | fire miracles cost 25% more |
+| The Forest | Grove, planting trees by hand | wood 25% faster, Grove half price | fire miracles cost 25% more, building 5% slower |
+| The Open Sky | Clear Skies, Mist, halls of study | study 12% faster, those two half price | buildings 8% weaker |
+| The Mountains | Raise and Sink Land, boulders, walls, banks | buildings 20% stronger, land miracles a third less | villages grow 8% slower |
+| Beasts | praising and punishing the leviathan | leviathan learns 25% faster, hits 10% harder | study 10% slower |
+| Dread | throwing people | building 15% faster, Lightning, Meteor and Earthquake 20% less | worship gives 10% less faith |
+
+The player's own choices count for more than what villagers build by themselves.
+The sign at the top left tells what the god leans to, and later its gift and
+price. A god who does nothing is named for its people's land. Rivals are named
+by the same rule, but never take a name that is already another god's.
 
 ## Weather
 
@@ -316,4 +356,4 @@ with `STRATA_LOOK`; the top of `lib/leviathan.march` lists them.
 
 ## Not done
 
-Soldiers standing on walls, and picking things up with the hand.
+Soldiers standing on walls.
