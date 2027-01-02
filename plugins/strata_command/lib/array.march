@@ -1,0 +1,156 @@
+-- Array — how several bodies of men stand relative to each other.
+--
+-- A plan is where bodies go about a middle, which is the front of the centre.
+-- There are two kinds. One is given as rows: which roles stand in each, in
+-- the centre or on the wings; it fits any army. The other is an arrangement
+-- the player made and keeps: a place for each body that stood in it, with
+-- what it was, so that another army can be matched to it.
+--
+-- Roles are the game's numbers. A body gives its own first and then those it
+-- can stand in for, best first.
+mod StrataCommand.Array do
+
+  -- a body: its id and kind, its roles, where it is, and how wide and deep it stands
+  type CmBody = { mb_id : Int, mb_kind : Int, mb_roles : List(Int), mb_x : Float, mb_z : Float, mb_wide : Float, mb_deep : Float }
+  -- a row: the roles in it; on the wings or in the centre; how far ahead of its turn it stands; the formation (the game's number) its bodies take, or -1
+  type CmRow = { mw_roles : List(Int), mw_wings : Bool, mw_ahead : Float, mw_form : Int }
+  -- a place kept: what stood there, across (to the right is more) and behind the middle, turned off the army's facing, its width, and two numbers of the game's: its formation and its stance
+  type CmPlace = { mp_kind : Int, mp_role : Int, mp_across : Float, mp_back : Float, mp_turn : Float, mp_wide : Float, mp_form : Int, mp_stance : Int }
+  type CmPlan = { mn_name : String, mn_rows : List(CmRow), mn_places : List(CmPlace) }
+  -- where a body is to go: its place on the land and facing, the width it is to stand in (0 its own), and its formation and stance, or -1
+  type CmStand = { ms_id : Int, ms_x : Float, ms_z : Float, ms_yaw : Float, ms_wide : Float, ms_form : Int, ms_stance : Int }
+
+  doc "A row of a plan: bodies of these roles, in the centre or on the [wings], [ahead] metres before where the row would be, in formation [form] (-1 as they are)."
+  fn row(roles : List(Int), wings : Bool, ahead : Float, form : Int) : CmRow do { mw_roles: roles, mw_wings: wings, mw_ahead: ahead, mw_form: form } end
+  doc "A plan given as rows, the front one first."
+  fn plan(name : String, rows : List(CmRow)) : CmPlan do { mn_name: name, mn_rows: rows, mn_places: Nil } end
+
+  doc "The middle of some bodies."
+  fn middle(bs : List(CmBody)) : (Float, Float) do
+    let n = int_to_float(Math.max_int(1, List.length(bs)))
+    (List.fold_left(bs, 0.0, fn (m, b) -> m +. b.mb_x) /. n, List.fold_left(bs, 0.0, fn (m, b) -> m +. b.mb_z) /. n)
+  end
+  pfn across_of(b : CmBody, yaw : Float) : Float do b.mb_z *. Math.sin(yaw) -. b.mb_x *. Math.cos(yaw) end
+  pfn ahead_of(b : CmBody, yaw : Float) : Float do b.mb_x *. Math.sin(yaw) +. b.mb_z *. Math.cos(yaw) end
+  pfn sorted(bs : List(CmBody), yaw : Float) : List(CmBody) do
+    List.sort_by(bs, fn (a, b) -> match (across_of(a, yaw), across_of(b, yaw)) do (p, q) -> p < q || p == q && a.mb_id < b.mb_id end)
+  end
+  -- a place on the land: across and behind the middle, for an army at (x, z) facing yaw
+  pfn stand(b : CmBody, across : Float, back : Float, turn : Float, wide : Float, form : Int, stance : Int, x : Float, z : Float, yaw : Float) : CmStand do
+    let s = Math.sin(yaw)
+    let c = Math.cos(yaw)
+    { ms_id: b.mb_id, ms_x: x -. across *. c -. back *. s, ms_z: z +. across *. s -. back *. c, ms_yaw: yaw +. turn, ms_wide: wide, ms_form: form, ms_stance: stance }
+  end
+
+  doc "The bodies drawn up by a plan: the middle of the front at (x, z), facing [yaw], [gap] metres between bodies. [wide] is how wide the front is to be, or 0 for as wide as it comes."
+  fn draw_up(p : CmPlan, bs : List(CmBody), x : Float, z : Float, yaw : Float, gap : Float, wide : Float) : List(CmStand) do
+    if List.is_empty(p.mn_places) do in_rows(p.mn_rows, bs, x, z, yaw, gap, wide) else in_places(p.mn_places, bs, x, z, yaw, gap) end
+  end
+  doc "The bodies side by side in the order they stand in now, across a front [wide] metres wide (0 for as wide as it comes)."
+  fn abreast(bs : List(CmBody), x : Float, z : Float, yaw : Float, gap : Float, wide : Float) : List(CmStand) do in_rows(Nil, bs, x, z, yaw, gap, wide) end
+  doc "The bodies sent on as they stand relative to each other, turned with the army from [from] to [yaw]."
+  fn as_stood(bs : List(CmBody), from : Float, x : Float, z : Float, yaw : Float) : List(CmStand) do
+    match middle(bs) do
+      (mx, mz) -> List.map(bs, fn b ->
+        let dx = b.mb_x -. mx
+        let dz = b.mb_z -. mz
+        stand(b, dz *. Math.sin(from) -. dx *. Math.cos(from), 0.0 -. dx *. Math.sin(from) -. dz *. Math.cos(from), 0.0, 0.0, -1, -1, x, z, yaw))
+    end
+  end
+
+  -- ── Rows ─────────────────────────────────────────────────────────────────
+  -- each body to the first row with the best of its roles; with no such row, to the last
+  pfn row_of(rows : List(CmRow), b : CmBody) : Int do
+    match List.filter_map(b.mb_roles, fn r -> List.find_index(rows, fn w -> List.member(w.mw_roles, r))) do
+      Cons(i, _) -> i
+      Nil -> Math.max_int(0, List.length(rows) - 1)
+    end
+  end
+  pfn width(bs : List(CmBody), gap : Float) : Float do List.fold_left(bs, 0.0 -. gap, fn (m, b) -> m +. b.mb_wide +. gap) end
+  pfn deepest(bs : List(CmBody)) : Float do List.fold_left(bs, 0.0, fn (m, b) -> Math.max_float(m, b.mb_deep)) end
+  -- a row too wide to handle, over 70 m, is cut in two lines
+  pfn lines(bs : List(CmBody), gap : Float, most : Float) : List(List(CmBody)) do
+    let w = width(bs, gap)
+    if w <= most || List.length(bs) < 2 do [bs]
+    else
+      let n = Math.min_int(List.length(bs), 1 + float_to_int(w /. most))
+      List.filter(List.map(List.range(0, n), fn k -> List.map(List.filter(List.enumerate(bs), fn e -> Tuple.first(e) % n == k), fn e -> Tuple.second(e))), fn l -> !List.is_empty(l))
+    end
+  end
+  pfn in_rows(rows0 : List(CmRow), bs : List(CmBody), x : Float, z : Float, yaw : Float, gap : Float, wide : Float) : List(CmStand) do
+    let rows = if List.is_empty(rows0) do [row(Nil, false, 0.0, -1)] else rows0 end
+    let all = List.map(List.enumerate(rows), fn e -> match e do (i, w) -> (w, sorted(List.filter(bs, fn b -> row_of(rows, b) == i), yaw)) end)
+    let most = Math.max_float(70.0, wide)
+    let centre = List.flat_map(List.filter(all, fn r -> !(Tuple.first(r)).mw_wings), fn r -> match r do (w, us) -> if List.is_empty(us) do Nil else List.map(lines(us, gap, most), fn l -> (w, l)) end end)
+    let widest = List.fold_left(centre, 0.0, fn (m, r) -> Math.max_float(m, width(Tuple.second(r), gap)))
+    -- a front asked for is shared out among the bodies of each line by their widths
+    let times = if wide <= 0.0 || widest <= 0.0 do 1.0 else Math.max_float(0.4, Math.min_float(3.0, wide /. widest)) end
+    let mid = List.fold_left(centre, (Nil, 0.0), fn (acc, r) -> match (acc, r) do ((done, back), (w, us)) ->
+      (List.append(done, line_up(us, w.mw_form, back -. w.mw_ahead, gap, if wide > 0.0 do times else 0.0 end, x, z, yaw)), back +. deepest(us) /. (if times > 1.0 do times else 1.0 end) +. gap +. 1.5) end)
+    let side = (if widest <= 0.0 do 0.0 else widest *. times /. 2.0 +. gap *. 1.5 end)
+    let out = List.fold_left(List.filter(all, fn r -> (Tuple.first(r)).mw_wings), (Tuple.first(mid), side), fn (acc, r) -> match (acc, r) do ((done, from), (w, us)) ->
+      let half = List.length(us) / 2
+      -- the left wing takes those further left
+      let l = List.reverse(List.take(us, half))
+      let g = List.drop(us, half)
+      let far = Math.max_float(width(l, gap), width(g, gap))
+      (List.append(done, List.append(outward(l, -1.0, from, w, gap, x, z, yaw), outward(g, 1.0, from, w, gap, x, z, yaw))), from +. Math.max_float(0.0, far) +. gap) end)
+    Tuple.first(out)
+  end
+  pfn line_up(us : List(CmBody), form : Int, back : Float, gap : Float, times : Float, x : Float, z : Float, yaw : Float) : List(CmStand) do
+    let t = if times > 0.0 do times else 1.0 end
+    let n = int_to_float(List.length(us) - 1)
+    let whole = List.fold_left(us, 0.0, fn (m, b) -> m +. b.mb_wide) *. t +. gap *. n
+    Tuple.first(List.fold_left(us, (Nil, 0.0 -. whole /. 2.0), fn (acc, b) -> match acc do (done, at) ->
+      let w = b.mb_wide *. t
+      (Cons(stand(b, at +. w /. 2.0, back, 0.0, if times > 0.0 do w else 0.0 end, form, -1, x, z, yaw), done), at +. w +. gap) end))
+  end
+  pfn outward(us : List(CmBody), way : Float, from : Float, w : CmRow, gap : Float, x : Float, z : Float, yaw : Float) : List(CmStand) do
+    Tuple.first(List.fold_left(us, (Nil, from), fn (acc, b) -> match acc do (done, at) ->
+      (Cons(stand(b, way *. (at +. b.mb_wide /. 2.0), 0.0 -. w.mw_ahead, 0.0, 0.0, w.mw_form, -1, x, z, yaw), done), at +. b.mb_wide +. gap) end))
+  end
+
+  -- ── Places kept ──────────────────────────────────────────────────────────
+  doc "The plan of how the bodies stand now, by an army facing [yaw]; [more] gives each body's facing, width, formation and stance."
+  fn keep(name : String, bs : List(CmBody), yaw : Float, more : Int -> (Float, Float, Int, Int) needs c) : CmPlan needs c do
+    match middle(bs) do
+      (mx, mz) ->
+        -- the front of the foremost is the front of the plan
+        let front = List.fold_left(bs, -100000.0, fn (m, b) -> Math.max_float(m, ahead_of(b, yaw)))
+        { mn_name: name, mn_rows: Nil, mn_places: List.map(sorted(bs, yaw), fn b -> match more(b.mb_id) do (face, wide, form, stance) ->
+          kept(b, (b.mb_z -. mz) *. Math.sin(yaw) -. (b.mb_x -. mx) *. Math.cos(yaw), front -. ahead_of(b, yaw), face -. yaw, wide, form, stance) end) }
+    end
+  end
+  pfn kept(b : CmBody, across : Float, back : Float, turn : Float, wide : Float, form : Int, stance : Int) : CmPlace do
+    { mp_kind: b.mb_kind, mp_role: List.head_opt(b.mb_roles) |> Option.unwrap_or(0), mp_across: across, mp_back: back, mp_turn: turn, mp_wide: wide, mp_form: form, mp_stance: stance }
+  end
+  -- how ill a body suits a place: 0 the same kind, then by how well it fills the role; 100 not at all
+  pfn misfit(p : CmPlace, b : CmBody) : Int do
+    if p.mp_kind == b.mb_kind do 0
+    else match List.find_index(b.mb_roles, fn r -> r == p.mp_role) do
+      Some(i) -> i + 1
+      None -> 100
+    end end
+  end
+  doc "Bodies matched to a plan's places: (body, place), the same kind first, then the same role, then those who can stand in, each going to the place nearest its side of the army. And the bodies left over."
+  fn matched(places : List(CmPlace), bs : List(CmBody), yaw : Float) : (List((CmBody, CmPlace)), List(CmBody)) do
+    let now_ = List.enumerate(sorted(bs, yaw))
+    let n = int_to_float(Math.max_int(1, List.length(bs)))
+    let m = int_to_float(Math.max_int(1, List.length(places)))
+    let pairs = List.flat_map(List.enumerate(places), fn p -> match p do (i, pl) -> List.filter_map(now_, fn e -> match e do (j, b) -> match misfit(pl, b) do w -> if w >= 100 do None else
+      Some((int_to_float(w) *. 10.0 +. Math.abs(int_to_float(i) /. m -. int_to_float(j) /. n), i, j, b, pl)) end end end) end)
+    let best = List.sort_by(pairs, fn (a, b) -> match (a, b) do ((v, i, j, _, _), (w, k, l, _, _)) -> v < w || v == w && (i < k || i == k && j < l) end)
+    match List.fold_left(best, (Nil, Nil, Nil), fn (acc, q) -> match (acc, q) do ((done, is, js), (_, i, j, b, pl)) -> if List.member(is, i) || List.member(js, j) do acc else (Cons((b, pl), done), Cons(i, is), Cons(j, js)) end end) do
+      (done, _, js) -> (List.reverse(done), List.filter_map(now_, fn e -> match e do (j, b) -> if List.member(js, j) do None else Some(b) end end))
+    end
+  end
+  -- those with no place stand in a line behind the rest
+  pfn in_places(places : List(CmPlace), bs : List(CmBody), x : Float, z : Float, yaw : Float, gap : Float) : List(CmStand) do
+    match matched(places, bs, yaw) do
+      (done, left) ->
+        let rear = List.fold_left(done, 0.0, fn (m, q) -> match q do (b, p) -> Math.max_float(m, p.mp_back +. b.mb_deep) end)
+        List.append(List.map(done, fn q -> match q do (b, p) -> stand(b, p.mp_across, p.mp_back, p.mp_turn, p.mp_wide, p.mp_form, p.mp_stance, x, z, yaw) end),
+          if List.is_empty(left) do Nil else line_up(left, -1, rear +. gap +. 2.0, gap, 0.0, x, z, yaw) end)
+    end
+  end
+end
