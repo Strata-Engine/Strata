@@ -36,6 +36,7 @@ mod StrataTowns.Test.Towns do
     match StrataTowns.event_parts(e) do
       (4, _, Some(n), _, _, v, _) -> match TtN.take(l.tl_n, n, v) do (ns, _, _) -> { l with tl_n: ns } end
       (0, Some(p), _, _, _, _, _) -> if p.tp_kind == 2 do l else { l with tl_w: TtW.block_box(l.tl_w, p.tp_x -. p.tp_w *. 0.5, p.tp_z -. p.tp_d *. 0.5, p.tp_x +. p.tp_w *. 0.5, p.tp_z +. p.tp_d *. 0.5, true) } end
+      (13, Some(p), _, _, _, w, d) -> if p.tp_kind == 2 do l else { l with tl_w: TtW.block_box(TtW.block_box(l.tl_w, p.tp_x -. w *. 0.5, p.tp_z -. d *. 0.5, p.tp_x +. w *. 0.5, p.tp_z +. d *. 0.5, false), p.tp_x -. p.tp_w *. 0.5, p.tp_z -. p.tp_d *. 0.5, p.tp_x +. p.tp_w *. 0.5, p.tp_z +. p.tp_d *. 0.5, true) } end
       _ -> l
     end
   end
@@ -46,6 +47,73 @@ mod StrataTowns.Test.Towns do
     end
   end
   pfn how_many(evs : List(StrataTowns.TwEvent), k : Int) : Int do List.length(List.filter(evs, fn e -> match StrataTowns.event_parts(e) do (w, _, _, _, _, _, _) -> w == k end)) end
+
+  -- rolling land with a stream across it, for towns with streets
+  pfn hills(seed : Int) : TtLand do
+    let n = 512
+    let high = fn i -> match (int_to_float(i % n - 256) *. 0.5, int_to_float(i / n - 256) *. 0.5) do (x, z) ->
+      let p = int_to_float(seed)
+      if Math.abs(z +. x *. 0.4 -. 62.0) < 4.0 do 12 else 26 + float_to_int(5.0 *. Math.sin(x *. 0.05 +. p) +. 4.0 *. Math.cos(z *. 0.06 +. p *. 1.7)) end end
+    let a = List.fold_left(List.range(0, n * n), NativeArray.make_int(n * n, 20), fn (b, i) -> NativeArray.set_int(b, i, high(i)))
+    let g = { gd_n: n, gd_scale: 0.5, gd_sea: 16, gd_seed: 1, gd_limit: 12, gd_made: a, gd_h: a, gd_skin: NativeArray.make_int(n * n, 0), gd_deck: NativeArray.make_int(n * n, 0), gd_sites: [(0.0, 0.0)] }
+    { tl_g: g, tl_w: TtW.make(g), tl_n: TtN.empty() }
+  end
+  pfn sized() : List(StrataTowns.TwKind) do
+    let by = fn ss -> List.map(List.range(0, 4), fn _ -> ss)
+    List.append(List.map(List.enumerate(kinds()), fn e -> match e do (i, k) -> if i == 0 do StrataTowns.growing(k, by([(9.0, 9.0), (11.0, 11.0), (14.0, 14.0), (16.0, 16.0)])) else if i == 1 do StrataTowns.growing(k, by([(6.0, 5.0), (7.0, 6.0), (8.0, 7.0), (9.0, 8.0)])) else if i == 3 do StrataTowns.growing(k, by([(9.0, 7.0), (10.0, 8.0), (12.0, 10.0), (14.0, 12.0)])) else k end end end end),
+      [StrataTowns.kind("green", "Green", 10, 5.0, 5.0, 0.0, 0.0, 8.0, 60.0), StrataTowns.kind("arch", "Arch", 11, 4.0, 4.0, 0.0, 0.0, 8.0, 60.0)])
+  end
+  pfn plans() : List(StrataPlans.PlStyle) do [StrataPlans.warren(), StrataPlans.axis(), StrataPlans.grid(), StrataPlans.rings()] end
+  -- a town of a style with homes, fields and the rest put up at once
+  pfn planned(l : TtLand, seed : Int, style : Int, n : Int) : (StrataTowns.TwState, TtLand) do
+    match StrataTowns.found_as(StrataTowns.styled(StrataTowns.start(sized(), 1000, seed), plans()), l.tl_g, 1, 0, "Ur", 0.0, 0.0, 8, [2, 1, 1], style, 0) do
+      (s, evs) -> more(s, List.fold_left(evs, l, fn (a, e) -> apply_(a, e)), n, [1, 3, 1, 4, 1, 2, 5, 1, 1, 2, 1, 6])
+    end
+  end
+  pfn more(s : StrataTowns.TwState, l : TtLand, n : Int, ks : List(Int)) : (StrataTowns.TwState, TtLand) do
+    if n <= 0 do (s, l)
+    else match StrataTowns.raise_at_once(s, l.tl_g, l.tl_w, 1, List.nth_opt(ks, n % List.length(ks)) |> Option.unwrap_or(1)) do
+      (s2, evs) -> more(s2, List.fold_left(evs, l, fn (a, e) -> apply_(a, e)), n - 1, ks)
+    end end
+  end
+  pfn lapping(a : StrataTowns.TwPlace, b : StrataTowns.TwPlace) : Bool do a.tp_id != b.tp_id && Math.abs(a.tp_x -. b.tp_x) < (a.tp_w +. b.tp_w) *. 0.5 -. 0.05 && Math.abs(a.tp_z -. b.tp_z) < (a.tp_d +. b.tp_d) *. 0.5 -. 0.05 end
+
+  describe "Streets" do
+    test "a town of every style finds room on rough land, each door can be walked to, and nothing overlaps when it has grown through the ages" do
+      List.each([1, 2, 5], fn seed ->
+        let land_ = hills(seed)
+        List.each([0, 1, 2, 3], fn style -> match planned(land_, seed, style, 18) do (s0, l0) ->
+          let said = "style " ++ int_to_string(style) ++ ", seed " ++ int_to_string(seed)
+          Test.assert_true(List.length(s0.ts_places) >= 19, said ++ ": " ++ int_to_string(List.length(s0.ts_places)) ++ " stand")
+          match StrataTowns.renew_all(s0, 1, 3) do (s1, evs) ->
+            let l1 = List.fold_left(evs, l0, fn (a, e) -> apply_(a, e))
+            Test.assert_true(!List.any(s1.ts_places, fn a -> List.any(s1.ts_places, fn b -> lapping(a, b))), said ++ ": overlap")
+            Test.assert_true(List.all(s1.ts_places, fn p -> p.tp_grade == 3 && (match StrataTowns.size_of(s1, p.tp_kind, style, 3) do (w, _) -> p.tp_w == w || p.tp_d == w end)), said ++ ": all full grown")
+            let k = TtW.walker()
+            let field_ = TtW.field(l1.tl_w, k, 0.0, 10.0)
+            let shut = List.filter(s1.ts_places, fn p -> p.tp_kind != 0 && (match StrataTowns.facing(p.tp_rot) do (fx, fz) -> match TtW.stand_near(l1.tl_w, k, p.tp_x +. fx *. (p.tp_w *. 0.5 +. 1.5), p.tp_z +. fz *. (p.tp_d *. 0.5 +. 1.5), 2.9) do
+              Some((x, z)) -> TtW.distance(l1.tl_w, field_, x, z) < 0.0
+              None -> true
+            end end))
+            Test.assert_eq(0, List.length(shut), said ++ ": doors no one can reach")
+          end
+        end))
+    end
+    test "a town rebuilds a few at a time when its age comes, lives on in what stands, and keeps its plan under another god" do
+      match planned(hills(3), 3, 2, 8) do (s0, l0) ->
+        let px = { StrataTowns.plain() with px_grade: 1 }
+        let go = fn (s, l, n) -> List.fold_left(List.range(0, n), (s, l, 0, 0), fn (a, _) -> match a do (s1, l1, most, grown_) -> match StrataTowns.step(StrataTowns.give(s1, 1, 5.0, 0.0, 0.0), l1.tl_g, l1.tl_w, l1.tl_n, 0, 1, fn (_, _) -> false, fn _ -> px, 0.2) do
+          (s2, evs) -> (s2, List.fold_left(evs, l1, fn (b, e) -> apply_(b, e)), Math.max_int(most, List.length(List.filter(s2.ts_places, fn p -> p.tp_born && p.tp_work < 1.0))), grown_ + how_many(evs, 13)) end end)
+        match go(s0, l0, 1500) do (s1, l1, most, n) ->
+          Test.assert_true(most >= 1 && most <= 2 && n >= 3, "at once " ++ int_to_string(most) ++ ", in five minutes " ++ int_to_string(n))
+          Test.assert_true(StrataTowns.room(s1, 1) >= StrataTowns.room(s0, 1), "no one is put out")
+          let before = StrataTowns.streets(s1, l1.tl_g, None, of_(s1))
+          let s2 = StrataTowns.pass(s1, 1, 2)
+          Test.assert_true((of_(s2)).tw_style == 2 && Option.map(before, fn p -> List.map(p.pl_streets, fn r -> r.pr_pts)) == Option.map(StrataTowns.streets(s2, l1.tl_g, None, of_(s2)), fn p -> List.map(p.pl_streets, fn r -> r.pr_pts)), "the same streets")
+        end
+      end
+    end
+  end
 
   describe "Held" do
     test "someone held does nothing, and sets to work where they are put down" do

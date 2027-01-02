@@ -1,0 +1,76 @@
+-- Plans of each form: streets that lead home, plots that do not overlap.
+mod StrataPlans.Test do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataPlans as PtP
+
+  pfn styles() : List(StrataPlans.PlStyle) do [PtP.grid(), PtP.warren(), PtP.rings(), PtP.axis()] end
+  -- land with a river across one corner and a cliff to one side
+  pfn wild(a : (Float, Float), b : (Float, Float)) : Bool do match (a, b) do ((_, _), (x, z)) -> !(x +. z > 52.0 && x +. z < 60.0) && !(x < -40.0 && x > -43.0) end end
+  pfn flat(a : (Float, Float), b : (Float, Float)) : Bool do a != b || a == b end
+  pfn box_of(q : StrataPlans.PlPlot) : StrataPlans.PlBox do { bx_x: q.pp_x, bx_z: q.pp_z, bx_w: q.pp_w, bx_d: q.pp_d } end
+  pfn town(st : StrataPlans.PlStyle, seed : Int, rough : Bool, n : Int) : (StrataPlans.PlPlan, List(StrataPlans.PlPlot)) do
+    let p = PtP.plan(st, seed, 0.0, 0.0, 7.0, fn (a, b) -> if rough do wild(a, b) else flat(a, b) end)
+    let sizes = [(8.0, 6.0, 2), (8.0, 6.0, 2), (13.0, 10.0, 0), (9.0, 9.0, 0), (8.0, 6.0, 2), (12.0, 10.0, 1), (8.0, 6.0, 2), (4.0, 4.0, 2)]
+    (p, List.reverse(List.fold_left(List.range(0, n), Nil, fn (qs, i) -> match List.nth_opt(sizes, i % 8) |> Option.unwrap_or((8.0, 6.0, 2)) do
+      (w, d, rank) -> match PtP.plot(p, seed + i, w, d, rank, 0.0, 0.0, List.map(qs, fn q -> box_of(q)), fn _ -> true) do
+        Some(q) -> Cons(q, qs)
+        None -> qs
+      end
+    end)))
+  end
+  pfn over(a : StrataPlans.PlPlot, b : StrataPlans.PlPlot) : Bool do Math.abs(a.pp_x -. b.pp_x) < (a.pp_w +. b.pp_w) *. 0.5 -. 0.05 && Math.abs(a.pp_z -. b.pp_z) < (a.pp_d +. b.pp_d) *. 0.5 -. 0.05 end
+  pfn pairs_clear(qs : List(StrataPlans.PlPlot)) : Bool do
+    match qs do
+      Nil -> true
+      Cons(a, rest) -> if List.any(rest, fn b -> over(a, b)) do false else pairs_clear(rest) end
+    end
+  end
+
+  describe "Plans" do
+    test "every form has room for a town, none of it overlapping or in a street, on open and on broken land" do
+      List.each(List.enumerate(styles()), fn e -> match e do (i, st) ->
+        List.each([1, 2, 3, 7, 12], fn seed -> List.each([false, true], fn rough -> match town(st, seed, rough, 26) do (p, qs) ->
+          let said = "form " ++ int_to_string(i) ++ ", seed " ++ int_to_string(seed) ++ (if rough do ", broken: " else ": " end) ++ int_to_string(List.length(qs)) ++ " plots"
+          Test.assert_true(List.length(qs) >= (if rough do 12 else 23 end), said)
+          Test.assert_true(pairs_clear(qs), said ++ " overlap")
+          Test.assert_true(!List.any(qs, fn q -> PtP.on_street(p, q)), said ++ " on a street")
+        end)) end)
+    end
+    test "a street leads back to the middle by others, and stops at the water" do
+      List.each(styles(), fn st -> match town(st, 5, true, 20) do (p, qs) ->
+        Test.assert_true(List.all(p.pl_streets, fn s -> s.pr_from < 0 || (match List.nth_opt(p.pl_streets, s.pr_from) do
+          Some(o) -> s.pr_open == 0 || s.pr_root < o.pr_open
+          None -> false
+        end)), "from one that is open")
+        Test.assert_true(List.all(qs, fn q -> match List.nth_opt(p.pl_streets, q.pp_street) do
+          Some(s) -> q.pp_at < s.pr_open
+          None -> false
+        end), "doors on the open part")
+        let us = PtP.used(p, List.map(qs, fn q -> (q.pp_street, q.pp_at)))
+        Test.assert_true(List.any(us, fn n -> n > 0), "used")
+      end)
+    end
+    test "the forms differ: the grid is straight, the warren bends and is dense, the rings are spread out" do
+      let m = fn st -> match town(st, 4, false, 24) do (p, qs) -> let bs = List.map(qs, fn q -> box_of(q))
+        (PtP.straightness(p), PtP.density(p, bs, 40.0), PtP.spacing(bs)) end
+      match (m(PtP.grid()), m(PtP.warren()), m(PtP.rings()), m(PtP.axis())) do
+        ((gs, gd, gg), (ws, wd, wg), (rs, rd, rg), (as_, ad, ag)) ->
+          let f = fn v -> float_to_string(v) ++ " "
+          let said = "straight " ++ f(gs) ++ f(ws) ++ f(rs) ++ f(as_) ++ "dense " ++ f(gd) ++ f(wd) ++ f(rd) ++ f(ad) ++ "gaps " ++ f(gg) ++ f(wg) ++ f(rg) ++ f(ag)
+          Test.assert_true(gs > 0.97 && ws < 0.75 && rs < 0.4, said)
+          Test.assert_true(wd > rd *. 1.3 && gd > rd *. 1.3, said)
+          Test.assert_true(wg < 1.6 && rg > wg *. 2.5, said)
+      end
+    end
+    test "the same seed gives the same plan, and another seed another" do
+      let pts = fn seed -> List.map((PtP.plan(PtP.warren(), seed, 0.0, 0.0, 7.0, flat)).pl_streets, fn s -> s.pr_pts)
+      Test.assert_true(pts(3) == pts(3), "the same")
+      Test.assert_true(pts(3) != pts(4), "another")
+    end
+  end
+end

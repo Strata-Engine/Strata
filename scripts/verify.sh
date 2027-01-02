@@ -9,7 +9,7 @@ run() { # dir, command...
     echo "FAIL: ($d) $*"; tail -40 .verify.log; exit 1
   fi
 }
-for d in . demo viewer soundcheck animcheck entcheck savecheck plugins/strata_tactics plugins/strata_tactics/example plugins/strata_kit plugins/strata_kit/example plugins/strata_maps plugins/strata_maps/example games/steel_rain plugins/strata_tech plugins/strata_land plugins/strata_tiles plugins/strata_command plugins/strata_army plugins/strata_creature plugins/strata_creature/viewer plugins/strata_hand plugins/strata_hand/viewer plugins/strata_seats plugins/strata_accord plugins/strata_faith plugins/strata_towns games/leviathan; do
+for d in . demo viewer soundcheck animcheck entcheck savecheck plugins/strata_tactics plugins/strata_tactics/example plugins/strata_kit plugins/strata_kit/example plugins/strata_maps plugins/strata_maps/example games/steel_rain plugins/strata_tech plugins/strata_land plugins/strata_tiles plugins/strata_command plugins/strata_army plugins/strata_creature plugins/strata_creature/viewer plugins/strata_hand plugins/strata_hand/viewer plugins/strata_seats plugins/strata_accord plugins/strata_faith plugins/strata_towns games/leviathan plugins/strata_plans; do
   [ -f "$d/forge.toml" ] || continue
   run "$d" forge check
   run "$d" forge build --release

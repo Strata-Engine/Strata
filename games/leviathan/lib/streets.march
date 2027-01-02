@@ -1,0 +1,130 @@
+-- Streets: the streets of a village drawn on its land.
+--
+-- StrataPlans says where a town's streets run. This lays the ones its people
+-- use: trodden earth in the Stone Age, and after it each people's own paving,
+-- better in every age, with a kerb. It is done a few columns at a time, so
+-- one sees the work go on, and a street burnt, dug up or built on too soon is
+-- mended the same way, for the land itself is all that is remembered.
+--
+-- One walks a fifth faster on a street than beside it (StrataLand.Ways).
+mod Leviathan.Streets do
+
+  alias StrataLand.Ground as StG
+  alias StrataLand.Ways as StW
+  alias StrataPlans as StP
+
+  -- what a round of work asks of the realm: the land and the columns to draw again, the cells now streets, and the trees in the way
+  type StDone = { st_land : StrataLand.Ground.LdGround, st_cols : List(StrataLand.Ground.LdChange), st_marks : List((Float, Float)), st_trees : List(StrataLand.Nodes.LdNode) }
+
+  -- ── What they are made of ────────────────────────────────────────────────
+  doc "The first of the land's skins that is a street's."
+  fn first_skin() : Int do StG.skins() end
+  doc "The skin of a people's street in an age from Bronze on: its middle, or its kerb."
+  fn skin_of(people : Int, age : Int, kerb : Bool) : Int do first_skin() + people * 6 + (Math.max_int(1, Math.min_int(3, age)) - 1) * 2 + (if kerb do 1 else 0 end) end
+  doc "The blocks of the streets' skins, in order."
+  fn blocks() : List(Int) do
+    [12, 9, 21, 12, 22, 21,
+     4, 22, 49, 22, 49, 50,
+     12, 84, 84, 23, 84, 51,
+     12, 9, 12, 21, 21, 12]
+  end
+  doc "The colour of a street's skin on the chart."
+  fn on_chart() : (Float, Float, Float) do (0.74, 0.66, 0.5) end
+  doc "How each people lays out its towns, in the order of the peoples: a warren of lanes, plazas on an axis, a grid, rings of tents."
+  fn styles() : List(StrataPlans.PlStyle) do [StP.warren(), StP.axis(), StP.grid(), StP.rings()] end
+
+  -- ── Laying them ──────────────────────────────────────────────────────────
+  pfn rest(ts : StrataTowns.TwState, t : StrataTowns.TwTown) : List(StrataTowns.TwPlace) do List.filter(ts.ts_places, fn p -> Math.abs(p.tp_x -. t.tw_x) < 90.0 && Math.abs(p.tp_z -. t.tw_z) < 90.0) end
+  doc "The place before a building's door."
+  fn door(p : StrataTowns.TwPlace) : (Float, Float) do
+    match StrataTowns.facing(p.tp_rot) do (fx, fz) -> (p.tp_x +. fx *. (p.tp_w *. 0.5 +. 0.75), p.tp_z +. fz *. (p.tp_d *. 0.5 +. 0.75)) end
+  end
+  -- how many of a street's first [most] points are to be had without a climb: nobody paves the side of a mountain for show
+  pfn easy(g : StrataLand.Ground.LdGround, ps : List((Float, Float)), i : Int, most : Int) : Int do
+    match ps do
+      Cons((ax, az), rest) -> match List.nth_opt(rest, Math.min_int(2, Math.max_int(0, List.length(rest) - 1))) do
+        Some((bx, bz)) -> if i >= most do most else if Math.abs(StG.y_at(g, ax, az) -. StG.y_at(g, bx, bz)) > 1.1 do Math.max_int(1, i) else easy(g, rest, i + 1, most) end end
+        None -> most
+      end
+      Nil -> most
+    end
+  end
+  -- the parts of the streets in use: (point, half the width, is it the great way), and the path to each door from the street it looks at
+  pfn walks(g : StrataLand.Ground.LdGround, p : StrataPlans.PlPlan, mine : List(StrataTowns.TwPlace), age : Int) : List(((Float, Float), Float, Bool)) do
+    let doors = List.filter_map(mine, fn o -> if o.tp_kind == 0 do None else match door(o) do (x, z) -> Option.map(StP.street_at(p, x, z, 12.0), fn at -> (at, (x, z))) end end)
+    let great = if age < 2 do Nil else List.filter_map(List.enumerate(p.pl_streets), fn e -> match e do (i, s) -> if s.pr_open > 0 && (s.pr_rank == 0 || age >= 3 && p.pl_style.ps_form == 0 && s.pr_rank == 1) do Some((i, easy(g, s.pr_pts, 0, s.pr_open) - 1)) else None end end) end
+    let ns = StP.used(p, List.append(great, List.map(doors, fn e -> Tuple.first(e))))
+    let along = List.flat_map(List.zip(p.pl_streets, ns), fn e -> match e do (s, n) ->
+      -- a young village's paths are only as wide as the feet that made them
+      let half = if age <= 0 do 0.9 else s.pr_wide *. 0.5 end
+      match (if s.pr_rank == 0 && age > 0 do Math.min_int(n, easy(g, s.pr_pts, 0, s.pr_open)) else n end) do far -> List.map(List.take(s.pr_pts, Math.min_int(far, s.pr_open)), fn q -> (q, half, s.pr_rank == 0)) end end)
+    let paths = List.flat_map(doors, fn e -> match e do ((i, k), a) ->
+      match List.nth_opt(p.pl_streets, i) |> Option.flat_map(fn s -> List.nth_opt(s.pr_pts, k)) do
+        None -> Nil
+        Some(b) -> match (a, b) do ((ax, az), (bx, bz)) ->
+          let n = float_to_int(Math.sqrt((bx -. ax) *. (bx -. ax) +. (bz -. az) *. (bz -. az))) + 1
+          List.map(List.range(0, n), fn j -> let v = int_to_float(j) /. int_to_float(n)
+            ((ax +. (bx -. ax) *. v, az +. (bz -. az) *. v), if age <= 0 do 0.6 else 0.8 end, false)) end
+      end end)
+    -- and nobody paves a cliff
+    List.filter(List.append(along, paths), fn e -> match e do ((x, z), _, _) -> match StG.relief(g, x, z, 1.5) do (lo, hi) -> hi - lo <= 5 end end)
+  end
+  pfn in_place(ps : List(StrataTowns.TwPlace), x : Float, z : Float) : Bool do List.any(ps, fn p -> p.tp_kind < 8 && Math.abs(p.tp_x -. x) < p.tp_w *. 0.5 && Math.abs(p.tp_z -. z) < p.tp_d *. 0.5 || p.tp_kind == 15 && Math.abs(p.tp_x -. x) < 2.5 && Math.abs(p.tp_z -. z) < 2.5) end
+
+  doc "A round of work on the streets of one town of [people], at most [most] columns of it: None when there is nothing to do."
+  fn lay(ts : StrataTowns.TwState, g : StrataLand.Ground.LdGround, w : StrataLand.Ways.LdWays, ns : StrataLand.Nodes.LdNodes, t : StrataTowns.TwTown, people : Int, most : Int) : Option(StDone) do
+    match StrataTowns.streets(ts, g, Some(w), t) do
+      None -> None
+      Some(p) ->
+        let age = t.tw_grade
+        let ps = rest(ts, t)
+        let all_ = walks(g, p, List.filter(ps, fn o -> o.tp_town == t.tw_id && o.tp_kind < 8), age)
+        let mid = if age <= 0 do 9 else skin_of(people, age, false) end
+        let kerb = if age <= 0 do 9 else skin_of(people, age, true) end
+        -- middles first, then the kerbs, so that no kerb runs across another street
+        let a = List.fold_left(all_, StHand(g.gd_skin, Nil, Nil, 0), fn (acc, e) -> match e do (at_, half, great) -> ring(acc, g, ps, at_, 0.0, if half > 1.0 && age > 0 do half -. 0.5 else half end, mid, mid, most, great && people == 1 && age >= 1) end)
+        let b = if age <= 0 do a else List.fold_left(all_, a, fn (acc, e) -> match e do (at_, half, _) -> if half <= 1.0 do acc else ring(acc, g, ps, at_, half -. 0.5, half, kerb, mid, most, false) end end) end
+        let marks = if age <= 0 do Nil else List.filter_map(all_, fn e -> match e do ((x, z), half, _) -> if half > 1.0 && StW.mark_at(w, x, z) == 0 && !in_place(ps, x, z) do Some((x, z)) else None end end) end
+        match b do StHand(skin_, cols, lifted, _) ->
+          let g1 = Tuple.first(StG.shift({ g with gd_skin: skin_ }, lifted, 1))
+          if List.is_empty(cols) && List.is_empty(marks) do None
+          else
+            let trees = List.fold_left(all_, Nil, fn (acc, e) -> match e do ((x, z), half, _) -> List.fold_left(StrataLand.Nodes.near(ns, x, z, half +. 0.6), acc, fn (b1, n) -> if List.any(b1, fn o -> Math.abs(o.nd_x -. n.nd_x) +. Math.abs(o.nd_z -. n.nd_z) < 0.01) do b1 else Cons(n, b1) end) end)
+            Some({ st_land: g1, st_cols: List.map(cols, fn c -> match c do (x, z) -> StG.touched(g1, x, z) end), st_marks: marks, st_trees: trees }) end
+        end
+    end
+  end
+  -- work in hand: the land's skins, the columns changed, those to lift a step, and how many
+  type StHand = StHand(NativeIntArr, List((Int, Int)), List((Int, Int)), Int)
+  pfn so_far(h : StHand) : Int do match h do StHand(_, _, _, n) -> n end end
+  pfn apart_by(a : Int, b : Int) : Int do if a < b do b - a else a - b end end
+  -- the columns between two distances of a point given a skin, unless they have it or [also]; the first paving of a causeway lifts it a step over the ground
+  pfn ring(acc : StHand, g : StrataLand.Ground.LdGround, ps : List(StrataTowns.TwPlace), at_ : (Float, Float), from : Float, to : Float, skin_ : Int, also : Int, most : Int, lift : Bool) : StHand do
+    match at_ do (x, z) ->
+      if so_far(acc) >= most do acc
+      else
+        -- a slope is not lifted: a step more could be one too many
+        let flat = if lift do (match StG.relief(g, x, z, to) do (lo, hi) -> hi - lo <= 1 end) else false end
+        -- a wide place ends where a hillside begins
+        let mid_ = StG.height(g, StG.voxel(g, x), StG.voxel(g, z))
+        let x0 = StG.voxel(g, x -. to)
+        let nx = StG.voxel(g, x +. to) - x0 + 1
+        let z0 = StG.voxel(g, z -. to)
+        let nz = StG.voxel(g, z +. to) - z0 + 1
+        List.fold_left(List.range(0, nx * nz), acc, fn (a, i) ->
+          let cx = x0 + i % nx
+          let cz = z0 + i / nx
+          let px = (int_to_float(cx) +. 0.5) *. g.gd_scale
+          let pz = (int_to_float(cz) +. 0.5) *. g.gd_scale
+          let d = Math.sqrt((px -. x) *. (px -. x) +. (pz -. z) *. (pz -. z))
+          let at = StG.index(g, cx, cz)
+          match a do StHand(sk, cs, ls, n) ->
+            let k = NativeArray.get_int(sk, at)
+            if d < from || d > to || k == skin_ || k == also || StG.height(g, cx, cz) <= g.gd_sea do StHand(sk, cs, ls, n)
+            else if apart_by(StG.height(g, cx, cz), mid_) > 3 || in_place(ps, px, pz) do StHand(sk, cs, ls, n)
+            else StHand(NativeArray.set_int(sk, at, skin_), Cons((cx, cz), cs), if flat && k < first_skin() do Cons((cx, cz), ls) else ls end, n + 1) end end
+          end)
+      end
+    end
+  end
+end

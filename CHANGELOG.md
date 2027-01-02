@@ -15,6 +15,18 @@ rivals or more there are junior gods with one village each, and three allied god
 can become a pantheon. I opens the panel for all of it. `StrataFaith.tell` and
 `StrataTowns.send_off` are new. Saves from before are refused (version 16).
 
+**Towns that grow through the ages.** `strata_plans` is a new plugin: street
+plans (a grid, a warren, rings, plazas on an axis) from a seed, a style and the
+land, and plots along their streets. `strata_towns` builds along a plan when
+given styles (`styled`, `found_as`), and rebuilds a town's buildings larger and
+in the new way when its age changes. `TwKind`, `TwPlace`, `TwTown`, `TwPerks` and
+`TwState` have new fields, there is a new event (13, grown), and
+`StrataTowns.Saved.to_towns` takes the styles. In `strata_land` ways have a mark
+for streets, which are walked faster, and `level_but` spares a neighbour's
+ground. In Leviathan every building has a new form in each age, each people lays
+out its towns in its own way, and streets are laid on the land. Saves from
+before are refused.
+
 **Seats of power.** `strata_seats` is a new plugin. It finds the peaks, river
 banks, capes, woods and hollows of a land, and keeps the strength of a holy place
 that is only as strong as its stones and the land it stands on. In Leviathan a

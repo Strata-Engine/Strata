@@ -1,0 +1,224 @@
+-- Parts: a building as a list of parts, drawn into a box of blocks.
+--
+-- A part is a box of one block, or a box with a rule that says what each of
+-- its cells is. They are drawn in order and a later one covers an earlier, so
+-- a tower is its walls, then its windows, then the hole of its door. The cost
+-- is that of the parts and not of the whole box for every part.
+--
+-- Everything here is in voxels: x across, y up, z toward the front, where the
+-- door is.
+mod Leviathan.Parts do
+
+  -- x, y and z of one corner, then of the other, and the block (-1 cuts a hole); or a rule: 0 leaves what is there
+  type BrPart = BrBox(Int, Int, Int, Int, Int, Int, Int) | BrFn(Int, Int, Int, Int, Int, Int, Int -> Int -> Int -> Int)
+
+  doc "Stands for water, which the game puts its own block for."
+  fn water() : Int do 1000 end
+  doc "The block of a hole."
+  fn air() : Int do -1 end
+  doc "A box of one block."
+  fn box(x0 : Int, y0 : Int, z0 : Int, x1 : Int, y1 : Int, z1 : Int, b : Int) : List(BrPart) do [BrBox(x0, y0, z0, x1, y1, z1, b)] end
+  doc "A box whose cells are as [f] says, told where in the building they are."
+  fn by(x0 : Int, y0 : Int, z0 : Int, x1 : Int, y1 : Int, z1 : Int, f : Int -> Int -> Int -> Int) : List(BrPart) do [BrFn(x0, y0, z0, x1, y1, z1, f)] end
+  doc "The parts again on the other side of a building [w] wide, as in a mirror."
+  fn both(w : Int, ps : List(BrPart)) : List(BrPart) do
+    List.append(ps, List.map(ps, fn p -> match p do
+      BrBox(x0, y0, z0, x1, y1, z1, b) -> BrBox(w - 1 - x1, y0, z0, w - 1 - x0, y1, z1, b)
+      BrFn(x0, y0, z0, x1, y1, z1, f) -> BrFn(w - 1 - x1, y0, z0, w - 1 - x0, y1, z1, fn (x, y, z) -> f(w - 1 - x, y, z))
+    end))
+  end
+  doc "The lists as one."
+  fn all(ps : List(List(BrPart))) : List(BrPart) do List.flat_map(ps, fn p -> p) end
+  doc "The parts when [yes], or none."
+  fn when_(yes : Bool, ps : List(BrPart)) : List(BrPart) do if yes do ps else Nil end end
+
+  doc "The parts drawn into a box [w] by [h] by [d]: the block of (x, y, z) is at (y * d + z) * w + x, 0 for none."
+  fn draw(w : Int, h : Int, d : Int, ps : List(BrPart)) : NativeI32Arr do
+    List.fold_left(ps, NativeArray.make_i32(w * h * d, 0), fn (a, p) -> match p do
+      BrBox(x0, y0, z0, x1, y1, z1, b) -> fill(a, w, h, d, lo(x0), lo(z0), hi(x1, w), hi(y1, h), hi(z1, d), Math.max_int(0, b), lo(x0), lo(y0), lo(z0))
+      BrFn(x0, y0, z0, x1, y1, z1, f) -> rule(a, w, h, d, lo(x0), lo(z0), hi(x1, w), hi(y1, h), hi(z1, d), f, lo(x0), lo(y0), lo(z0))
+    end)
+  end
+  pfn lo(v : Int) : Int do Math.max_int(0, v) end
+  pfn hi(v : Int, n : Int) : Int do Math.min_int(v, n - 1) end
+  pfn fill(a : NativeI32Arr, w : Int, h : Int, d : Int, x0 : Int, z0 : Int, x1 : Int, y1 : Int, z1 : Int, b : Int, x : Int, y : Int, z : Int) : NativeI32Arr do
+    if y > y1 || x0 > x1 do a
+    else if z > z1 do fill(a, w, h, d, x0, z0, x1, y1, z1, b, x0, y + 1, z0)
+    else if x > x1 do fill(a, w, h, d, x0, z0, x1, y1, z1, b, x0, y, z + 1)
+    else fill(NativeArray.set_i32(a, (y * d + z) * w + x, b), w, h, d, x0, z0, x1, y1, z1, b, x + 1, y, z) end end end
+  end
+  pfn rule(a : NativeI32Arr, w : Int, h : Int, d : Int, x0 : Int, z0 : Int, x1 : Int, y1 : Int, z1 : Int, f : Int -> Int -> Int -> Int, x : Int, y : Int, z : Int) : NativeI32Arr do
+    if y > y1 || x0 > x1 do a
+    else if z > z1 do rule(a, w, h, d, x0, z0, x1, y1, z1, f, x0, y + 1, z0)
+    else if x > x1 do rule(a, w, h, d, x0, z0, x1, y1, z1, f, x0, y, z + 1)
+    else
+      let b = f(x, y, z)
+      rule(if b == 0 do a else NativeArray.set_i32(a, (y * d + z) * w + x, Math.max_int(0, b)) end, w, h, d, x0, z0, x1, y1, z1, f, x + 1, y, z)
+    end end end
+  end
+
+  -- ── Walls ────────────────────────────────────────────────────────────────
+  pfn least(a : Int, b : Int) : Int do Math.min_int(a, b) end
+  pfn inset(x : Int, z : Int, x0 : Int, z0 : Int, x1 : Int, z1 : Int) : Int do least(least(x - x0, x1 - x), least(z - z0, z1 - z)) end
+  pfn iabs(v : Int) : Int do if v < 0 do 0 - v else v end end
+  doc "The walls of a storey from the floor at [y], [h] tall: a foot, a band at the top, corners, and lit windows every few steps when it is five tall or more."
+  fn storey(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, h : Int, foot : Int, wall : Int, band : Int, corner : Int) : List(BrPart) do
+    by(x0, y, z0, x1, y + h - 1, z1, fn (x, u, z) ->
+      if inset(x, z, x0, z0, x1, z1) != 0 do 0
+      else
+        let v = u - y
+        let t = if z == z0 || z == z1 do iabs(2 * x - x0 - x1) / 2 else iabs(2 * z - z0 - z1) / 2 end
+        if (x == x0 || x == x1) && (z == z0 || z == z1) do corner else if v == h - 1 do band else if h >= 5 && (v == 2 || v == 3 && h >= 7) && t % 4 == 3 do 26 else if v == 0 do foot else wall end end end end
+      end)
+  end
+  doc "A row of openings in a wall across the front or the back: posts with arches between them, [step] apart."
+  fn arcade(x0 : Int, x1 : Int, z : Int, y : Int, h : Int, step : Int, post : Int) : List(BrPart) do
+    by(x0, y, z, x1, y + h - 1, z, fn (x, u, _) -> let k = least(x - x0, x1 - x) % step
+      if k == 0 do post else if u - y == h - 1 && (k == 1 || k == step - 1) && step > 3 do 0 else -1 end end)
+  end
+  doc "A door two wide in the wall at [z]: its hole, its posts and its lintel."
+  fn door(w : Int, z : Int, y : Int, post : Int, lintel : Int) : List(BrPart) do
+    let m = w / 2
+    all([box(m - 2, y, z, m + 1, y + 4, z, post), box(m - 2, y + 4, z, m + 1, y + 4, z, lintel), box(m - 1, y, z - 1, m, y + 3, z, -1)])
+  end
+  doc "Battlements round a roof."
+  fn merlons(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, b : Int) : List(BrPart) do
+    by(x0, y, z0, x1, y + 1, z1, fn (x, u, z) -> if inset(x, z, x0, z0, x1, z1) != 0 do 0 else if u == y do b else if (x + z) % 3 == 0 do b else 0 end end end)
+  end
+  doc "The ends of a roof's poles, standing out of the wall below."
+  fn poles(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, b : Int) : List(BrPart) do by(x0, y, z0, x1, y, z1, fn (x, _, z) -> if inset(x, z, x0, z0, x1, z1) == 0 && (x + z) % 2 == 0 do b else 0 end) end
+  doc "Posts round an open floor, [step] apart."
+  fn posts(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, h : Int, step : Int, b : Int) : List(BrPart) do
+    by(x0, y, z0, x1, y + h - 1, z1, fn (x, _, z) ->
+      if inset(x, z, x0, z0, x1, z1) != 0 do 0 else if least(x - x0, x1 - x) % step == 0 && least(z - z0, z1 - z) % step == 0 do b else 0 end end)
+  end
+  doc "A rail round a floor: posts and a bar."
+  fn rail(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, b : Int) : List(BrPart) do by(x0, y, z0, x1, y, z1, fn (x, _, z) -> if inset(x, z, x0, z0, x1, z1) == 0 do b else 0 end) end
+
+  -- ── Ground ───────────────────────────────────────────────────────────────
+  doc "Steps up from the front at [z], [n] of them from the ground at [y]."
+  fn stairs(x0 : Int, x1 : Int, z : Int, y : Int, n : Int, b : Int) : List(BrPart) do List.flat_map(List.range(0, n), fn i -> box(x0, y, z - i, x1, y + i, z - i, b)) end
+  doc "A mound of steps: [tiers] of them, each [th] tall and [in_] in from the one below, hollow within. The lower part of each is [face], its edge [band], and what is trodden [tread]."
+  fn mound(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, tiers : Int, th : Int, in_ : Int, face : Int, band : Int, tread : Int) : List(BrPart) do
+    by(x0, y, z0, x1, y + tiers * th - 1, z1, fn (x, u, z) ->
+      let t = (u - y) / th
+      let n = inset(x, z, x0, z0, x1, z1) - t * in_
+      if n < 0 do 0
+      else if (u - y) % th == th - 1 do (if n == 0 do band else if n <= in_ || t == tiers - 1 do tread else 0 end end)
+      else if n == 0 do face else 0 end end end)
+  end
+
+  -- ── Roofs ────────────────────────────────────────────────────────────────
+  doc "A roof sloping from all four sides, [rise] tall: [pale] and [dark] courses by turns."
+  fn hip(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, rise : Int, pale : Int, mid : Int, dark : Int) : List(BrPart) do
+    let half = (least(x1 - x0, z1 - z0) + 1) / 2
+    by(x0, y, z0, x1, y + rise - 1, z1, fn (x, u, z) ->
+      let n = inset(x, z, x0, z0, x1, z1)
+      let v = u - y
+      if n < v * half / rise || n > (v + 1) * half / rise do 0 else course(v, x, z, pale, mid, dark) end)
+  end
+  pfn course(v : Int, x : Int, z : Int, pale : Int, mid : Int, dark : Int) : Int do if v % 3 == 2 do dark else if (x * 7 + z * 11 + v * 5) % 7 == 0 do pale else mid end end end
+  doc "A roof of two slopes with its ends toward the front and the back (or the sides, when [across]), the gables filled with [wall]."
+  fn gable(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, rise : Int, across : Bool, pale : Int, mid : Int, dark : Int, wall : Int) : List(BrPart) do
+    let wide = if across do z1 - z0 + 1 else x1 - x0 + 1 end
+    let half = (wide + 1) / 2
+    by(x0, y, z0, x1, y + rise - 1, z1, fn (x, u, z) ->
+      let c = if across do least(z - z0, z1 - z) else least(x - x0, x1 - x) end
+      let a = if across do least(x - x0, x1 - x) else least(z - z0, z1 - z) end
+      let v = u - y
+      let n = v * half / rise
+      if c < n do 0
+      else if c <= (v + 1) * half / rise do (if a == 0 do dark else if (if across do x else z end) % 4 == 0 do pale else if v % 3 == 2 do dark else mid end end end)
+      else if a == 1 do wall else 0 end end end)
+  end
+  doc "A barrel over a floor: an arch [high] tall run from end to end (from side to side when [across]), a rib standing out every [step], its ends filled and lit."
+  fn vault(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, high : Int, across : Bool, step : Int, skin : Int, rib : Int, wall : Int) : List(BrPart) do
+    let half = int_to_float(if across do z1 - z0 + 1 else x1 - x0 + 1 end) *. 0.5
+    let tall_ = int_to_float(high)
+    let in_arch = fn (c, v, r, t) -> let e = (r -. c) /. r
+      let g = (int_to_float(v) +. 0.5) /. t
+      e *. e +. g *. g < 1.0
+    by(x0, y, z0, x1, y + high, z1, fn (x, u, z) ->
+      let c = int_to_float(if across do least(z - z0, z1 - z) else least(x - x0, x1 - x) end) +. 0.5
+      let a = if across do least(x - x0, x1 - x) else least(z - z0, z1 - z) end
+      let v = u - y
+      if a % step == 0 do (if in_arch(c, v, half, tall_ +. 1.0) && !(in_arch(c -. 1.0, v, half, tall_ +. 1.0) && in_arch(c, v + 1, half, tall_ +. 1.0)) do rib else if a == 0 && in_arch(c, v, half, tall_) do gate_end(c, half, v, high, wall) else 0 end end)
+      else if in_arch(c, v, half -. 0.4, tall_) && !(in_arch(c -. 1.0, v, half -. 0.4, tall_) && in_arch(c, v + 1, half -. 0.4, tall_)) do skin else 0 end end)
+  end
+  -- the end of a barrel: a lattice with the light let in through the top
+  pfn gate_end(c : Float, half : Float, v : Int, high : Int, wall : Int) : Int do
+    let m = float_to_int(half -. c)
+    if v > high / 2 && v < high - 2 && m % 2 == 1 do 26 else wall end
+  end
+  pfn off(x : Int, z : Int, cx : Float, cz : Float) : Float do
+    let a = int_to_float(x) +. 0.5 -. cx
+    let b = int_to_float(z) +. 0.5 -. cz
+    Math.sqrt(a *. a +. b *. b)
+  end
+  doc "A dome [r] from its middle and [high] tall on the floor at [y]: [skin] with a [rib] ring every third course, swelling a little over its foot of [band], a tip of [gem]."
+  fn dome(cx : Float, cz : Float, y : Int, r : Float, high : Int, skin : Int, rib : Int, band : Int, gem : Int) : List(BrPart) do
+    let k = float_to_int(r) + 2
+    let at_ = fn v -> if v < 0 do r else match (int_to_float(v) +. 0.3) /. int_to_float(high) do t -> if t >= 1.0 do 0.0 else r *. Math.sqrt(1.0 -. t *. t) *. (1.0 +. 0.28 *. t *. (1.0 -. t)) end end end
+    by(float_to_int(cx) - k, y, float_to_int(cz) - k, float_to_int(cx) + k, y + high + 2, float_to_int(cz) + k, fn (x, u, z) ->
+      let v = u - y
+      let q = off(x, z, cx, cz)
+      if v >= high do (if q < 0.8 do gem else 0 end)
+      else if q < at_(v) && (q >= at_(v + 1) -. 1.1 || v == high - 1) do (if v == 0 do band else if v % 3 == 0 do rib else skin end end) else 0 end end)
+  end
+  doc "A round wall [r] from its middle, [h] tall, with a ring of [band] every [step] and at its top; windows in the larger ones."
+  fn drum(cx : Float, cz : Float, y : Int, h : Int, r : Float, wall : Int, band : Int, step : Int) : List(BrPart) do
+    let k = float_to_int(r) + 2
+    by(float_to_int(cx) - k, y, float_to_int(cz) - k, float_to_int(cx) + k, y + h - 1, float_to_int(cz) + k, fn (x, u, z) ->
+      let q = off(x, z, cx, cz)
+      let v = u - y
+      if q >= r || q < r -. 1.5 do 0 else if v == h - 1 || v % step == step - 1 do band
+      else if r > 2.5 && v % step == 2 && (Math.abs(int_to_float(x) +. 0.5 -. cx) < 0.6 || Math.abs(int_to_float(z) +. 0.5 -. cz) < 0.6) do 26 else wall end end end)
+  end
+  doc "A floor or a cap, round."
+  fn disc(cx : Float, cz : Float, y : Int, h : Int, r : Float, b : Int) : List(BrPart) do
+    let k = float_to_int(r) + 2
+    by(float_to_int(cx) - k, y, float_to_int(cz) - k, float_to_int(cx) + k, y + h - 1, float_to_int(cz) + k, fn (x, _, z) -> if off(x, z, cx, cz) < r do b else 0 end)
+  end
+  doc "A round roof to a point, flaring at its eaves, its courses [mid] and [dark], in gores when [gore] is not 0."
+  fn cone(cx : Float, cz : Float, y : Int, r : Float, high : Int, mid : Int, dark : Int, gore : Int) : List(BrPart) do
+    let k = float_to_int(r) + 2
+    let at_ = fn v -> match int_to_float(v) /. int_to_float(high) do t -> r *. (1.0 -. 0.85 *. Math.pow(t, 0.8)) end
+    by(float_to_int(cx) - k, y, float_to_int(cz) - k, float_to_int(cx) + k, y + high - 1, float_to_int(cz) + k, fn (x, u, z) ->
+      let v = u - y
+      let q = off(x, z, cx, cz)
+      let ax = Math.abs(int_to_float(x) +. 0.5 -. cx)
+      let az = Math.abs(int_to_float(z) +. 0.5 -. cz)
+      if q >= at_(v) || q < at_(v + 1) -. 1.1 && v < high - 1 do 0
+      else if gore != 0 && (ax < 0.9 || az < 0.9 || Math.abs(ax -. az) < 0.8) do gore
+      else if v == 0 || v % 4 == 3 do dark else mid end end end)
+  end
+
+  -- ── Small things ─────────────────────────────────────────────────────────
+  doc "A slender round tower at (x, z), two across: banded, a gallery near its top, a little dome."
+  fn minaret(x : Int, z : Int, y : Int, h : Int, wall : Int, band : Int, cap : Int, gem : Int) : List(BrPart) do
+    all([by(x, y, z, x + 1, y + h - 1, z + 1, fn (_, u, _) -> if (u - y) % 5 == 4 do band else wall end),
+      box(x - 1, y + h - 4, z, x + 2, y + h - 4, z + 1, band), box(x, y + h - 4, z - 1, x + 1, y + h - 4, z + 2, band), box(x, y + h - 3, z, x + 1, y + h - 2, z + 1, 26),
+      box(x, y + h - 1, z, x + 1, y + h, z + 1, cap), box(x, y + h + 1, z, x, y + h + 1, z, gem)])
+  end
+  doc "A pole with a flag of [cloth_] at (x, z), from [y] and [h] tall."
+  fn flag(x : Int, z : Int, y : Int, h : Int, cloth_ : Int) : List(BrPart) do
+    List.append(box(x, y, z, x, y + h - 1, z, 18), by(x + 1, y + h - 4, z, x + 3, y + h - 1, z, fn (a, u, _) -> if u - y >= h - 4 + (a - x) / 2 do cloth_ else 0 end))
+  end
+  doc "A cloth hung down a wall at [z], two wide from [x] and [h] long from its top at [y], with a fringe."
+  fn hanging(x : Int, z : Int, y : Int, h : Int, cloth_ : Int) : List(BrPart) do List.append(box(x, y - h + 1, z, x + 1, y, z, cloth_), box(x, y - h, z, x + 1, y - h, z, 27)) end
+  doc "A fire on a stand."
+  fn brazier(x : Int, z : Int, y : Int, foot : Int) : List(BrPart) do List.append(box(x, y, z, x, y + 1, z, foot), box(x, y + 2, z, x, y + 2, z, 59)) end
+  doc "A lamp on a post."
+  fn lamp(x : Int, z : Int, y : Int, post : Int) : List(BrPart) do List.append(box(x, y, z, x, y + 2, z, post), box(x, y + 3, z, x, y + 3, z, 26)) end
+  doc "A small tree in a garden."
+  fn tree(x : Int, z : Int, y : Int, h : Int, leaf : Int) : List(BrPart) do
+    List.append(box(x, y, z, x, y + h - 2, z, 13), by(x - 2, y + h - 4, z - 2, x + 2, y + h, z + 2, fn (a, u, c) ->
+      let n = iabs(a - x) + iabs(c - z) + iabs(u - y - h + 2)
+      if n <= 2 || n == 3 && (a * 3 + u * 5 + c * 7) % 3 != 0 do leaf else 0 end))
+  end
+  doc "A basin of water with a rim."
+  fn basin(x0 : Int, z0 : Int, x1 : Int, z1 : Int, y : Int, rim : Int) : List(BrPart) do by(x0, y, z0, x1, y, z1, fn (x, _, z) -> if inset(x, z, x0, z0, x1, z1) == 0 do rim else water() end) end
+  doc "Jars, sacks and baskets along a wall."
+  fn goods(x0 : Int, x1 : Int, z : Int, y : Int) : List(BrPart) do by(x0, y, z, x1, y + 1, z, fn (x, u, _) -> let k = (x * 5 + z * 3) % 7
+    if u > y do (if k == 2 do 70 else 0 end) else if k < 3 do 70 else if k < 5 do 28 else 0 end end end) end
+end
