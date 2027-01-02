@@ -1,0 +1,75 @@
+-- Life — why a town grows or shrinks, as sums over plain numbers.
+--
+-- Everyone is born, grows up, works, and dies of old age. How fast children
+-- come follows from four things a player can see: food in store, room in the
+-- homes, health, and how good the town is at it (its perks). Health falls with crowded homes,
+-- with more people than the water there is can keep clean, and with hunger.
+-- Each of these eases as people leave or die, so a town settles at a size
+-- instead of growing without end or dying out.
+mod StrataTowns.Life do
+
+  -- tl_hunger, tl_ill: 0 none to 1. tl_grow: children against the usual, 1. tl_heal: how little sickness there is against the usual, 1; tl_homes: how many live in a home and how many the water will do for, against the usual, 1
+  type TlFolk = { tl_folk : Int, tl_grown : Int, tl_beds : Int, tl_food : Float, tl_hunger : Float, tl_ill : Float, tl_well : Bool, tl_grow : Float, tl_heal : Float, tl_homes : Float }
+
+  doc "Seconds until a child is grown and works."
+  fn childhood() : Float do 75.0 end
+  doc "Is someone of this age, in seconds, still a child?"
+  fn child(age : Float) : Bool do age < childhood() end
+  doc "The age person [id] will die at if nothing else kills them, in seconds: 11 to 19 minutes."
+  fn span(seed : Int, id : Int) : Float do 660.0 +. 480.0 *. Strata.Seed.unit(Strata.Seed.cell(seed, 131, id, 0, 0)) end
+  doc "An age for one of a town's first people: grown, and none of them old."
+  fn settler_age(seed : Int, id : Int) : Float do childhood() +. 380.0 *. Strata.Seed.unit(Strata.Seed.cell(seed, 137, id, 0, 0)) end
+  doc "Food eaten in a second: by someone grown, and by a child."
+  fn eats(a_child : Bool) : Float do if a_child do 0.018 else 0.036 end end
+
+  pfn share(v : Float) : Float do Math.max_float(0.0, Math.min_float(1.0, v)) end
+  pfn folk(t : TlFolk) : Float do Math.max_float(1.0, int_to_float(t.tl_folk)) end
+
+  doc "How many can live in the town in good health: a few with no well, more with one, and more in better homes."
+  fn limit(t : TlFolk) : Int do float_to_int((if t.tl_well do 30.0 else 15.0 end) *. t.tl_homes +. 0.5) end
+  doc "How far food in store allows children, 0 to 1: all of it at five to a head."
+  fn fed(t : TlFolk) : Float do if t.tl_hunger > 0.0 do 0.0 else share((t.tl_food /. folk(t) -. 0.8) /. 4.2) end end
+  doc "How far room in the homes allows them, 0 to 1: none once they are a tenth over full."
+  fn room(t : TlFolk) : Float do share((1.1 -. folk(t) /. Math.max_float(1.0, int_to_float(t.tl_beds))) /. 0.25) end
+  doc "How far health allows them, 0 to 1."
+  fn hale(t : TlFolk) : Float do share(1.05 -. t.tl_ill) end
+  doc "Children born in a second."
+  fn births(t : TlFolk) : Float do
+    if t.tl_grown < 2 do 0.0 else (0.014 +. 0.0034 *. int_to_float(t.tl_grown)) *. fed(t) *. room(t) *. hale(t) *. t.tl_grow end
+  end
+  doc "Deaths to be looked for in a second, of age and of sickness."
+  fn deaths(t : TlFolk) : Float do int_to_float(t.tl_grown) /. 850.0 +. sick_deaths(t) end
+  doc "Deaths of sickness in a second."
+  fn sick_deaths(t : TlFolk) : Float do 0.0016 *. Math.max_float(0.0, t.tl_ill -. 0.25) *. folk(t) end
+
+  doc "What makes the town sick, each 0 to about half: crowded homes, more people than its water will do for, and hunger."
+  fn ills(t : TlFolk) : (Float, Float, Float) do
+    let over = fn (v, k) -> Math.max_float(0.0, Math.min_float(0.5, v *. k))
+    let crowd = if t.tl_beds <= 0 do 0.0 else over(folk(t) /. int_to_float(t.tl_beds) -. 1.0, 1.6) end
+    (crowd /. t.tl_heal, over(folk(t) /. int_to_float(Math.max_int(1, limit(t))) -. 1.0, 1.2) /. t.tl_heal, 0.5 *. t.tl_hunger /. t.tl_heal)
+  end
+  doc "The town's sickness [dt] seconds on: it goes toward what its ills come to, in about a minute."
+  fn sicken(t : TlFolk, dt : Float) : Float do
+    match ills(t) do (a, b, c) -> t.tl_ill +. (Math.min_float(0.9, a +. b +. c) -. t.tl_ill) *. Math.min_float(1.0, dt /. 45.0) end
+  end
+  doc "The town's hunger [dt] seconds on: 45 seconds with nothing in store bring it to its worst, and it is gone in 25 with food again."
+  fn starve(t : TlFolk, dt : Float) : Float do
+    if t.tl_food <= 0.0 do share(t.tl_hunger +. dt /. 45.0) else share(t.tl_hunger -. dt /. 25.0) end
+  end
+  doc "Is hunger bad enough to kill?"
+  fn famine(hunger : Float) : Bool do hunger > 0.6 end
+  doc "The most health someone keeps in a hungry town, as a share."
+  fn vigour(hunger : Float) : Float do 1.0 -. 0.6 *. hunger end
+
+  doc "What holds the town back most: 0 nothing much, 1 hunger, 2 sickness, 3 no room, 4 too many for its water, 5 little food."
+  fn held_by(t : TlFolk) : Int do
+    if t.tl_hunger > 0.0 do 1
+    else if t.tl_ill > 0.3 do 2
+    else if room(t) < 0.6 && room(t) <= fed(t) do (if t.tl_beds >= limit(t) do 4 else 3 end)
+    else if fed(t) < 0.6 do 5 else 0 end end end end
+  end
+  doc "Would its people rather live somewhere else?"
+  fn pressed(t : TlFolk) : Bool do t.tl_hunger > 0.25 || t.tl_folk > t.tl_beds + 1 end
+  doc "Would people from elsewhere do well here: three beds free, and food for them?"
+  fn inviting(t : TlFolk) : Bool do t.tl_beds - t.tl_folk >= 3 && t.tl_hunger <= 0.0 && t.tl_food > 2.5 *. folk(t) && t.tl_ill < 0.3 end
+end
