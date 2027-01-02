@@ -1,0 +1,247 @@
+-- Menu — what is seen before a war: a leviathan at dawn over a village, in the
+-- game's own land and figures, with the view turning slowly about it, and the
+-- carved buttons that choose the next war.
+--
+-- The land behind is a small map of its own, always the same. It is raised
+-- once the first frame is up, and streams in while the buttons already work;
+-- until all of it is there a painted mound stands in for it.
+mod Leviathan.Menu do
+  needs IO
+  needs IO.Process
+  needs IO.Foreign
+  needs IO.FileSystem
+  needs Anim
+  needs IO.Clock
+
+  alias Strata.Gui as MnG
+  alias Strata.Text as MnT
+  alias Strata.Ffi.Vk as MnV
+  alias Strata.Stream as MnSt
+  alias Strata.Math.Mat4 as MnM
+  alias Strata.Math.Vec3 as MnX
+  alias StrataLand.Ground as MnL
+  alias StrataCreature.Body as MnB
+  alias Leviathan.Realm as MnR
+  alias Leviathan.Scene as MnC
+  alias Leviathan.Look as MnO
+  alias Leviathan.Style as MnY
+  alias Leviathan.Emblems as MnE
+  alias Leviathan.Saves as MnD
+
+  -- what the title chose; lp_load is the slot to go on from, or -1 for a new war; lp_note is something to tell the player there
+  type LvPick = { lp_seed : Int, lp_size : Int, lp_rivals : Int, lp_beast : Int, lp_sign : Int, lp_keen : Int, lp_load : Int, lp_note : String }
+  -- the land behind the buttons: where the leviathan stands, which one, whose sign; ms_built is 0 while the land comes, 1 while the village goes up on it and 2 when both are there, which ms_time counts from
+  type MnStage = { ms_realm : Leviathan.Realm.Realm, ms_scene : Leviathan.Scene.Scene, ms_stream : Strata.Stream.Stream, ms_render : Strata.Render.Render,
+                   ms_at : (Float, Float), ms_body : Int, ms_sign : Int, ms_acc : Float, ms_time : Float, ms_built : Int }
+
+  -- ── The land behind ──────────────────────────────────────────────────────
+  -- which side the view is from, and how far it is from the village's middle
+  pfn side_() : Float do 2.5 end
+  pfn back() : Float do 36.0 end
+
+  -- where the leviathan stands: beyond the village and to its right, so that it does not hide the sign over the roofs
+  pfn behind(at : (Float, Float)) : (Float, Float) do
+    match at do (x, z) -> (x -. 15.0 *. Math.sin(side_()) +. 12.5 *. Math.cos(side_()), z -. 15.0 *. Math.cos(side_()) -. 12.5 *. Math.sin(side_())) end
+  end
+  -- raise the land behind the buttons, [age] seconds into its life, with a leviathan of that body and the player's sign.
+  pfn stage(reg : Strata.Blocks.Registry, rd : Strata.Render.Render, body : Int, sign : Int, age : Int) : MnStage do
+    let r0 = Leviathan.Bench.run(MnR.signed(MnR.make(6, 320.0, 1, body), sign), age * 10, true)
+    let at = match List.find(r0.rm_towns.ts_towns, fn t -> t.tw_side == 0) do
+      Some(t) -> (t.tw_x, t.tw_z)
+      None -> (0.0, 0.0)
+    end
+    let spot = behind(at)
+    let r1 = stood(Tuple.first(MnR.take_shows(r0)), spot, body, 0.0)
+    let shapes = MnO.shapes(0.5)
+    let w = Strata.World.new(reg, MnO.gen(shapes, r1.rm_land, StrataLand.Nodes.all(r1.rm_nodes), 3), 6, 0.5)
+    let s0 = MnC.buildings(MnC.stepped(MnC.scene(r1.rm_land, shapes, 6), r1, Nil), r1, 100000)
+    let y = match at do (x, z) -> MnL.y_at(r1.rm_land, x, z) end
+    { ms_realm: r1, ms_scene: s0, ms_stream: MnSt.set_focus(MnSt.start(w, MnSt.with_poll(MnSt.config_levels(8, 3, 32, 3, 8, 1, 3), true)), [(Tuple.first(at), y, Tuple.second(at))]), ms_render: rd,
+      ms_at: at, ms_body: body, ms_sign: sign, ms_acc: 0.0, ms_time: 0.0, ms_built: 0 }
+  end
+  -- the realm with one leviathan, which keeps its place, looks to the view, and now and then dances or roars
+  pfn stood(r : Leviathan.Realm.Realm, at : (Float, Float), body : Int, time : Float) : Leviathan.Realm.Realm do
+    match at do (x, z) ->
+      let k = time -. Math.floor(time /. 26.0) *. 26.0
+      let act = if k > 9.0 && k < 13.8 do 5 else if k > 20.0 && k < 22.4 do 3 else 0 end end
+      let c = StrataCreature.Mind.born(900, 0, body, x, z, 1.0, 1.0, 1.0, 6)
+      { r with rm_minds: [{ c with cr_size: 0.82, cr_yaw: side_(), cr_act: act }] } end
+  end
+
+  -- the land's work, as much as fits in [ms] thousandths of a second; blocks can only be changed where the land has come
+  pfn raised(m : MnStage, until : Int) : MnStage do
+    let st = MnSt.tick(m.ms_stream)
+    if MnSt.settled(st) do
+      match MnC.take_edits(m.ms_scene) do (s, cells) ->
+        if m.ms_built == 0 do { m with ms_scene: s, ms_stream: changed(st, cells), ms_built: 1 } else { m with ms_stream: st, ms_built: 2 } end end
+    else if System.monotonic_time() >= until do { m with ms_stream: st } else raised({ m with ms_stream: st }, until) end end
+  end
+  pfn changed(st : Strata.Stream.Stream, cells : List((Int, Int, Int, Int))) : Strata.Stream.Stream do
+    if List.is_empty(cells) do st else MnSt.apply(st, Strata.Edit.set_many(MnSt.world(st), cells)) end
+  end
+
+  -- let [dt] seconds pass behind the buttons, show the leviathan and the sign chosen, and place the view.
+  pfn passed(m0 : MnStage, body : Int, sign : Int, dt : Float, aspect : Float) : MnStage do
+    if m0.ms_built < 2 do match raised(m0, System.monotonic_time() + 40) do m -> match Strata.Render.sync(m.ms_render, m.ms_stream) do (rd, st) -> { m with ms_render: rd, ms_stream: st } end end else
+    let m1 = if sign == m0.ms_sign do m0 else { m0 with ms_realm: MnR.signed(m0.ms_realm, sign), ms_sign: sign } end
+    let acc = m1.ms_acc +. dt
+    -- a step is taken at once for a new choice, so that it shows
+    let due = acc >= MnR.tick() || body != m1.ms_body || sign != m0.ms_sign
+    let spot = behind(m1.ms_at)
+    let m2 = if !due do { m1 with ms_acc: acc }
+      else match MnR.take_shows(MnR.step({ m1.ms_realm with rm_minds: Nil })) do
+        (r, shows) ->
+          let r1 = stood(r, spot, body, m1.ms_time)
+          { m1 with ms_realm: r1, ms_scene: MnC.buildings(MnC.stepped(m1.ms_scene, r1, shows), r1, 1), ms_body: body, ms_acc: Math.max_float(0.0, Math.min_float(MnR.tick(), acc -. MnR.tick())) }
+      end end
+    match MnC.take_edits(m2.ms_scene) do (s1, cells) -> match MnC.frame(s1, m2.ms_render, Math.min_float(1.0, m2.ms_acc /. MnR.tick()), dt) do (s2, rd1) ->
+      match Strata.Render.sync(rd1, MnSt.tick(changed(m2.ms_stream, cells))) do (rd2, st2) ->
+        let t = m2.ms_time +. dt
+        seen_from(m2, t, aspect)
+        { m2 with ms_scene: s2, ms_render: rd2, ms_stream: st2, ms_time: t }
+      end end end end
+  end
+  -- low over the roofs, swinging slowly about the village, which is kept right of the buttons
+  pfn seen_from(m : MnStage, t : Float, aspect : Float) : Unit do
+    let yaw = side_() +. 0.42 *. Math.sin(t *. 0.06 -. 0.5)
+    let land = m.ms_realm.rm_land
+    match m.ms_at do (x, z) ->
+      let y = MnL.y_at(land, x, z)
+      let ex = x +. back() *. Math.sin(yaw)
+      let ez = z +. back() *. Math.cos(yaw)
+      let ey = Math.max_float(y +. 7.0, MnL.y_at(land, ex, ez) +. 4.0)
+      -- the leviathan, moved aside along the view's own left
+      let tx = x -. 8.0 *. Math.sin(side_()) -. 4.5 *. Math.cos(yaw)
+      let tz = z -. 8.0 *. Math.cos(side_()) +. 4.5 *. Math.sin(yaw)
+      MnV.set_camera(MnM.write_f32(MnM.mul(MnM.perspective(0.82, aspect, 0.5, 2400.0), MnM.look_at(MnX.new(ex, ey, ez), MnX.new(tx, y +. 8.5, tz), MnX.new(0.0, 1.0, 0.0))), NativeArray.make_f32(16, 0.0)))
+      MnV.set_eye(ex, ey, ez, 0.5)
+      Strata.Render.set_time(t)
+    end
+    -- the first light, low and from the right
+    Strata.Render.set_sun(-0.36, 0.25, -0.74, 1.5, 0.84, 0.50)
+    MnV.set_fog(90.0, 620.0)
+  end
+
+  -- ── The buttons ──────────────────────────────────────────────────────────
+  pfn rivals() : List(String) do ["1", "2", "3", "4"] end
+  pfn keen() : List(String) do ["Gently", "Fairly", "To win"] end
+  pfn sizes() : List(String) do ["Small", "Middling", "Large"] end
+  pfn cell(id : String, w : Float, h : Float) : Strata.Gui.GNode do MnG.sized(MnG.button(id, ""), MnG.fixed(w), MnG.fixed(h)) end
+  -- a row of things to choose between, each [w] wide
+  pfn cells(id : String, n : Int, w : Float, h : Float) : Strata.Gui.GNode do
+    MnG.with_gap(MnG.with_pad(MnG.row(MnG.fit(), MnG.fit(), List.map(List.range(0, n), fn i -> cell(id ++ int_to_string(i), w, h))), 0.0), 6.0)
+  end
+  -- what is asked, and its answers beside it
+  pfn asked(words : String, id : String, n : Int, w : Float) : Strata.Gui.GNode do
+    MnG.with_gap(MnG.with_pad(MnG.row(MnG.fit(), MnG.fit(), [MnG.sized(MnG.label(words), MnG.fixed(94.0), MnG.fixed(28.0)), cells(id, n, w, 28.0)]), 0.0), 6.0)
+  end
+  pfn wide() : Float do 450.0 end
+
+  doc "The title's layers: what may be chosen, and the wars that were left."
+  fn layers(p : LvPick, held : List((Int, String, Bool))) : List(Strata.Gui.GLayer) do
+    let b = MnB.body(p.lp_beast)
+    let six = fn from -> MnG.with_gap(MnG.with_pad(MnG.row(MnG.fit(), MnG.fit(), List.map(List.range(from, from + 6), fn i -> cell(MnE.icon(i), 50.0, 50.0))), 0.0), 6.0)
+    let note = if p.lp_note == "" do Nil else [MnG.place(7, 0.0, -50.0, MnG.panel(MnG.fit(), MnG.fit(), [MnG.label(p.lp_note)]))] end
+    let old = List.map(held, fn s -> match s do (i, words, ok) ->
+      let line = MnD.name(i) ++ ": " ++ words
+      if ok do MnG.sized(MnG.button("load" ++ int_to_string(i), line), MnG.fixed(340.0), MnG.fixed(28.0)) else MnG.label(line) end end)
+    let kept = if List.is_empty(old) do Nil else [MnG.place(8, -40.0, -58.0, MnG.panel(MnG.fixed(364.0), MnG.fit(), Cons(MnG.label("Go on with a war you left"), old)))] end
+    Cons(MnG.place(0, 44.0, 176.0, MnG.with_gap(MnG.panel(MnG.fixed(wide()), MnG.fit(), [
+      MnG.label("Your leviathan"), cells("beast", List.length(MnB.species()), 81.0, 32.0),
+      MnG.space(MnG.fixed(10.0), MnG.fixed(36.0)),
+      MnG.label("Your sign"),
+      MnG.with_gap(MnG.with_pad(MnG.row(MnG.fit(), MnG.fit(), [MnG.space(MnG.fixed(88.0), MnG.fixed(106.0)), MnG.with_gap(MnG.with_pad(MnG.column(MnG.fit(), MnG.fit(), [six(0), six(6)]), 0.0), 6.0)]), 0.0), 8.0),
+      asked("Rival gods", "rivals", 4, 77.0), asked("They play", "keen", 3, 105.0), asked("The land", "size", 3, 105.0),
+      MnG.slider("seed", "Map", int_to_float(p.lp_seed), 1.0, 999.0, 1.0),
+      MnG.with_gap(MnG.with_pad(MnG.row(MnG.fit(), MnG.fit(), [cell("begin", 312.0, 50.0), cell("leave", 106.0, 50.0)]), 0.0), 10.0)]), 8.0)), List.append(kept, note))
+  end
+
+  doc "The pick as the clicks of this frame leave it."
+  fn answered(p : LvPick, res : Strata.Gui.GResult) : LvPick do
+    let one = fn (id, n, was) -> List.fold_left(List.range(0, n), was, fn (a, i) -> if MnG.clicked(res, id ++ int_to_string(i)) do i else a end)
+    let seed = match MnG.changed(res, "seed") do
+      Some(v) -> float_to_int(v +. 0.5)
+      None -> p.lp_seed
+    end
+    { p with lp_seed: seed, lp_beast: one("beast", List.length(MnB.species()), p.lp_beast), lp_sign: one("sign", MnE.many(), p.lp_sign), lp_rivals: one("rivals", 4, p.lp_rivals - 1) + 1,
+      lp_keen: one("keen", 3, p.lp_keen), lp_size: one("size", 3, p.lp_size), lp_load: one("load", MnD.slots(), p.lp_load) }
+  end
+
+  doc "Everything over the land: the name, the borders, and the carved buttons. [k] is how much of the land shows through, 0 to 1."
+  fn drawn(u0 : Strata.Ui.Ui, res : Strata.Gui.GResult, p : LvPick, k : Float) : Strata.Ui.Ui do
+    let mine = god(1.0)
+    let u1 = MnY.paint(MnY.title(u0, 44.0 +. wide() *. 0.5, k), res)
+    let over = fn id -> MnG.hovered(res) == id || MnG.focus_of(res) == id
+    let group = fn (u, id, words, n) -> List.fold_left(List.enumerate(words), u, fn (a, e) -> match e do (i, s) ->
+      let name = id ++ int_to_string(i)
+      match MnG.rect(res, name) do
+        Some((x, y, w, h)) -> MnY.carved(a, x, y, w, h, 14.0, if i == n do Some(mine) else None end, over(name), s)
+        None -> a
+      end end)
+    let u2 = group(group(group(group(u1, "beast", List.map(MnB.species(), fn s -> s.sb_name), p.lp_beast), "rivals", rivals(), p.lp_rivals - 1), "keen", keen(), p.lp_keen), "size", sizes(), p.lp_size)
+    let u3 = match MnG.rect(res, "beast0") do
+      Some((x, y, _, h)) -> List.fold_left(List.enumerate(lines((MnB.body(p.lp_beast)).sb_about, 62)), u2, fn (a, l) -> match l do (i, s) -> MnT.text(a, 0, x +. 2.0, y +. h +. 8.0 +. int_to_float(i) *. 19.0, MnT.default_font(), 14.0, (0.96, 0.80, 0.50, 1.0), s) end)
+      None -> u2
+    end
+    let u4 = List.fold_left(List.range(0, MnE.many()), u3, fn (a, i) -> match MnG.rect(res, MnE.icon(i)) do
+      Some((x, y, w, h)) ->
+        let on = i == p.lp_sign
+        let a1 = MnY.carved(a, x, y, w, h, 14.0, if on do Some(mine) else None end, over(MnE.icon(i)), "")
+        Leviathan.Icons.tinted(a1, MnE.icon(i), x +. 7.0, y +. 7.0, 36.0, if on do (1.0, 1.0, 1.0, 1.0) else match mine do (r, g, b, _) -> (0.35 +. 0.65 *. r, 0.35 +. 0.65 *. g, 0.35 +. 0.65 *. b, 0.9) end end)
+      None -> a end)
+    let u5 = match MnG.rect(res, MnE.icon(0)) do
+      Some((x, y, _, _)) -> MnY.banner(u4, x -. 96.0, y, 88.0, 106.0, mine, MnE.name(p.lp_sign), fn (a, bx, by) -> Leviathan.Icons.tinted(a, MnE.icon(p.lp_sign), bx -. 30.0, by, 60.0, (1.0, 1.0, 1.0, 1.0)))
+      None -> u4
+    end
+    let u6 = match MnG.rect(res, "begin") do
+      Some((x, y, w, h)) -> MnY.carved(u5, x, y, w, h, 24.0, Some(if over("begin") do (0.80, 0.29, 0.17, 1.0) else (0.62, 0.20, 0.13, 1.0) end), true, "Begin")
+      None -> u5
+    end
+    match MnG.rect(res, "leave") do
+      Some((x, y, w, h)) -> MnY.carved(u6, x, y, w, h, 18.0, None, over("leave"), "Leave")
+      None -> u6
+    end
+  end
+  pfn god(a : Float) : (Float, Float, Float, Float) do match Leviathan.Rules.colour(0) do (r, g, b) -> (Math.sqrt(r), Math.sqrt(g), Math.sqrt(b), a) end end
+  doc "Words broken into lines of at most [most] letters."
+  fn lines(s : String, most : Int) : List(String) do
+    let parts = List.fold_left(String.split(s, " "), ("", Nil), fn (a, w) -> match a do (line, done) ->
+      if line == "" do (w, done) else if string_byte_length(line) + 1 + string_byte_length(w) <= most do (line ++ " " ++ w, done) else (w, Cons(line, done)) end end end)
+    match parts do (line, done) -> List.reverse(Cons(line, done)) end
+  end
+
+  doc "The title, until a war is chosen or the player leaves (None). [frames], when not 0, is how many frames to show once all the land is there."
+  fn title(reg : Strata.Blocks.Registry, rd : Strata.Render.Render, p : LvPick, frames : Int) : Option(LvPick) do
+    turn(reg, rd, None, MnG.start(), Strata.Input.start(Strata.Input.new(Nil)), MnY.theme(Strata.GuiDraw.theme()), p, MnD.held(), 0, 0, frames, MnV.time())
+  end
+  pfn turn(reg : Strata.Blocks.Registry, rd : Strata.Render.Render, m0 : Option(MnStage), gs : Strata.Gui.GState, inp : Strata.Input.Input, t : Strata.Gui.GTheme, p : LvPick, held : List((Int, String, Bool)), frame : Int, shown : Int, frames : Int, last : Float) : Option(LvPick) do
+    MnV.poll()
+    if MnV.should_close() || (frames > 0 && shown >= frames) do None
+    else
+      let w = int_to_float(MnV.win_w())
+      let h = int_to_float(MnV.win_h())
+      let now = MnV.time()
+      let dt = if frames > 0 do 1.0 /. 30.0 else Math.max_float(0.001, Math.min_float(0.1, now -. last)) end
+      let fr = if frames > 0 do MnG.frame(None, false, 0.0, Nil, inp) else Strata.GuiDraw.sample(inp, 1.0, true) end
+      match MnG.run(gs, t, fr, w, h, layers(p, held)) do (gs1, res) ->
+        let p1 = answered(p, res)
+        if p1.lp_load >= 0 || MnG.clicked(res, "begin") do Some(p1)
+        else if MnG.clicked(res, "leave") do None
+        else
+          -- the first frames go up with no land, so that the buttons are there at once
+          let m1 = match m0 do
+            Some(m) -> Some(passed(m, p1.lp_beast, p1.lp_sign, dt, w /. Math.max_float(1.0, h)))
+            None -> if frame < 2 do None else Some(stage(reg, rd, p1.lp_beast, p1.lp_sign, 180)) end
+          end
+          let k = match m1 do
+            Some(m) -> Math.min_float(1.0, m.ms_time)
+            None -> 0.0
+          end
+          if Strata.Render.draw_ui(drawn(Strata.Render.ui_begin(1.0), res, p1, if frames > 0 && k > 0.0 do 1.0 else k end)) do () else () end
+          if frames > 0 && shown == frames - 3 do MnV.request_shot() else () end
+          let up = if frames > 0 && frame > 2 && k == 0.0 do true else Strata.Render.draw(1.0) end
+          turn(reg, rd, m1, gs1, fr.gf_input, t, p1, held, if up do frame + 1 else frame end, if up && k > 0.0 do shown + 1 else shown end, frames, now)
+        end end end
+    end
+  end
+end

@@ -11,6 +11,11 @@ Storms, Fire, Rivers, the Forest, the Open Sky, the Mountains, Beasts or Dread.
 Each has a gift, a smaller price and a hand of its own. Saves from before are
 refused.
 
+**Leviathan's title is the game itself.** A leviathan stands over a village at
+first light and the view turns slowly about it, behind carved buttons. The
+leviathan and the sign you choose change there at once. Bridges have rails, and
+harpoons in flight look like harpoons.
+
 **The hand is a god's hand.** `StrataHand.Pose` is made anew: three joints a
 finger, nine moving clips (rest, point, reach, clutch, pinch, fist, cradle, wind
 up, fling) and `HpManner`, which eases it from one way of
