@@ -223,7 +223,7 @@ among the people of the nearest such village.
 | Ashkar | builds faster, stands longer | guard: long reach, ruins riders |
 | Ixim | learns faster | jaguar warrior: quick, hits hard, unarmoured |
 | Sumari | richer fields | net thrower: holds leviathans, brings riders down |
-| Oruk | grows faster | horse archer: shoots from the saddle, weak when caught |
+| Oruk | has more children, sends settlers from a smaller village | horse archer: shoots from the saddle, weak when caught |
 
 `lib/build.march` paints what each people builds: a table says what it builds
 with in each age and which shapes it takes, and the painters share their parts.
@@ -239,6 +239,79 @@ A village keeps its people whoever rules it, and only they can train their own
 soldier, from the Bronze age on. So which village to take is a choice, and a
 god with many peoples has a richer army. The gift goes by the god's own
 people, not the village's, so it does not change as villages change hands.
+
+## How villages grow
+
+`StrataTowns.Life` has the sums, over plain numbers. People are born, work from
+75 seconds old, and die of age at 11 to 19 minutes. Children eat half as much
+and are drawn smaller. Births come with the number of grown people, times:
+
+- **Food:** none when hungry, all of them with five to a head in store.
+- **Room:** the full rate until the homes are about five sixths full, none when
+  they are a tenth too full. Villages build homes for themselves, but only for
+  as many as can live there in health.
+- **Health:** crowded homes, foul water and hunger bring sickness. It slows
+  births, and past a point people die of it. A village does well up to 15
+  people with no well and 30 with one, and more in each age.
+- **Belief:** three quarters of the usual children where you are not loved, a
+  fifth more where you are.
+- The Growth focus, techs, and what people and domain the god has.
+
+Hunger comes in steps. With nothing in store births stop at once, health sinks
+over half a minute, and only then does someone die every 12 seconds. The hungry
+leave other work for the fields, and work them as well as ever. Every ill eases
+as people leave or die, so a village neither grows without end nor dies out.
+
+People leave a hungry or overfull village for the nearest of the same god with
+three beds and food to spare. From the Bronze age, 8 grown people can be sent to
+found a village on free land (20 grown people needed, 16 for a god of the Oruk,
+4 fewer with Wagon Homes; 60 food and 60 wood). Islands have three more level
+places than villages, and a ruined village's place is free again. Also from the Bronze
+age, goods go every ten seconds from your best stocked village to your poorest.
+
+The card of a village shows its health, how many people it gains or loses in a
+minute, and in a few words what holds it back. The tip gives each share.
+
+## Techs and ages
+
+The tree is text in `lib/rules.march`. Three pairs shut each other out (marked
+"either" on the card), and each people has one tech that only a god with a
+village of theirs can learn.
+
+| Age | Either | Or |
+|---|---|---|
+| Stone | Kinship: a third more children | Council of Elders: study a third faster |
+| Bronze | Temple Tithes: more faith, and room for it | The Levy: soldiers cheaper in food and time |
+| Iron | Free Cities: room for a quarter more | Garrisons: harder to seize, towers hit twice as hard |
+
+Of the peoples, all in the Bronze age: Qanats (Ashkar: no drought hurts, less
+sickness), the Long Count (Ixim: study and worship), Floating Gardens (Sumari:
+more food, no flood hurts), Wagon Homes (Oruk: children, and sooner settlers).
+
+A tech costs an eighth more for each village after the first, and less for each
+rival that knows it. Everyone learns a little with no hall at all.
+
+An age is more than its tech. With the tech known, the people there and the
+goods in store, its great work is begun (Tab, "Begin"; rivals do the same). The
+goods are taken, and the largest village works at its store until it is done.
+Lose the village and the work is lost. While only goods are wanting, villages
+leave the wood alone that the work will take.
+
+| Age | Asks for | Changes |
+|---|---|---|
+| Bronze | 24 people; 60 wood, 30 ore, 50 faith; 600 seconds of one person's work | goods go between villages, settlers, own soldiers, a fifth more room, the god is named |
+| Iron | 50 people; 120, 80, 140; 850 | two files trained at once in a yard, tower ropes, roofs burn less, bridges hold, more room |
+| Powder | 65 people; 200, 140, 350; 1400 | three files at once, building half as fast again, more room |
+
+When it is done light goes up over every village of the god's, a horn sounds,
+the news says what has changed, every building is drawn anew, and those who see
+it believe more.
+
+Rivals save for an age once they can have it, turn every other village to
+growth when they are short of people, fill their homes before they raise
+soldiers in peace, and send settlers. With faith to spare they strike enemy
+villages in reach, or feed their own poorest one. None charms a god's only
+village in the first ten minutes.
 
 ## Defences
 
@@ -384,6 +457,23 @@ run.
 part of the realm and its saves. A save, the menu and the end of a war put a
 held thing back where it was picked up. Rival gods do not use a hand.
 `grasp.march` draws it.
+
+## Filming a war
+
+People will watch this game as well as play it, so a battle has to look good with
+nobody at the camera. `StrataCommand.Film` takes a list of places with a weight
+from 0 to 1 and does the rest: it holds a shot for six to nine seconds, then cuts
+to another kind. The first is always a wide one. A place much weightier than the
+one on screen cuts in early.
+
+`Leviathan.Filming` gives the weights. Regiments in contact count most, then
+those about to meet, the broken, leviathans with soldiers round them, and quiet
+villages. Explosions and the realm's `RsMoment` shows are added for a few
+seconds. A great one near the camera runs time at about a quarter speed for two
+seconds, at most once in fourteen.
+
+O films, J cuts, and moving the view goes back to where it was. Z hides the
+panels and leaves the player in control.
 
 ## What a god is the god of
 

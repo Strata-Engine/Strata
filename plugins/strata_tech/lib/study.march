@@ -3,16 +3,25 @@
 -- The state holds what is known, what is being studied and a queue. Each
 -- step the game hands in the knowledge made since the last; events say what
 -- started (with the goods it takes, for the game to charge) and what was
--- learned. A tech whose goods the purse cannot cover waits.
+-- learned. A tech whose goods the purse cannot cover waits, and so does one of
+-- an era not entered yet; what comes after it in the queue goes first.
+--
+-- An era that asks for nothing is entered when its tech is learnt. For one
+-- that does (`Tree.asks`), the game looks at `coming`, and calls `enter` when
+-- all of it is there.
 mod StrataTech.Study do
 
   alias StrataTech.Tree as TcTr
 
-  type TcState = { ts_known : List(String), ts_now : String, ts_done : Float, ts_queue : List(String) }
+  type TcState = { ts_known : List(String), ts_now : String, ts_done : Float, ts_queue : List(String),
+                  -- the last era entered by `enter`, and the traits the holder has
+                  ts_era : Int, ts_traits : List(String) }
   type TcEvent = TcStarted(String, List((String, Float))) | TcLearned(String) | TcEra(Int)
 
   doc "Nothing known, nothing under study."
-  fn start() : TcState do { ts_known: Nil, ts_now: "", ts_done: 0.0, ts_queue: Nil } end
+  fn start() : TcState do { ts_known: Nil, ts_now: "", ts_done: 0.0, ts_queue: Nil, ts_era: 0, ts_traits: Nil } end
+  doc "The holder with these traits and no others."
+  fn with_traits(s : TcState, traits : List(String)) : TcState do { s with ts_traits: traits } end
   doc "The state knowing [ids] as well, for free (a scenario's start, a gift)."
   fn knowing(s : TcState, ids : List(String)) : TcState do
     { s with ts_known: List.append(s.ts_known, List.filter(ids, fn i -> !List.member(s.ts_known, i))) }
@@ -20,9 +29,25 @@ mod StrataTech.Study do
 
   doc "Is the tech known?"
   fn knows(s : TcState, id : String) : Bool do List.member(s.ts_known, id) end
-  doc "The latest era open: 0, or the highest a known tech opens."
+  doc "The latest era open: 0, the last one entered, or the highest that a known tech opens and that asks for nothing more."
   fn era(tr : StrataTech.Tree.TcTree, s : TcState) : Int do
-    List.fold_left(tr.tt_items, 0, fn (m, t) -> if t.ti_opens > m do (if knows(s, t.ti_id) do t.ti_opens else m end) else m end)
+    opened(tr, s, fn e -> List.is_empty(TcTr.asks(tr, e)), s.ts_era)
+  end
+  doc "The era that could be entered next, when the tech that opens it is known and it asks for more than that."
+  fn coming(tr : StrataTech.Tree.TcTree, s : TcState) : Option(Int) do
+    let e = era(tr, s) + 1
+    if opened(tr, s, fn n -> n == e, 0) == e do Some(e) else None end
+  end
+  doc "The state with the era that was coming entered, and the event that tells of it; unchanged when none was. What the era asks for is the game's to look at."
+  fn enter(tr : StrataTech.Tree.TcTree, s : TcState) : (TcState, List(TcEvent)) do
+    match coming(tr, s) do
+      Some(e) -> ({ s with ts_era: e }, [TcEra(e)])
+      None -> (s, Nil)
+    end
+  end
+  -- the highest era that [ok] allows and a known tech opens, or [least]
+  pfn opened(tr : StrataTech.Tree.TcTree, s : TcState, ok : Int -> Bool, least : Int) : Int do
+    List.fold_left(tr.tt_items, least, fn (m, t) -> if t.ti_opens > m && ok(t.ti_opens) do (if knows(s, t.ti_id) do t.ti_opens else m end) else m end)
   end
   doc "The sum of effect [key] over the techs known; 0 with none."
   fn bonus(tr : StrataTech.Tree.TcTree, s : TcState, key : String) : Float do
@@ -35,18 +60,23 @@ mod StrataTech.Study do
   doc "The techs known, in the tree's order."
   fn known_items(tr : StrataTech.Tree.TcTree, s : TcState) : List(StrataTech.Tree.TcItem) do List.filter(tr.tt_items, fn t -> knows(s, t.ti_id)) end
 
-  doc "Can the tech be started now: not known, its era open and all it needs known?"
+  doc "Is the tech out of the holder's reach for good, or for want of a trait: one that shuts it out is known, or it is for others?"
+  fn closed(tr : StrataTech.Tree.TcTree, s : TcState, t : StrataTech.Tree.TcItem) : Bool do
+    if t.ti_only != "" && !List.member(s.ts_traits, t.ti_only) do true else List.any(known_items(tr, s), fn o -> TcTr.rivals(o, t)) end
+  end
+  doc "Can the tech be started now: not known nor closed, its era open and all it needs known?"
   fn can_start(tr : StrataTech.Tree.TcTree, s : TcState, t : StrataTech.Tree.TcItem) : Bool do
-    if knows(s, t.ti_id) do false
+    if knows(s, t.ti_id) || closed(tr, s, t) do false
     else if t.ti_era > era(tr, s) do false
     else List.all(t.ti_wants, fn w -> knows(s, w)) end end
   end
   doc "The techs that can be started now, in the tree's order."
   fn open_items(tr : StrataTech.Tree.TcTree, s : TcState) : List(StrataTech.Tree.TcItem) do List.filter(tr.tt_items, fn t -> can_start(tr, s, t)) end
 
-  doc "Everything to study to come to know [id], in an order that can be followed, [id] last: what it needs, and what opens its era. Empty when it is known or not in the tree."
+  doc "Everything to study to come to know [id], in an order that can be followed, [id] last: what it needs, and what opens its era. Empty when it is known, not in the tree, or closed to the holder."
   fn path_to(tr : StrataTech.Tree.TcTree, s : TcState, id : String) : List(String) do
-    List.reverse(gather(tr, s, id, Nil))
+    let way = List.reverse(gather(tr, s, id, Nil))
+    if List.any(List.filter_map(way, fn w -> TcTr.find(tr, w)), fn t -> closed(tr, s, t)) do Nil else way end
   end
   -- [got] holds the ids so far, the latest first
   pfn gather(tr : StrataTech.Tree.TcTree, s : TcState, id : String, got : List(String)) : List(String) do
@@ -97,31 +127,30 @@ mod StrataTech.Study do
     end
   end
 
-  doc "The state after [knowledge] more: starts the next in the queue when nothing is under study and [purse] (what there is of a good) covers what it takes, and learns what is done. [price] is a tech's cost to this holder (usually `cost`). Knowledge left over goes to the next; with nothing to study it is lost."
+  doc "The state after [knowledge] more: starts the first in the queue that can be when nothing is under study and [purse] (what there is of a good) covers what it takes, and learns what is done. [price] is a tech's cost to this holder (usually `cost`). Knowledge left over goes to the next; with nothing to study it is lost."
   fn step(tr : StrataTech.Tree.TcTree, s : TcState, knowledge : Float, purse : String -> Float needs c, price : StrataTech.Tree.TcItem -> Float needs c) : (TcState, List(TcEvent)) needs c do
-    step_go(tr, s, knowledge, purse, price, Nil, 8)
+    step_go(tr, s, knowledge, purse, price, Nil)
   end
-  pfn step_go(tr : StrataTech.Tree.TcTree, s : TcState, left : Float, purse : String -> Float, price : StrataTech.Tree.TcItem -> Float, evs : List(TcEvent), turns : Int) : (TcState, List(TcEvent)) do
-    if turns <= 0 do (s, evs)
-    else if s.ts_now == "" do
-      match s.ts_queue do
-        Nil -> (s, evs)
-        Cons(id, rest) -> match TcTr.find(tr, id) do
-          None -> step_go(tr, { s with ts_queue: rest }, left, purse, price, evs, turns - 1)
-          Some(t) ->
-            if knows(s, id) do step_go(tr, { s with ts_queue: rest }, left, purse, price, evs, turns - 1)
-            else if !can_start(tr, s, t) do (s, evs)
-            else if !List.all(t.ti_goods, fn g -> match g do (k, v) -> purse(k) >= v end) do (s, evs)
-            -- one start a step: the purse handed in does not know what this one takes
-            else study(tr, { s with ts_now: id, ts_done: 0.0, ts_queue: rest }, t, left, price, List.append(evs, [TcStarted(id, t.ti_goods)])) end end end
-        end
+  pfn step_go(tr : StrataTech.Tree.TcTree, s : TcState, left : Float, purse : String -> Float, price : StrataTech.Tree.TcItem -> Float, evs : List(TcEvent)) : (TcState, List(TcEvent)) do
+    if s.ts_now == "" do
+      -- what has become known or closed is dropped; what has to wait is passed over
+      let left_ = List.filter(s.ts_queue, fn id -> match TcTr.find(tr, id) do
+        Some(t) -> !knows(s, id) && !closed(tr, s, t)
+        None -> false
+      end)
+      match List.find(List.filter_map(left_, fn id -> TcTr.find(tr, id)), fn t -> can_start(tr, s, t)) do
+        None -> ({ s with ts_queue: left_ }, evs)
+        Some(t) ->
+          if !List.all(t.ti_goods, fn g -> match g do (k, v) -> purse(k) >= v end) do ({ s with ts_queue: left_ }, evs)
+          -- one start a step: the purse handed in does not know what this one takes
+          else study(tr, { s with ts_now: t.ti_id, ts_done: 0.0, ts_queue: List.filter(left_, fn w -> w != t.ti_id) }, t, left, price, List.append(evs, [TcStarted(t.ti_id, t.ti_goods)])) end
       end
     else
       match TcTr.find(tr, s.ts_now) do
         None -> ({ s with ts_now: "", ts_done: 0.0 }, evs)
         Some(t) -> study(tr, s, t, left, price, evs)
       end
-    end end
+    end
   end
   pfn study(tr : StrataTech.Tree.TcTree, s : TcState, t : StrataTech.Tree.TcItem, left : Float, price : StrataTech.Tree.TcItem -> Float, evs : List(TcEvent)) : (TcState, List(TcEvent)) do
     let want = price(t)
