@@ -1,0 +1,195 @@
+-- Trials — battles of army against army with no war about them, to see that
+-- the rules of fighting are fair: that plans beat numbers, that every kind
+-- has something it fears, and that no people wins more than its share.
+mod Leviathan.Trials do
+  needs IO.Console
+
+  alias StrataArmy.Field as TrA
+  alias StrataArmy.Kind as TrK
+  alias StrataLand.Ways as TrW
+  alias Leviathan.Rules as TrR
+  alias Leviathan.Drills as TrD
+  alias Leviathan.General as TrG
+  alias Leviathan.Culture as TrC
+
+  -- how a trial ended: the side that won (-1 neither), the seconds it took, the part of each side's men left alive, and the seconds until the first blow hand to hand and the first rout
+  type TrEnd = { te_won : Int, te_time : Float, te_left : (Float, Float), te_met : Float, te_broke : Float }
+
+  doc "Flat open land, 256 m on a side, or [high] to shape it: voxels above the plain at (x, z) metres."
+  fn ground(high : Float -> Float -> Float needs c) : StrataLand.Ways.LdWays needs c do
+    let n = 512
+    let a = List.fold_left(List.range(0, n * n), NativeArray.make_int(n * n, 20), fn (m, i) -> match float_to_int(high(int_to_float(i % n - n / 2) *. 0.5, int_to_float(i / n - n / 2) *. 0.5)) do h -> if h == 0 do m else NativeArray.set_int(m, i, 20 + h) end end)
+    TrW.make({ gd_n: n, gd_scale: 0.5, gd_sea: 16, gd_seed: 1, gd_limit: 60, gd_made: a, gd_h: a, gd_skin: NativeArray.make_int(n * n, 0), gd_deck: NativeArray.make_int(n * n, 0), gd_sites: Nil })
+  end
+  doc "The flat ground."
+  fn plain() : StrataLand.Ways.LdWays do ground(fn (_, _) -> 0.0) end
+
+  doc "An army of (kind, how many villagers' worth) for a side, of people [breed], drawn up in the battle line (or abreast, if [loose]) 55 m from the middle, a little out of true by [seed]."
+  fn army(f : StrataArmy.Field.ArField, side : Int, breed : Int, them : List((Int, Int)), seed : Int, loose : Bool) : StrataArmy.Field.ArField do
+    let way = if side == 0 do 1.0 else -1.0 end
+    let yaw = if side == 0 do 0.0 else 3.1415927 end
+    let roll = fn i -> Strata.Seed.unit(Strata.Seed.cell(seed, 17, side, i, 0)) -. 0.5
+    let f1 = Tuple.first(List.fold_left(them, (f, 0), fn (acc, e) -> match (acc, e) do ((a, i), (k, files)) ->
+      let b = a.af_next
+      (TrA.bred(TrA.raise_band(a, 300000 + side * 100000 + i * 100, files * TrR.file(k), k, side, int_to_float(i * 24 - List.length(them) * 12) *. way +. roll(i) *. 5.0, 0.0 -. way *. 70.0, yaw, -1), [b], breed), i + 1) end))
+    let ids = List.map(TrA.bands_of(f1, side), fn b -> b.ab_id)
+    -- put straight into their places, not marched
+    List.fold_left(TrD.stands(f1, ids, Nil, if loose do 0 else 1 end, roll(50) *. 14.0, 0.0 -. way *. (55.0 +. roll(51) *. 6.0), yaw, if loose do 70.0 else 0.0 end), f1, fn (a, s) -> moved(a, s))
+  end
+  pfn moved(f : StrataArmy.Field.ArField, s : StrataCommand.Array.CmStand) : StrataArmy.Field.ArField do
+    let places = TrD.men_at(f, s)
+    { f with af_bands: List.map(f.af_bands, fn b -> if b.ab_id == s.ms_id do { b with ab_x: s.ms_x, ab_z: s.ms_z, ab_yaw: s.ms_yaw, ab_face: s.ms_yaw, ab_post: (s.ms_x, s.ms_z), ab_mx: s.ms_x, ab_mz: s.ms_z } else b end),
+      af_units: List.map(f.af_units, fn u -> if u.au_band != s.ms_id do u else match List.nth_opt(places, u.au_slot) do
+        Some((x, z)) -> { u with au_x: x, au_z: z, au_was_x: x, au_was_z: z }
+        None -> u
+      end end) }
+  end
+  doc "What an army costs: its goods, and thirty for each villager."
+  fn price(them : List((Int, Int))) : Float do
+    List.fold_left(them, 0.0, fn (s, e) -> match e do (k, files) -> s +. int_to_float(files) *. (30.0 +. List.fold_left((TrA.kind_of(TrA.field(TrR.soldiers(), 1), k)).ak_goods, 0.0, fn (m, g) -> m +. Tuple.second(g))) end)
+  end
+  doc "As many villagers' worth of one kind as [worth] buys, in full regiments with one over."
+  fn spam(k : Int, worth : Float) : List((Int, Int)) do
+    let n = Math.max_int(1, float_to_int(worth /. price([(k, 1)]) +. 0.5))
+    let each_ = Math.max_int(1, (TrA.kind_of(TrA.field(TrR.soldiers(), 1), k)).ak_body / TrR.file(k))
+    List.append(List.map(List.range(0, n / each_), fn _ -> (k, each_)), if n % each_ > 0 do [(k, n % each_)] else Nil end)
+  end
+
+  doc "Two armies fought out: [a] leads side 0 and [b] side 1. A side with nobody left standing firm has lost. Eight minutes at most."
+  fn fight(f0 : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, a : Leviathan.General.GnStyle, b : Leviathan.General.GnStyle, suits : StrataArmy.Kind.ArKind -> StrataArmy.Field.ArBand -> StrataArmy.Kind.ArKind, good : (Float, Float) -> Float) : TrEnd do
+    let scene = { sn_marks: Nil, sn_auras: Nil, sn_havens: [(0, 0.0, -115.0), (1, 0.0, 115.0)] }
+    let men = (List.length(TrA.of_side(f0, 0)), List.length(TrA.of_side(f0, 1)))
+    go(f0, w, a, b, suits, good, scene, men, 0, -1.0, -1.0)
+  end
+  pfn go(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, a : Leviathan.General.GnStyle, b : Leviathan.General.GnStyle, suits : StrataArmy.Kind.ArKind -> StrataArmy.Field.ArBand -> StrataArmy.Kind.ArKind, good : (Float, Float) -> Float, scene : StrataArmy.Field.ArScene, men : (Int, Int), n : Int, met : Float, broke : Float) : TrEnd do
+    let stands = fn side -> List.any(f.af_bands, fn o -> o.ab_side == side && o.ab_mood < 3)
+    let now_ = int_to_float(n) *. 0.1
+    if !stands(0) || !stands(1) || n >= 4800 do
+      let left = fn (side, had) -> int_to_float(List.length(TrA.of_side(f, side))) /. int_to_float(Math.max_int(1, had))
+      { te_won: if n >= 4800 do -1 else if stands(0) do 0 else 1 end end, te_time: now_, te_left: (left(0, Tuple.first(men)), left(1, Tuple.second(men))), te_met: met, te_broke: broke }
+    else
+      let f1 = if n % 20 != 0 do f else TrG.lead(TrG.lead(f, w, TrA.bands_of(f, 0), TrA.bands_of(f, 1), a, good), w, TrA.bands_of(f, 1), TrA.bands_of(f, 0), b, good) end
+      match TrA.step_suited(f1, w, scene, fn (p, q) -> p != q, suits, 0.1) do (f2, _) ->
+        go(f2, w, a, b, suits, good, scene, men, n + 1,
+          if met < 0.0 && List.any(f2.af_bands, fn o -> o.ab_busy * 4 > o.ab_men && (TrA.kind_of(f2, o.ab_kind)).ak_shot <= 0.0) do now_ else met end,
+          if broke < 0.0 && List.any(f2.af_bands, fn o -> o.ab_mood == 3) do now_ else broke end)
+      end
+    end
+  end
+  doc "A people's ways on open ground."
+  fn bred() : StrataArmy.Kind.ArKind -> StrataArmy.Field.ArBand -> StrataArmy.Kind.ArKind do fn (k, b) -> TrC.fitted(k, b.ab_kind, b.ab_breed, 0.0, 0.0, 0.0, 0.0) end
+  doc "Nowhere better than anywhere else."
+  fn level() : (Float, Float) -> Float do fn _ -> 0.0 end
+
+  -- one regiment against another that stands and waits, met from a side: 0 in front, 1 on the flank, 2 in the rear. The time it held, and the part left of each
+  doc "Regiment (kind, villagers) sent at another that stands in formation [form], from the front (0), the flank (1) or the rear (2), 30 m off."
+  fn sent_at(one : (Int, Int), other : (Int, Int), form : Int, from : Int) : TrEnd do
+    match (one, other) do ((k, n), (l, m)) ->
+      let f0 = TrA.raise_band(TrA.raise_band(TrA.field(TrR.soldiers(), 7), 1, n * TrR.file(k), k, 0, 0.0, -30.0, 0.0, -1), 1001, m * TrR.file(l), l, 1, 0.0, 0.0, if from == 0 do 3.1415927 else if from == 1 do 1.5707963 else 0.0 end end, -1)
+      let wedge = TrR.mounted(k)
+      let f1 = TrA.formed(TrA.formed(TrA.stance(f0, [500001], 0), [500001], form), [500000], if wedge do 3 else 0 end)
+      alone(settled(f1, 30), plain(), { sn_marks: Nil, sn_auras: Nil, sn_havens: [(0, 0.0, -115.0), (1, 0.0, 115.0)] }, (n * TrR.file(k), m * TrR.file(l)), 0)
+    end
+  end
+  pfn settled(f : StrataArmy.Field.ArField, n : Int) : StrataArmy.Field.ArField do
+    if n <= 0 do TrA.attack(f, [500000], 500001, false) else settled(Tuple.first(TrA.step(f, plain(), Nil, fn (_, _) -> false, 0.1)), n - 1) end
+  end
+  pfn alone(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, scene : StrataArmy.Field.ArScene, men : (Int, Int), n : Int) : TrEnd do
+    let stands = fn side -> List.any(f.af_bands, fn o -> o.ab_side == side && o.ab_mood < 3)
+    if !stands(0) || !stands(1) || n >= 2400 do
+      let left = fn (side, had) -> int_to_float(List.length(TrA.of_side(f, side))) /. int_to_float(Math.max_int(1, had))
+      { te_won: if n >= 2400 do -1 else if stands(0) do 0 else 1 end end, te_time: int_to_float(n) *. 0.1, te_left: (left(0, Tuple.first(men)), left(1, Tuple.second(men))), te_met: 0.0, te_broke: 0.0 }
+    else alone(Tuple.first(TrA.step_suited(f, w, scene, fn (p, q) -> p != q, fn (k, _) -> k, 0.1)), w, scene, men, n + 1) end
+  end
+
+  doc "A mixed army of an age (0 Stone to 3 Powder)."
+  fn mixed(age : Int) : List((Int, Int)) do
+    if age == 0 do [(0, 3), (0, 3), (0, 3), (1, 3), (15, 3), (1, 3)]
+    else if age == 1 do [(2, 3), (17, 3), (2, 3), (0, 3), (1, 3), (1, 3), (3, 3), (3, 3), (16, 1)]
+    else if age == 2 do [(18, 3), (4, 3), (18, 3), (4, 3), (19, 3), (1, 3), (20, 3), (3, 3), (16, 1)]
+    else [(18, 3), (4, 3), (18, 3), (6, 3), (6, 3), (19, 3), (20, 3), (21, 3), (7, 2), (16, 1)] end end end
+  end
+  doc "The common kinds an age can raise, and no people's own."
+  fn common(age : Int) : List(Int) do List.append([0, 1, 15], List.append(if age >= 1 do [2, 3, 17] else Nil end, List.append(if age >= 2 do [4, 5, 18, 19, 20] else Nil end, if age >= 3 do [6, 7, 21] else Nil end))) end
+
+  doc "How often side 0 wins over seeds 1 to [n], the sides changing ends by turns; a battle that runs out of time counts half. And the mean seconds to the end."
+  fn score(n : Int, one : (Int, List((Int, Int)), Leviathan.General.GnStyle, Bool), other : (Int, List((Int, Int)), Leviathan.General.GnStyle, Bool)) : (Float, Float) do
+    let w = plain()
+    match (one, other) do ((b0, a0, s0, l0), (b1, a1, s1, l1)) ->
+      match List.fold_left(List.range(1, n + 1), (0.0, 0.0), fn (acc, seed) -> match acc do (won, time) ->
+        let odd = seed % 2 == 1
+        let f = TrA.field(TrR.soldiers(), seed)
+        let e = if odd do fight(army(army(f, 0, b0, a0, seed, l0), 1, b1, a1, seed, l1), w, s0, s1, bred(), level()) else fight(army(army(f, 0, b1, a1, seed, l1), 1, b0, a0, seed, l0), w, s1, s0, bred(), level()) end
+        (won +. (if e.te_won < 0 do 0.5 else if (e.te_won == 0) == odd do 1.0 else 0.0 end end), time +. e.te_time) end) do
+        (won, time) -> (won /. int_to_float(n), time /. int_to_float(n))
+      end
+    end
+  end
+
+  pfn tenth(f : Float) : String do int_to_string(float_to_int(f)) ++ "." ++ int_to_string(float_to_int((f -. Math.floor(f)) *. 10.0)) end
+  pfn pct(f : Float) : String do int_to_string(float_to_int(f *. 100.0 +. 0.5)) ++ "%" end
+  pfn told(name : String, e : TrEnd) : Unit needs IO.Console do
+    println(name ++ ": " ++ (if e.te_won == 0 do "won" else if e.te_won == 1 do "lost" else "undecided" end end) ++ " in " ++ tenth(e.te_time) ++ " s; left " ++ pct(Tuple.first(e.te_left)) ++ " and " ++ pct(Tuple.second(e.te_left)))
+  end
+  pfn name_of(k : Int) : String do (TrA.kind_of(TrA.field(TrR.soldiers(), 1), k)).ak_name end
+
+  doc "Every trial, told in lines: [what] 0 all, 1 one against one, 2 plans, 3 spam, 4 peoples, 5 the length of a battle."
+  fn all(what : Int, n : Int) : Unit needs IO.Console do
+    if what == 0 || what == 1 do duels() else () end
+    if what == 0 || what == 2 do plans(n) else () end
+    if what == 0 || what == 3 do spams(n) else () end
+    if what == 0 || what == 4 do contest(n) else () end
+    if what == 0 || what == 5 do phases(n) else () end
+  end
+  pfn duels() : Unit needs IO.Console do
+    told("axes at swords in front", sent_at((17, 3), (4, 3), 0, 0))
+    told("axes at swords on the flank", sent_at((17, 3), (4, 3), 0, 1))
+    told("axes at swords in the rear", sent_at((17, 3), (4, 3), 0, 2))
+    told("swords at swords in front", sent_at((4, 3), (4, 3), 0, 0))
+    told("swords at swords on the flank", sent_at((4, 3), (4, 3), 0, 1))
+    told("swords at swords in the rear", sent_at((4, 3), (4, 3), 0, 2))
+    told("horse at clubs in front", sent_at((3, 3), (0, 3), 0, 0))
+    told("horse at clubs in the rear", sent_at((3, 3), (0, 3), 0, 2))
+    told("horse at spears in line", sent_at((3, 3), (2, 3), 0, 0))
+    told("horse at spears in square", sent_at((3, 3), (2, 3), 2, 1))
+    told("horse at spears in the rear", sent_at((3, 3), (2, 3), 0, 2))
+    told("horse at loose archers", sent_at((3, 3), (1, 3), 4, 0))
+    told("cataphracts at swords in front", sent_at((20, 3), (4, 3), 0, 0))
+    told("cataphracts at pikes in front", sent_at((20, 3), (18, 3), 0, 0))
+    told("cataphracts at pikes in the rear", sent_at((20, 3), (18, 3), 0, 2))
+    told("cataphracts at loose crossbows", sent_at((20, 3), (19, 3), 4, 0))
+  end
+  pfn plans(n : Int) : Unit needs IO.Console do
+    List.each(List.range(0, 4), fn age -> match score(n, (0, mixed(age), TrG.whole(), false), (0, mixed(age), TrG.lump(), true)) do
+      (p, t) -> println("age " ++ int_to_string(age) ++ ", line and wing against a lump: " ++ pct(p) ++ ", " ++ tenth(t) ++ " s") end)
+    List.each(List.range(1, 4), fn age -> match score(n, (0, mixed(age), TrG.whole(), false), (0, mixed(age), { TrG.whole() with gn_flank: false, gn_reserve: false }, false)) do
+      (p, t) -> println("age " ++ int_to_string(age) ++ ", with flank and reserve against a plain line: " ++ pct(p) ++ ", " ++ tenth(t) ++ " s") end)
+  end
+  pfn spams(n : Int) : Unit needs IO.Console do
+    List.each(List.range(0, 4), fn age -> List.each(common(age), fn k -> match score(n, (0, mixed(age), TrG.whole(), false), (0, spam(k, price(mixed(age))), TrG.whole(), false)) do
+      (p, t) -> println("age " ++ int_to_string(age) ++ ", mixed against all " ++ name_of(k) ++ ": " ++ pct(p) ++ ", " ++ tenth(t) ++ " s") end))
+  end
+  pfn contest(n : Int) : Unit needs IO.Console do
+    List.each(List.range(1, 4), fn age ->
+      let armies = List.map(List.range(0, 4), fn p -> TrC.host(p, age))
+      let cost = price(mixed(age))
+      List.each(List.range(0, 4), fn p ->
+        let rs = List.map(List.filter(List.range(0, 4), fn q -> q != p), fn q -> Tuple.first(score(n, (p, fair(nth(armies, p), cost), TrG.whole(), false), (q, fair(nth(armies, q), cost), TrG.whole(), false))))
+        println("age " ++ int_to_string(age) ++ ", " ++ (TrC.people(p)).cu_name ++ " against the rest: " ++ String.join(List.map(rs, pct), " ") ++ ", all " ++ pct(List.fold_left(rs, 0.0, fn (a, b) -> a +. b) /. 3.0))))
+  end
+  pfn nth(xs : List(List((Int, Int))), i : Int) : List((Int, Int)) do List.nth_opt(xs, i) |> Option.unwrap_or(Nil) end
+  -- the last regiments cut down until it costs no more than [worth], or a file added to the first
+  pfn fair(them : List((Int, Int)), worth : Float) : List((Int, Int)) do
+    if price(them) <= worth *. 1.03 do them
+    else match List.reverse(them) do
+      Nil -> Nil
+      Cons((k, n), rest) -> fair(if n > 1 do List.reverse(Cons((k, n - 1), rest)) else List.reverse(rest) end, worth)
+    end end
+  end
+  pfn phases(n : Int) : Unit needs IO.Console do
+    let w = plain()
+    List.each(List.range(0, 4), fn age -> List.each(List.range(1, n + 1), fn seed ->
+      let e = fight(army(army(TrA.field(TrR.soldiers(), seed), 0, 0, mixed(age), seed, false), 1, 0, mixed(age), seed + 50, false), w, TrG.whole(), TrG.whole(), bred(), level())
+      println("age " ++ int_to_string(age) ++ " seed " ++ int_to_string(seed) ++ ": met at " ++ tenth(e.te_met) ++ " s, first rout at " ++ tenth(e.te_broke) ++ " s, over at " ++ tenth(e.te_time) ++ " s; left " ++ pct(Tuple.first(e.te_left)) ++ " and " ++ pct(Tuple.second(e.te_left)))))
+  end
+end

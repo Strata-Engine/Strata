@@ -1,0 +1,221 @@
+-- General — how an army is fought, once it has met another: by a rival god,
+-- and by both sides of the trials (Leviathan.Trials).
+--
+-- It gives the orders a player can give, every two seconds, and keeps no
+-- notes: what it does next it reads from where everyone stands. First it
+-- forms up out of reach. When most are in their places the line goes in,
+-- each regiment at the one across from it, while the riders go round the
+-- side. A part is held back, and sent where the fight is in the balance.
+mod Leviathan.General do
+
+  alias StrataArmy.Field as GnA
+  alias StrataLand.Ways as GnW
+  alias Leviathan.Drills as GnD
+  alias Leviathan.Rules as GnR
+
+  -- gn_plan: the army formation to form up in, or 0 to choose by who is met. gn_lump: no plan at all, everyone straight at the middle of them.
+  -- gn_flank: riders and the like go round. gn_reserve: a part is held back. gn_hold: let them come
+  type GnStyle = { gn_plan : Int, gn_lump : Bool, gn_flank : Bool, gn_reserve : Bool, gn_hold : Bool }
+
+  doc "All there is to it: forms up, flanks, and keeps a reserve."
+  fn whole() : GnStyle do { gn_plan: 0, gn_lump: false, gn_flank: true, gn_reserve: true, gn_hold: false } end
+  doc "Everyone at them at once."
+  fn lump() : GnStyle do { gn_plan: 0, gn_lump: true, gn_flank: false, gn_reserve: false, gn_hold: false } end
+  doc "How a god of a nature likes to fight: the warlike go in with all they have, the devout hold a reserve and let the enemy come, the learned do everything by the book."
+  fn of_nature(n : Int) : GnStyle do
+    if n == 0 do { whole() with gn_reserve: false } else if n == 1 do { whole() with gn_hold: true } else whole() end end
+  end
+
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  pfn ids(bs : List(StrataArmy.Field.ArBand)) : List(Int) do List.map(bs, fn b -> b.ab_id) end
+  doc "The first role of a regiment (Leviathan.Drills)."
+  fn role(b : StrataArmy.Field.ArBand) : Int do List.head_opt(GnD.roles(b.ab_kind)) |> Option.unwrap_or(0) end
+  doc "What regiments are worth in villagers."
+  fn total(bs : List(StrataArmy.Field.ArBand)) : Float do List.fold_left(bs, 0.0, fn (s, b) -> s +. int_to_float(b.ab_men) *. GnR.share(b.ab_kind)) end
+  doc "What they are worth in a fight now: shaken and weary men count for less."
+  fn might(bs : List(StrataArmy.Field.ArBand)) : Float do List.fold_left(bs, 0.0, fn (s, b) -> s +. int_to_float(b.ab_men) *. GnR.share(b.ab_kind) *. (0.4 +. 0.006 *. b.ab_nerve) *. (1.0 -. 0.25 *. b.ab_tired)) end
+  doc "The middle of some regiments' men."
+  fn middle(bs : List(StrataArmy.Field.ArBand)) : (Float, Float) do
+    match List.fold_left(bs, (0.0, 0.0), fn (a, b) -> match a do (x, z) -> (x +. b.ab_mx, z +. b.ab_mz) end) do
+      (x, z) -> match Math.max_float(1.0, int_to_float(List.length(bs))) do n -> (x /. n, z /. n) end
+    end
+  end
+  pfn post_off(b : StrataArmy.Field.ArBand, x : Float, z : Float) : Float do match b.ab_post do (px, pz) -> hypot(px -. x, pz -. z) end end
+  pfn apart(a : StrataArmy.Field.ArBand, b : StrataArmy.Field.ArBand) : Float do hypot(a.ab_mx -. b.ab_mx, a.ab_mz -. b.ab_mz) end
+  pfn least(bs : List(StrataArmy.Field.ArBand), f : StrataArmy.Field.ArBand -> Float) : Option(StrataArmy.Field.ArBand) do
+    List.fold_left(bs, None, fn (m, b) -> match m do
+      None -> Some(b)
+      Some(o) -> if f(b) < f(o) do Some(b) else m end
+    end)
+  end
+
+  doc "The army formation for meeting [them]: against riders a hedge; with riders or breakers to spare the horns; with more bows than foot the bows forward."
+  fn plan_for(us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand)) : Int do
+    let part = fn (bs, want) -> total(List.filter(bs, fn b -> List.member(want, role(b)))) /. Math.max_float(1.0, total(bs))
+    if part(them, [3]) > 0.35 && part(us, [1]) > 0.15 do 4
+    else if part(us, [2, 5]) > 0.55 do 2
+    else if List.length(List.filter(us, fn b -> role(b) == 8)) >= 2 && List.any(us, fn b -> role(b) <= 1) do 3
+    else 1 end end end
+  end
+
+  doc "The next orders for the regiments [us] of one side against [them]. Broken ones are left alone. [good] says how good a place is to stand on, for choosing where to form up; higher is better."
+  fn lead(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us0 : List(StrataArmy.Field.ArBand), them0 : List(StrataArmy.Field.ArBand), style : GnStyle, good : (Float, Float) -> Float needs c) : StrataArmy.Field.ArField needs c do
+    let us = List.filter(us0, fn b -> b.ab_mood < 3)
+    let them = List.filter(them0, fn b -> b.ab_mood < 3)
+    if List.is_empty(us) || List.is_empty(them) do f
+    else if style.gn_lump do lumped(f, w, us, them)
+    else
+      let gap = List.fold_left(us, 1000.0, fn (m, b) -> List.fold_left(them, m, fn (n, o) -> Math.min_float(n, apart(b, o))))
+      let met = List.any(us, fn b -> GnA.fighting(b) && b.ab_near < 26.0)
+      if gap > 58.0 && !met do formed_up(f, w, us, them, style, good)
+      else if !met && gap > 30.0 && !ready(us, style) do f
+      else fought(f, w, us, them, style, met) end end
+    end end
+  end
+  -- all of them at the middle of the enemy, and at the next middle when that is done
+  pfn lumped(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand)) : StrataArmy.Field.ArField do
+    match List.filter(us, fn b -> GnA.idle(b)) do
+      Nil -> f
+      bs -> match middle(them) do (x, z) -> GnA.march(f, w, List.map(bs, fn b -> GnA.post(b.ab_id, x, z, GnA.any_way(), 0)), true, false, false) end
+    end
+  end
+  -- are most of them in their places?
+  pfn ready(us : List(StrataArmy.Field.ArBand), style : GnStyle) : Bool do
+    List.length(List.filter(us, fn b -> !GnA.busy(b))) * 5 >= List.length(us) * 4
+  end
+
+  -- out of reach of them, in an army formation, on the best ground about
+  pfn formed_up(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand), style : GnStyle, good : (Float, Float) -> Float) : StrataArmy.Field.ArField do
+    match (middle(us), middle(them)) do ((mx, mz), (x, z)) ->
+      let d = Math.max_float(1.0, hypot(x -. mx, z -. mz))
+      let yaw = Math.atan2(x -. mx, z -. mz)
+      let walking = List.length(List.filter(us, fn b -> GnA.busy(b)))
+      if walking * 2 > List.length(us) do f
+      else
+        -- nearer by stages, so that the line is whole when it arrives
+        let far = Math.max_float(50.0, d -. 45.0)
+        let at = fn (back, side) -> (x -. Math.sin(yaw) *. back -. Math.cos(yaw) *. side, z -. Math.cos(yaw) *. back +. Math.sin(yaw) *. side)
+        let spots = List.flat_map([0.0, 14.0, 28.0], fn b -> List.map([0.0, 18.0, -18.0], fn s -> (at(far +. b, s), b +. Math.abs(s) *. 0.5)))
+        let here = style.gn_hold && List.all(us, fn b -> !GnA.busy(b)) && d < 130.0
+        if here do f
+        else match List.fold_left(spots, None, fn (m, s) -> match s do (p, cost) -> match good(p) -. cost *. 0.06 do v -> match m do
+          None -> Some((p, v))
+          Some((_, u)) -> if v > u do Some((p, v)) else m end
+        end end end) do
+          Some(((px, pz), _)) -> GnD.send(GnA.running(f, ids(us), false), w, drawn(f, us, them, style, px, pz, yaw), true, false)
+          None -> f
+        end end
+      end
+    end
+  end
+  pfn drawn(f : StrataArmy.Field.ArField, us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand), style : GnStyle, x : Float, z : Float, yaw : Float) : List(StrataCommand.Array.CmStand) do
+    GnD.stands(f, ids(us), Nil, if style.gn_plan > 0 do style.gn_plan else plan_for(us, them) end, x, z, yaw, 0.0)
+  end
+
+  -- held back: one regiment in four of the foot, the one furthest from them, while it has not been needed
+  pfn reserve(us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand), style : GnStyle) : List(Int) do
+    let foot = List.filter(us, fn b -> List.member([0, 1, 8], role(b)))
+    if !style.gn_reserve || List.length(foot) < 3 do Nil
+    else
+      let far = fn b -> List.fold_left(them, 1000.0, fn (m, o) -> Math.min_float(m, apart(b, o)))
+      List.take(ids(List.sort_by(foot, fn (a, b) -> match (far(a), far(b)) do (p, q) -> p > q || p == q && a.ab_id < b.ab_id end)), List.length(foot) / 4 + 1)
+    end
+  end
+  -- has the fight come to where a fresh regiment decides it: one of ours about to go, or one of theirs?
+  pfn crisis(us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand)) : Bool do
+    List.any(us, fn b -> GnA.fighting(b) && (b.ab_mood >= 1 || GnA.flanked(b))) || List.any(them, fn b -> b.ab_mood >= 2)
+  end
+
+  pfn fought(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand), style : GnStyle, met : Bool) : StrataArmy.Field.ArField do
+    match (middle(us), middle(them)) do ((mx, mz), (x, z)) ->
+      let yaw = Math.atan2(x -. mx, z -. mz)
+      let back = if met && crisis(us, them) do Nil else reserve(us, them, style) end
+      let waits = style.gn_hold && !met
+      List.fold_left(us, f, fn (a, b) ->
+        let r = role(b)
+        -- at one that still stands, hand to hand or in reach: let it be
+        let set = match List.find(them, fn o -> o.ab_id == b.ab_foe) do
+          Some(o) -> b.ab_busy > 0 || apart(b, o) < 40.0 && GnA.busy(b)
+          None -> false
+        end
+        if set || b.ab_wheel > 0.0 || b.ab_back || !List.is_empty(b.ab_later) || r == 6 do led_on(a, w, b, us, r)
+        else if r == 3 || r == 8 && style.gn_flank && List.length(us) > 3 && on_wing(b, us, yaw) do (if style.gn_flank do (if waits && r == 8 do a else round(a, w, b, them, x, z, yaw) end) else straight(a, b, them, us) end)
+        else if List.member(back, b.ab_id) do squared(a, b, them)
+        else if waits && r != 2 && r != 5 && r != 4 do squared(a, b, them)
+        else straight(a, b, them, us) end end end end)
+    end
+  end
+  -- a leader keeps behind the middle of the foot, not in it
+  pfn led_on(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, b : StrataArmy.Field.ArBand, us : List(StrataArmy.Field.ArBand), r : Int) : StrataArmy.Field.ArField do
+    if r != 6 do f
+    else match List.filter(us, fn o -> role(o) != 6 && role(o) != 3 && GnA.fighting(o)) do
+      Nil -> f
+      line -> match middle(line) do (x, z) ->
+        let yaw = Option.map(List.head_opt(line), fn o -> o.ab_yaw) |> Option.unwrap_or(0.0)
+        let px = x -. 9.0 *. Math.sin(yaw)
+        let pz = z -. 9.0 *. Math.cos(yaw)
+        if post_off(b, px, pz) < 10.0 do f else GnA.march(f, w, [GnA.post(b.ab_id, px, pz, yaw, 0)], false, false, false) end
+      end
+    end end
+  end
+  -- points who wait turn a square to riders who are close, and a line to everyone else
+  pfn squared(f : StrataArmy.Field.ArField, b : StrataArmy.Field.ArBand, them : List(StrataArmy.Field.ArBand)) : StrataArmy.Field.ArField do
+    if role(b) != 1 do f
+    else
+      let riders = List.any(them, fn o -> GnR.mounted(o.ab_kind) && apart(b, o) < 45.0)
+      let foot = List.any(them, fn o -> !GnR.mounted(o.ab_kind) && apart(b, o) < 30.0)
+      GnA.formed(f, [b.ab_id], if riders && !foot do 2 else 0 end)
+    end
+  end
+  -- is it at an end of the army?
+  pfn on_wing(b : StrataArmy.Field.ArBand, us : List(StrataArmy.Field.ArBand), yaw : Float) : Bool do
+    let across = fn o -> o.ab_mz *. Math.sin(yaw) -. o.ab_mx *. Math.cos(yaw)
+    let others = List.filter(us, fn o -> o.ab_id != b.ab_id && role(o) != 3)
+    List.all(others, fn o -> across(o) < across(b)) || List.all(others, fn o -> across(o) > across(b))
+  end
+
+  -- at the one across from it; one a friend already holds is worth joining, and one whose kind it was made to fight is worth a walk
+  pfn straight(f : StrataArmy.Field.ArField, b : StrataArmy.Field.ArBand, them : List(StrataArmy.Field.ArBand), us : List(StrataArmy.Field.ArBand)) : StrataArmy.Field.ArField do
+    let k = GnA.kind_of(f, b.ab_kind)
+    let shoots = k.ak_shot > 0.0
+    let cost = fn o ->
+      let t = GnA.kind_of(f, o.ab_kind)
+      let at_it = List.length(List.filter(us, fn u -> u.ab_id != b.ab_id && u.ab_foe == o.ab_id))
+      apart(b, o) -. (StrataArmy.Kind.factor(k, t.ak_tags) -. 1.0) *. 14.0 +. (StrataArmy.Kind.factor(t, k.ak_tags) -. 1.0) *. (if shoots do 0.0 else 7.0 end)
+        +. (if shoots do 0.0 else if at_it == 1 do -3.0 else if at_it > 1 do 14.0 else 0.0 end end end)
+    match least(them, cost) do
+      Some(o) -> if b.ab_foe == o.ab_id do f else GnA.attack(formed_for(f, b, o), [b.ab_id], o.ab_id, false) end
+      None -> f
+    end
+  end
+  -- a wedge for a charge, a line for the rest; those who throw and bear no shield loose
+  pfn formed_for(f : StrataArmy.Field.ArField, b : StrataArmy.Field.ArBand, o : StrataArmy.Field.ArBand) : StrataArmy.Field.ArField do
+    let r = role(b)
+    let points = (GnA.kind_of(f, o.ab_kind)).ak_brace > 0.0
+    GnA.formed(f, [b.ab_id], if (r == 3 || r == 8) && !points do 3 else if r == 5 do 4 else 0 end end)
+  end
+  -- round the side it is on, out of their sight for as long as may be, then in from behind: shooters and engines first, then those a friend holds, never points from the front
+  pfn round(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, b : StrataArmy.Field.ArBand, them : List(StrataArmy.Field.ArBand), x : Float, z : Float, yaw : Float) : StrataArmy.Field.ArField do
+    let soft = fn o -> apart(b, o) +. (if List.member([2, 4, 5, 7], role(o)) do -25.0 else if role(o) == 1 do 45.0 else if GnR.mounted(o.ab_kind) do 0.0 else if GnA.fighting(o) do 5.0 else 40.0 end end end end)
+    match least(them, soft) do
+      None -> f
+      Some(o) ->
+        -- behind it already, or near enough that going round would show a flank
+        let ahead = ((b.ab_mx -. o.ab_mx) *. Math.sin(o.ab_yaw) +. (b.ab_mz -. o.ab_mz) *. Math.cos(o.ab_yaw)) /. Math.max_float(0.5, apart(b, o))
+        let f1 = formed_for(f, b, o)
+        if apart(b, o) < 24.0 || ahead < 0.35 || List.member([2, 4, 5, 7], role(o)) && apart(b, o) < 40.0 do GnA.attack(f1, [b.ab_id], o.ab_id, false)
+        else
+          -- across is to the right of the way they face
+          let across = (b.ab_mz -. z) *. Math.sin(yaw) -. (b.ab_mx -. x) *. Math.cos(yaw)
+          let wide = List.fold_left(them, 0.0, fn (m, u) -> Math.max_float(m, Math.abs((u.ab_mz -. z) *. Math.sin(yaw) -. (u.ab_mx -. x) *. Math.cos(yaw)))) +. 26.0
+          let turn = if across >= 0.0 do wide else 0.0 -. wide end
+          let wx = x -. turn *. Math.cos(yaw) +. 10.0 *. Math.sin(yaw)
+          let wz = z +. turn *. Math.sin(yaw) +. 10.0 *. Math.cos(yaw)
+          match GnW.stand_near(w, GnW.walker(), wx, wz, 9.0) do
+            Some((sx, sz)) -> GnA.attack(GnA.march(GnA.running(f1, [b.ab_id], false), w, [GnA.post(b.ab_id, sx, sz, GnA.any_way(), 0)], false, false, false), [b.ab_id], o.ab_id, true)
+            None -> GnA.attack(f1, [b.ab_id], o.ab_id, false)
+          end
+        end
+    end
+  end
+end
