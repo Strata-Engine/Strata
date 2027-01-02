@@ -1,0 +1,103 @@
+-- Arenas — places for battles, made while an island is made.
+--
+-- Most pairs of neighbouring sites get one, about half way between them:
+-- room for two armies to draw up, and something on it worth holding. There
+-- are four sorts, and each asks for another plan:
+--   0 a plain with a knoll at one side of it
+--   1 a pass, a gap between two hills
+--   2 a long low ridge across the way
+--   3 a hollow, with high ground on both banks
+-- A river may still be cut through one later, and then it is fought for at
+-- its fords.
+mod StrataLand.Arenas do
+
+  doc "How far an arena reaches, in metres."
+  fn reach() : Float do 38.0 end
+  doc "The sorts' names."
+  fn name(k : Int) : String do List.nth_opt(["knoll", "pass", "ridge", "hollow"], k) |> Option.unwrap_or("plain") end
+
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  pfn smooth(t : Float) : Float do match Math.max_float(0.0, Math.min_float(1.0, t)) do u -> u *. u *. (3.0 -. 2.0 *. u) end end
+  pfn held(n : Int, i : Int) : Int do Math.max_int(0, Math.min_int(n - 1, i + n / 2)) end
+  pfn at(f : NativeFloatArr, n : Int, scale : Float, x : Float, z : Float) : Float do
+    NativeArray.get_float(f, held(n, float_to_int(Math.floor(z /. scale))) * n + held(n, float_to_int(Math.floor(x /. scale))))
+  end
+  -- heights on three rings about a place
+  pfn round_(f : NativeFloatArr, n : Int, scale : Float, x : Float, z : Float) : List(Float) do
+    List.map(List.range(0, 36), fn i ->
+      let r = reach() *. int_to_float(i / 12 + 1) /. 3.0
+      let t = int_to_float(i % 12) *. 0.5235988
+      at(f, n, scale, x +. r *. Math.cos(t), z +. r *. Math.sin(t)))
+  end
+  pfn mean(vs : List(Float)) : Float do List.fold_left(vs, 0.0, fn (a, v) -> a +. v) /. Math.max_float(1.0, int_to_float(List.length(vs))) end
+
+  doc "Up to [count] places on heights [f] (metres above the sea, [n] columns a side of [scale] metres) between [sites], at least [clear] metres from any site: (x, z, the way from one site to the other, the sort). Nearer pairs come first."
+  fn between(f : NativeFloatArr, n : Int, scale : Float, seed : Int, sites : List((Float, Float)), clear : Float, count : Int) : List((Float, Float, Float, Int)) do
+    if count <= 0 do Nil
+    else
+      let all = List.enumerate(sites)
+      let pairs = List.flat_map(all, fn q -> match q do (i, a) -> List.filter_map(all, fn q -> match q do (j, b) -> if j <= i do None else Some((i * 64 + j, a, b)) end end) end)
+      let far = fn p -> match p do (_, (ax, az), (bx, bz)) -> hypot(ax -. bx, az -. bz) end
+      let near_first = List.sort_by(pairs, fn (p, q) -> far(p) < far(q))
+      List.reverse(List.fold_left(near_first, Nil, fn (had, p) -> if List.length(had) >= count do had else match placed(f, n, scale, seed, sites, clear, had, p) do
+        Some(q) -> Cons(q, had)
+        None -> had
+      end end))
+    end
+  end
+  -- the most level of some places about the middle of the way, if any will do
+  pfn placed(f : NativeFloatArr, n : Int, scale : Float, seed : Int, sites : List((Float, Float)), clear : Float, had : List((Float, Float, Float, Int)), p : (Int, (Float, Float), (Float, Float))) : Option((Float, Float, Float, Int)) do
+    match p do (id, (ax, az), (bx, bz)) ->
+      let yaw = Math.atan2(bx -. ax, bz -. az)
+      let edge = int_to_float(n / 2) *. scale -. reach() -. 12.0
+      let spots = List.flat_map([0.0, 14.0, -14.0, 28.0, -28.0], fn on_ -> List.map([0.0, 16.0, -16.0, 32.0, -32.0, 48.0, -48.0], fn aside ->
+        ((ax +. bx) *. 0.5 +. on_ *. Math.sin(yaw) +. aside *. Math.cos(yaw), (az +. bz) *. 0.5 +. on_ *. Math.cos(yaw) -. aside *. Math.sin(yaw))))
+      let free = List.filter(spots, fn q -> match q do (x, z) -> Math.abs(x) < edge && Math.abs(z) < edge && List.all(sites, fn q -> match q do (sx, sz) -> hypot(sx -. x, sz -. z) > clear +. reach() *. 0.55 end) && List.all(had, fn q -> match q do (hx, hz, _, _) -> hypot(hx -. x, hz -. z) > reach() *. 1.9 end) end)
+      let rated = List.filter_map(free, fn q -> match q do (x, z) ->
+        let hs = round_(f, n, scale, x, z)
+        let wet = List.length(List.filter(hs, fn h -> h < 1.0))
+        let m = mean(hs)
+        if wet > 8 || m > 30.0 do None else Some((List.fold_left(hs, 0.0, fn (a, h) -> a +. Math.abs(h -. m)) +. 12.0 *. int_to_float(wet), (x, z))) end end)
+      match List.head_opt(List.sort_by(rated, fn (a, b) -> Tuple.first(a) < Tuple.first(b))) do
+        Some((_, (x, z))) -> Some((x, z, yaw, Strata.Seed.cell(seed, 409, id, 0, List.length(had)) / 64 % 4))
+        None -> None
+      end
+    end
+  end
+
+  doc "The heights with one arena made on them: brought near to one level, and its high ground raised on it. Slopes can be walked."
+  fn shape(f : NativeFloatArr, n : Int, scale : Float, p : (Float, Float, Float, Int)) : NativeFloatArr do
+    match p do (x, z, yaw, k) ->
+      let want = Math.max_float(2.5, mean(round_(f, n, scale, x, z)))
+      let c = float_to_int(reach() /. scale) + 2
+      shape_go(f, n, scale, x, z, Math.sin(yaw), Math.cos(yaw), k, want, c, 0 - c, 0 - c)
+    end
+  end
+  pfn shape_go(f : NativeFloatArr, n : Int, scale : Float, x : Float, z : Float, s : Float, c : Float, k : Int, want : Float, r : Int, i : Int, j : Int) : NativeFloatArr do
+    if j > r do f
+    else if i > r do shape_go(f, n, scale, x, z, s, c, k, want, r, 0 - r, j + 1)
+    else
+      let gx = float_to_int(Math.floor(x /. scale)) + i + n / 2
+      let gz = float_to_int(Math.floor(z /. scale)) + j + n / 2
+      let dx = int_to_float(i) *. scale
+      let dz = int_to_float(j) *. scale
+      let d = hypot(dx, dz)
+      if gx < 0 || gz < 0 || gx >= n || gz >= n || d > reach() do shape_go(f, n, scale, x, z, s, c, k, want, r, i + 1, j)
+      else
+        let old = NativeArray.get_float(f, gz * n + gx)
+        let w = smooth((reach() -. d) /. 15.0)
+        -- along the way and across it
+        let h = want +. (old -. want) *. 0.15 +. rise(k, dx *. s +. dz *. c, dx *. c -. dz *. s)
+        shape_go(NativeArray.set_float(f, gz * n + gx, old +. (h -. old) *. w), n, scale, x, z, s, c, k, want, r, i + 1, j)
+      end
+    end end
+  end
+  -- how much higher than its plain an arena is, [on_] metres along the way and [side] across
+  pfn rise(k : Int, on_ : Float, side : Float) : Float do
+    let mound = fn (a, b, r, h) -> h *. smooth(1.0 -. hypot(on_ -. a, side -. b) /. r)
+    if k == 0 do mound(0.0, 17.0, 17.0, 4.0)
+    else if k == 1 do mound(0.0, 27.0, 18.0, 6.0) +. mound(0.0, -27.0, 18.0, 6.0)
+    else if k == 2 do 3.2 *. smooth(1.0 -. Math.abs(on_) /. 12.0) *. smooth((30.0 -. Math.abs(side)) /. 10.0)
+    else 3.2 *. smooth((Math.abs(on_) -. 9.0) /. 14.0) end end end
+  end
+end

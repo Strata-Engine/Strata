@@ -1,0 +1,186 @@
+-- Fight — a battle as its commander sees it: where it is, who is in it on
+-- each side, how steady each army is as a whole, and the panels for leading
+-- it. Leviathan.Hud shows them in place of the village's while the player is
+-- at a battle, and Leviathan turns the buttons into orders.
+--
+-- Ids of its own: "fight" begins and leaves it, "follow", "slow", "picks" and
+-- a number for a part of the army, "charge" and "fall". The others are those
+-- of Leviathan.Warcard and the tray.
+mod Leviathan.Fight do
+
+  alias StrataArmy.Field as FgA
+  alias StrataArmy.Nerve as FgN
+  alias Leviathan.Faces as FgF
+  alias Leviathan.Realm as FgM
+  alias Leviathan.Rules as FgR
+  alias Leviathan.Drills as FgD
+  alias Leviathan.Warcard as FgW
+
+  -- the view as it was before, whether the view goes with the regiments picked, and whether time is slowed
+  type FgWatch = { fg_back : StrataCommand.View.CmView, fg_follow : Bool, fg_slow : Bool }
+
+  doc "How fast time goes at a battle when it is slowed."
+  fn pace() : Float do 0.35 end
+  doc "How far about its middle a battle reaches, in metres."
+  fn reach() : Float do 130.0 end
+  pfn num(n : Int) : String do int_to_string(n) end
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  pfn far(b : StrataArmy.Field.ArBand, x : Float, z : Float) : Float do hypot(b.ab_mx -. x, b.ab_mz -. z) end
+  pfn nearest(bs : List(StrataArmy.Field.ArBand), x : Float, z : Float) : Option(StrataArmy.Field.ArBand) do
+    List.fold_left(bs, None, fn (m, b) -> match m do
+      None -> Some(b)
+      Some(o) -> if far(b, x, z) < far(o, x, z) do Some(b) else m end
+    end)
+  end
+  pfn seen(r : Leviathan.Realm.Realm) : List(StrataArmy.Field.ArBand) do List.filter(r.rm_army.af_bands, fn b -> b.ab_home >= -1 && FgM.foes(r, 0, b.ab_side) && !FgA.unseen(r.rm_army, b, 0)) end
+
+  doc "The battle nearest to (x, z): its middle, and the way from the player's regiments to the enemy's. It begins when an enemy that can be seen is within 90 metres of one of them."
+  fn afoot(r : Leviathan.Realm.Realm, x : Float, z : Float) : Option((Float, Float, Float)) do
+    let them = List.filter(seen(r), fn b -> b.ab_mood < 3)
+    let near_ = List.filter_map(List.filter(FgA.bands_of(r.rm_army, 0), fn b -> b.ab_mood < 3), fn b -> match nearest(them, b.ab_mx, b.ab_mz) do
+      Some(o) -> if far(o, b.ab_mx, b.ab_mz) < 90.0 do Some((b, o)) else None end
+      None -> None
+    end)
+    List.fold_left(near_, None, fn (m, p) -> match p do (b, o) ->
+      let d = far(b, x, z)
+      match m do
+        None -> Some((d, at(b, o)))
+        Some((e, _)) -> if d < e do Some((d, at(b, o))) else m end
+      end
+    end) |> Option.map(fn m -> Tuple.second(m))
+  end
+  pfn at(b : StrataArmy.Field.ArBand, o : StrataArmy.Field.ArBand) : (Float, Float, Float) do
+    ((b.ab_mx +. o.ab_mx) *. 0.5, (b.ab_mz +. o.ab_mz) *. 0.5, Math.atan2(o.ab_mx -. b.ab_mx, o.ab_mz -. b.ab_mz))
+  end
+  doc "The player's regiments at a battle about (x, z)."
+  fn ours(r : Leviathan.Realm.Realm, x : Float, z : Float) : List(StrataArmy.Field.ArBand) do List.filter(FgA.bands_of(r.rm_army, 0), fn b -> b.ab_home >= -1 && far(b, x, z) < reach()) end
+  doc "The enemy's regiments there, those that can be seen."
+  fn theirs(r : Leviathan.Realm.Realm, x : Float, z : Float) : List(StrataArmy.Field.ArBand) do List.filter(seen(r), fn b -> far(b, x, z) < reach()) end
+  doc "How many men some regiments have."
+  fn men(bs : List(StrataArmy.Field.ArBand)) : Int do List.fold_left(bs, 0, fn (n, b) -> n + b.ab_men) end
+  doc "An army's morale, 0 to 100: its regiments' nerve, each man counting as one, and those who run as nothing."
+  fn morale(bs : List(StrataArmy.Field.ArBand)) : Float do
+    if men(bs) == 0 do 0.0 else List.fold_left(bs, 0.0, fn (s, b) -> if b.ab_mood == 3 do s else s +. b.ab_nerve *. int_to_float(b.ab_men) end) /. int_to_float(men(bs)) end
+  end
+  doc "A word for an army's morale."
+  fn word(m : Float) : String do if m >= 70.0 do "high" else if m >= 50.0 do "steady" else if m >= 32.0 do "shaken" else if m >= 16.0 do "wavering" else "broken" end end end end end
+  pfn tint(m : Float) : (Float, Float, Float, Float) do match FgW.mood_colour(if m >= 50.0 do 0 else if m >= 32.0 do 1 else 2 end end) do (a, b, c, d) -> (a *. 0.75, b *. 0.75, c *. 0.75, d) end end
+  doc "What matters most about a regiment now, in a word or two, and whether it is bad news."
+  fn plight(r : Leviathan.Realm.Realm, b : StrataArmy.Field.ArBand) : (String, Bool) do
+    let want = StrataSupply.want(FgM.pack(r, b.ab_id))
+    if b.ab_mood > 0 do (FgN.mood_name(b.ab_mood), true)
+    else if b.ab_busy > 0 && FgA.flanked(b) do ("flanked", true)
+    else if want == 4 do ("no water", true)
+    else if want == 3 do ("hungry", true)
+    else if b.ab_busy > 0 do ("fighting", false)
+    else if FgA.hidden(b) do ("hidden", false)
+    else if b.ab_tired > 0.75 do ("spent", true)
+    else if b.ab_near < 70.0 && b.ab_rise >= 3.0 do ("high ground", false)
+    else if b.ab_near < 70.0 && b.ab_rise <= -3.0 do ("downhill", true)
+    else if want > 0 do (if want == 2 do "dry" else "low food" end, false)
+    else if !List.is_empty(b.ab_way) do ("marching", false)
+    else ("ready", false) end end end end end end end end end end end
+  end
+  doc "The parts of an army that can be picked at once: all of it, the foot, those who shoot and the riders."
+  fn part(r : Leviathan.Realm.Realm, bs : List(StrataArmy.Field.ArBand), n : Int) : List(Int) do
+    let fits = fn b ->
+      let shoots = (FgA.kind_of(r.rm_army, b.ab_kind)).ak_shot > 0.0
+      let rides = FgR.mounted(b.ab_kind)
+      if n == 0 do true else if n == 1 do !shoots && !rides else if n == 2 do shoots && !rides else rides end end end
+    List.map(List.filter(bs, fn b -> b.ab_mood < 3 && fits(b)), fn b -> b.ab_id)
+  end
+
+  doc "The bar over a battle: both armies, their men and morale, how the strength is shared between them, and the view's own buttons."
+  fn top(r : Leviathan.Realm.Realm, x : Float, z : Float, w : FgWatch) : List(List(Leviathan.Faces.FcFace)) do
+    let us = ours(r, x, z)
+    let them = theirs(r, x, z)
+    let a = morale(us)
+    let b = morale(them)
+    let p = Leviathan.General.might(us)
+    let q = Leviathan.General.might(them)
+    let share = if p +. q <= 0.0 do 0.5 else p /. (p +. q) end
+    let on = fn (f, yes) -> if yes do FgF.stood(f, 1) else f end
+    let who = if List.is_empty(them) do "No enemy in sight" else "Enemy " ++ num(men(them)) ++ ": " ++ word(b) end
+    [[FgF.bar("stat-ours", "heart", "You " ++ num(men(us)) ++ ": " ++ word(a), a /. 100.0, tint(a), 236.0),
+      { FgF.bar("stat-scale", "balance", "", share, (0.16, 0.34, 0.62, 1.0), 150.0) with fc_note: num(float_to_int(share *. 100.0 +. 0.5)) ++ "%" },
+      FgF.bar("stat-theirs", "army", who, b /. 100.0, tint(b), 236.0)],
+     [FgF.key("picks0", "", "All", 52.0), FgF.key("picks1", "", "Foot", 56.0), FgF.key("picks2", "", "Shooters", 78.0), FgF.key("picks3", "", "Riders", 64.0), FgF.gap(28.0, 28.0),
+      on(FgF.key("follow", "eye", "Follow", 92.0), w.fg_follow), on(FgF.key("slow", "slow", "Slow", 82.0), w.fg_slow), FgF.key("fight", "home", "Leave", 88.0)]]
+  end
+  doc "The orders and a card for every regiment: its men, its state, and its nerve (the first bar), breath and supplies. [ids] are those picked."
+  fn bottom(r : Leviathan.Realm.Realm, x : Float, z : Float, ids : List(Int), plan : Int) : List(List(Leviathan.Faces.FcFace)) do
+    let us = List.take(ours(r, x, z), 28)
+    let cards = List.map(us, fn b ->
+      let p = FgM.pack(r, b.ab_id)
+      let (words, bad) = plight(r, b)
+      let f = FgF.troop("band" ++ num(b.ab_id), FgW.icon(b.ab_kind), num(b.ab_men), words, [(b.ab_nerve /. 100.0, FgW.mood_colour(b.ab_mood)), (1.0 -. b.ab_tired, (0.45, 0.68, 0.95, 1.0)), (Math.min_float(p.su_food, p.su_water), (0.86, 0.66, 0.30, 1.0))])
+      FgF.stood(f, if List.member(ids, b.ab_id) do 1 else if bad do 3 else 0 end end))
+    let rows = List.filter([List.take(cards, 14), List.drop(cards, 14)], fn row -> !List.is_empty(row))
+    let slot = fn (id, pic, s) -> match FgF.slot(id, pic, s) do f -> { f with fc_w: 46.0 } end
+    let picked = FgW.bands(r, ids)
+    let first_ = fn (f, yes) -> match List.head_opt(picked) do
+      Some(b) -> if yes(b) do FgF.stood(f, 1) else f end
+      None -> FgF.stood(f, 2)
+    end
+    let knows = fn n -> List.any(picked, fn b -> List.member((FgA.kind_of(r.rm_army, b.ab_kind)).ak_forms, n))
+    let forms = List.map(List.enumerate([("fline", "Line"), ("fcolumn", "Column"), ("fsquare", "Square"), ("fwedge", "Wedge"), ("floose", "Loose"), ("fshield", "Shields")]), fn e -> match e do (i, (pic, s)) -> if knows(i) do first_(slot("form" ++ num(i), pic, s), fn b -> b.ab_form == i) else FgF.stood(slot("form" ++ num(i), pic, s), 2) end end)
+    let stances = List.map(List.enumerate(["lock", "stay", "fist", "free"]), fn e -> match e do (i, pic) -> first_(slot("stance" ++ num(i), pic, List.nth_opt(FgW.stances(), i) |> Option.unwrap_or("")), fn b -> b.ab_stance == i) end)
+    let ways = [first_(slot("run", "boot", "Run"), fn b -> b.ab_run), first_(slot("fire", "bow", "At will"), fn b -> b.ab_fire), first_(slot("charge", "sword", "Attack"), fn _ -> false), first_(slot("fall", "back", "Fall back"), fn _ -> false)]
+    let plans = List.map(List.range(1, 5), fn n -> match slot("plan" ++ num(n), List.nth_opt(["stay", "abattle", "abows", "ahorns", "ahedge"], n) |> Option.unwrap_or("stay"), FgD.name(Nil, n)) do f -> if List.is_empty(picked) do FgF.stood(f, 2) else if n == plan do FgF.stood(f, 1) else f end end end)
+    List.append([List.append(forms, List.append(stances, List.append(ways, plans)))], rows)
+  end
+
+  doc "The regiments [ids] sent at the enemies nearest to each of them."
+  fn charge(r : Leviathan.Realm.Realm, ids : List(Int)) : Leviathan.Realm.Realm do
+    let them = List.filter(seen(r), fn b -> b.ab_mood < 3)
+    List.fold_left(FgW.bands(r, ids), r, fn (a, b) -> match nearest(them, b.ab_mx, b.ab_mz) do
+      Some(o) -> if far(o, b.ab_mx, b.ab_mz) > reach() do a else { a with rm_army: FgA.attack(a.rm_army, [b.ab_id], o.ab_id, false) } end
+      None -> a
+    end)
+  end
+  doc "They draw off at a run, 45 metres straight away from the enemy, and turn to face it there."
+  fn fall_back(r : Leviathan.Realm.Realm, ids : List(Int)) : Leviathan.Realm.Realm do
+    match FgW.bands(r, ids) do
+      Nil -> r
+      bs -> match Leviathan.General.middle(bs) do (x, z) -> match nearest(seen(r), x, z) do
+        None -> r
+        Some(o) ->
+          let yaw = Math.atan2(o.ab_mx -. x, o.ab_mz -. z)
+          match StrataLand.Ways.stand_near(r.rm_ways, StrataLand.Ways.walker(), x -. 45.0 *. Math.sin(yaw), z -. 45.0 *. Math.cos(yaw), 25.0) do
+            Some((px, pz)) -> { r with rm_army: FgD.send(FgA.running(r.rm_army, ids, true), r.rm_ways, FgD.stands(r.rm_army, ids, Nil, 0, px, pz, yaw, 0.0), false, false) }
+            None -> r
+          end
+      end end
+    end
+  end
+  doc "The next of the player's regiments after the one picked, [by_] places on (or back), of those at the battle when there is one."
+  fn next(r : Leviathan.Realm.Realm, ids : List(Int), by_ : Int) : Option(StrataArmy.Field.ArBand) do
+    let bs = List.filter(FgA.bands_of(r.rm_army, 0), fn b -> b.ab_home >= -1)
+    let n = List.length(bs)
+    if n == 0 do None
+    else match List.find_index(bs, fn b -> List.member(ids, b.ab_id)) do
+      Some(i) -> List.nth_opt(bs, (i + by_ + n) % n)
+      None -> List.head_opt(bs)
+    end end
+  end
+
+  doc "What the controls of a battle are; an empty name for the others."
+  fn tip(id : String) : (String, List(String)) do
+    match List.find(tips(), fn p -> match p do (k, _, _) -> k == id end) do
+      Some((_, name, lines)) -> (name, lines)
+      None -> ("", Nil)
+    end
+  end
+  pfn tips() : List((String, String, List(String))) do
+    [("fight", "Battle view", ["Goes down to the battle, slows time and puts the villages' panels away. Again to leave it (Enter)."]),
+     ("follow", "Follow", ["The view goes with the regiments you have picked until you move it yourself (/)."]),
+     ("slow", "Slow time", ["About a third of the usual speed, to give orders in. P stops it altogether (Backspace)."]),
+     ("stat-ours", "Your army's morale", ["The nerve of all your regiments here, man for man. Those who run count for nothing.", "Win fights, guard the flanks, take high ground, eat and drink, and keep a captain near."]),
+     ("stat-theirs", "The enemy's morale", ["Of the regiments you can see. Hidden ones are not counted."]),
+     ("stat-scale", "Strength", ["Your share of the fighting strength on the field: men, arms, nerve and breath."]),
+     ("picks0", "All", ["Picks every regiment here that still stands."]), ("picks1", "Foot", ["Picks the foot who fight hand to hand."]),
+     ("picks2", "Shooters", ["Picks archers, slingers, gunners and engines. From high ground they shoot further."]), ("picks3", "Riders", ["Picks those who ride. Send them round a side, and downhill when you can."]),
+     ("charge", "Attack", ["Each goes at the enemy nearest to it. A charge downhill hits much harder than one uphill."]),
+     ("fall", "Fall back", ["They run 45 metres from the enemy and turn to face it."])]
+  end
+end

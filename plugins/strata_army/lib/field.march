@@ -36,7 +36,9 @@ mod StrataArmy.Field do
                   ab_mx : Float, ab_mz : Float, ab_lag : Float, ab_busy : Int, ab_hurry : Bool, ab_back : Bool, ab_deal : Bool,
                   -- a number the game may keep with it (what people it is of), its experience in stars (0 to 3), how well the place hides it, seconds it has stood, and for one
                   -- that wheels: below 0 how long it has been hand to hand, above 0 how long it still rides off; and how much other regiments of its side stand in its way (0 to 1)
-                  ab_breed : Int, ab_skill : Float, ab_cover : Float, ab_stood : Float, ab_wheel : Float, ab_jam : Float }
+                  ab_breed : Int, ab_skill : Float, ab_cover : Float, ab_stood : Float, ab_wheel : Float, ab_jam : Float,
+                  -- seconds something still hides it wherever it goes, until it fights; and how much higher it stands than the foe nearest to it, in voxels (below 0 lower)
+                  ab_veil : Float, ab_rise : Float }
   -- something else that can be fought. One of no worth (a wall) is left alone unless it bars the way, or an order names it
   type ArMark = { am_id : Int, am_side : Int, am_x : Float, am_z : Float, am_r : Float, am_armour : Float, am_tags : List(String), am_worth : Float }
   type ArShot = { as_kind : Int, as_side : Int, as_from : Int, as_to : Int, as_x0 : Float, as_z0 : Float, as_x1 : Float, as_z1 : Float, as_t : Float, as_time : Float, as_harm : Float }
@@ -104,7 +106,12 @@ mod StrataArmy.Field do
   fn unseen(f : ArField, b : ArBand, side : Int) : Bool do
     hidden(b) && b.ab_side != side && !List.any(f.af_bands, fn o -> o.ab_side == side && hypot(o.ab_mx -. b.ab_mx, o.ab_mz -. b.ab_mz) < hides() +. 6.0)
   end
-  pfn hidden(b : ArBand) : Bool do b.ab_cover > 0.5 && b.ab_busy == 0 && !b.ab_hurry && b.ab_mood < 3 end
+  doc "Does something hide the regiment from who is not near it: a veil, or cover that it keeps quiet in?"
+  fn hidden(b : ArBand) : Bool do b.ab_busy == 0 && b.ab_mood < 3 && (b.ab_veil > 0.0 || b.ab_cover > 0.5 && !b.ab_hurry) end
+  doc "The side's regiments within [r] metres of (x, z) hidden for [time] seconds, wherever they go. It is over for one that fights."
+  fn veil(f : ArField, x : Float, z : Float, r : Float, side : Int, time : Float) : ArField do
+    { f with af_bands: List.map(f.af_bands, fn b -> if b.ab_side == side && b.ab_busy == 0 && hypot(b.ab_mx -. x, b.ab_mz -. z) < r do { b with ab_veil: time } else b end) }
+  end
   doc "Is the regiment pressed from the flank or the rear?"
   fn flanked(b : ArBand) : Bool do b.ab_press > 0.2 end
   doc "Has the regiment dug in?"
@@ -179,7 +186,7 @@ mod StrataArmy.Field do
       (x, z) -> { ab_id: id, ab_kind: kind, ab_side: side, ab_home: home, ab_men: 1, ab_full: 1, ab_x: x, ab_z: z, ab_yaw: yaw, ab_face: yaw, ab_post: post, ab_form: 0, ab_files: 1, ab_order: AoStand, ab_later: Nil, ab_way: Nil,
         ab_pace: 100.0, ab_stance: (if k.ak_lead > 0.0 do 0 else 1 end), ab_run: false, ab_fire: true, ab_foe: -1, ab_wall: -1, ab_stuck: 0.0, ab_nerve: k.ak_nerve, ab_mood: 0, ab_tired: 0.0, ab_press: 0.0, ab_safe: 0.0, ab_near: 0.0,
         ab_mx: x, ab_mz: z, ab_lag: 0.0, ab_busy: 0, ab_hurry: false, ab_back: false, ab_deal: false,
-        ab_breed: 0, ab_skill: 0.0, ab_cover: 0.0, ab_stood: 0.0, ab_wheel: 0.0, ab_jam: 0.0 }
+        ab_breed: 0, ab_skill: 0.0, ab_cover: 0.0, ab_stood: 0.0, ab_wheel: 0.0, ab_jam: 0.0, ab_veil: 0.0, ab_rise: 0.0 }
     end
   end
   -- a unit put in after the last of its regiment
@@ -497,7 +504,7 @@ mod StrataArmy.Field do
               let g = guide(k, b1)
               let acc1 = if done do { acc with ac_events: Cons(AeDone(b1.ab_id), acc.ac_events) } else acc end
               match List.fold_left(ours, (acc1, { tl_x: 0.0, tl_z: 0.0, tl_lag: 0.0, tl_busy: 0, tl_n: 0 }), fn (a, u) -> soldier(f, w, s, foes, b1, g, dt, a, u)) do
-                (acc2, t) -> troops(f, w, s, scene, foes, dt, rest, left, { acc2 with ac_bands: Cons(summed(k, b1, t, dt), acc2.ac_bands) })
+                (acc2, t) -> troops(f, w, s, scene, foes, dt, rest, left, { acc2 with ac_bands: Cons(summed(w, k, b1, t, dt), acc2.ac_bands) })
               end
           end
       end
@@ -516,12 +523,12 @@ mod StrataArmy.Field do
       None -> u
     end)
   end
-  pfn summed(k : StrataArmy.Kind.ArKind, b : ArBand, t : ArTally, dt : Float) : ArBand do
+  pfn summed(w : StrataLand.Ways.LdWays, k : StrataArmy.Kind.ArKind, b : ArBand, t : ArTally, dt : Float) : ArBand do
     let n = int_to_float(Math.max_int(1, t.tl_n))
     let moving = !List.is_empty(b.ab_way)
     let at_it = t.tl_busy * 4 > t.tl_n
     { b with ab_deal: false, ab_mx: t.tl_x /. n, ab_mz: t.tl_z /. n, ab_lag: t.tl_lag /. n, ab_busy: t.tl_busy, ab_press: Math.max_float(0.0, b.ab_press -. 0.12 *. dt),
-      ab_tired: FdN.tire(b.ab_tired, b.ab_hurry, at_it, moving, dt, k.ak_wind /. (1.0 +. 0.1 *. b.ab_skill)), ab_cover: k.ak_cover, ab_stood: (if moving || b.ab_mood == 3 do 0.0 else Math.min_float(60.0, b.ab_stood +. dt) end),
+      ab_tired: FdN.tire(b.ab_tired, b.ab_hurry, at_it, moving, dt, k.ak_wind *. (if moving do climb(w, b) else 1.0 end) /. (1.0 +. 0.1 *. b.ab_skill)), ab_cover: k.ak_cover, ab_veil: (if t.tl_busy > 0 || b.ab_mood == 3 do 0.0 else Math.max_float(0.0, b.ab_veil -. dt) end), ab_stood: (if moving || b.ab_mood == 3 do 0.0 else Math.min_float(60.0, b.ab_stood +. dt) end),
       -- a minute and a half of fighting earns a star
       ab_skill: (if at_it && b.ab_mood < 3 do Math.min_float(3.0, b.ab_skill +. dt /. 90.0) else b.ab_skill end),
       ab_wheel: (if k.ak_wheels && b.ab_wheel <= 0.0 do (if t.tl_busy > 0 do b.ab_wheel -. dt else 0.0 end) else b.ab_wheel end) }
@@ -557,13 +564,18 @@ mod StrataArmy.Field do
     own *. (if hurry do 1.6 else 1.0 end) *. FdN.legs(b.ab_tired) *. FdW.ease(w, b.ab_x, b.ab_z) *. slope(w, b) *. (if b.ab_lag > 3.0 do 0.3 else if b.ab_lag > 1.6 do 0.7 else 1.0 end end)
   end
   -- slower uphill, and a little quicker down
+  -- how much sooner it tires on its way up: as much again on a steep slope
+  pfn climb(w : StrataLand.Ways.LdWays, b : ArBand) : Float do
+    let up = int_to_float(FdW.level_at(w, b.ab_x +. 3.0 *. Math.sin(b.ab_yaw), b.ab_z +. 3.0 *. Math.cos(b.ab_yaw)) - FdW.level_at(w, b.ab_x, b.ab_z))
+    1.0 +. 0.35 *. Math.max_float(0.0, Math.min_float(3.0, up))
+  end
   pfn slope(w : StrataLand.Ways.LdWays, b : ArBand) : Float do
     let up = int_to_float(FdW.level_at(w, b.ab_x +. 3.0 *. Math.sin(b.ab_yaw), b.ab_z +. 3.0 *. Math.cos(b.ab_yaw)) - FdW.level_at(w, b.ab_x, b.ab_z))
     Math.max_float(0.6, Math.min_float(1.1, 1.0 -. 0.07 *. up))
   end
   -- how far a kind's shots carry from one place to another: further from higher ground
   pfn carries(w : StrataLand.Ways.LdWays, k : StrataArmy.Kind.ArKind, x : Float, z : Float, tx : Float, tz : Float) : Float do
-    if k.ak_shot <= 0.0 do k.ak_reach else k.ak_reach *. (1.0 +. 0.02 *. Math.max_float(-6.0, Math.min_float(12.0, int_to_float(FdW.level_at(w, x, z) - FdW.level_at(w, tx, tz))))) end
+    if k.ak_shot <= 0.0 do k.ak_reach else k.ak_reach *. (1.0 +. 0.03 *. Math.max_float(-6.0, Math.min_float(12.0, int_to_float(FdW.level_at(w, x, z) - FdW.level_at(w, tx, tz))))) end
   end
   pfn can_run(k : StrataArmy.Kind.ArKind, b : ArBand) : Bool do (FdR.form(b.ab_form)).rk_run && !k.ak_steady && b.ab_tired < 0.95 end
 
@@ -577,7 +589,8 @@ mod StrataArmy.Field do
     match nearest_foe(f, u, foes) do
       (near, nx, nz) ->
         let gone = u.ab_foe >= 0 && Option.is_none(whereabouts(f, s, scene.sn_marks, u.ab_foe))
-        let u0 = if gone do { u with ab_near: near, ab_foe: -1, ab_way: Nil } else { u with ab_near: near } end
+        let rise = if near > 70.0 do 0.0 else int_to_float(FdW.level_at(w, u.ab_mx, u.ab_mz) - FdW.level_at(w, nx, nz)) end
+        let u0 = if gone do { u with ab_near: near, ab_rise: rise, ab_foe: -1, ab_way: Nil } else { u with ab_near: near, ab_rise: rise } end
         -- held up at a wall: break it, then go on as before
         let u1 = if u0.ab_wall >= 0 do (if Option.is_none(Map.get(s.ax_all, u0.ab_wall, lt)) do freed(w, u0) else u0 end)
           else if u0.ab_stuck > 0.7 do { u0 with ab_wall: bar_near(s, u0, foes) } else u0 end end
@@ -792,13 +805,15 @@ mod StrataArmy.Field do
     let heart = List.fold_left(scene.sn_auras, led_by, fn (m, a) -> if a.aa_side == b.ab_side && near_(a.aa_x, a.aa_z, a.aa_r) do Math.max_float(m, a.aa_heart) else m end)
     let bold = fn tag -> if FdK.factor(k, [tag]) > 1.3 do 0.4 else 1.0 end
     let dread = List.fold_left(scene.sn_auras, 0.0, fn (m, a) -> if a.aa_dread > 0.0 && a.aa_side != b.ab_side && near_(a.aa_x, a.aa_z, a.aa_r) do (if foes(b.ab_side, a.aa_side) do Math.max_float(m, a.aa_dread *. bold(a.aa_tag)) else m end) else m end)
-    moment_of(1.0 -. int_to_float(b.ab_men) /. int_to_float(Math.max_int(1, b.ab_full)), b.ab_tired, int_to_float(count(them)) /. int_to_float(Math.max_int(1, count(own) + weight(f, b))), heart, dread, List.length(List.filter(own, fn o -> o.ab_mood == 3)), b.ab_press)
+    moment_of(1.0 -. int_to_float(b.ab_men) /. int_to_float(Math.max_int(1, b.ab_full)), b.ab_tired, int_to_float(count(them)) /. int_to_float(Math.max_int(1, count(own) + weight(f, b))), heart +. lofty(b), dread, List.length(List.filter(own, fn o -> o.ab_mood == 3)), b.ab_press)
   end
   -- a man counts one, and those who come fewer to a regiment count for more: riders, engines
   pfn weight(f : ArField, b : ArBand) : Int do b.ab_men * 24 / Math.max_int(1, Math.min_int(24, (kind_of(f, b.ab_kind)).ak_body)) end
   pfn moment_of(lost : Float, tired : Float, odds : Float, heart : Float, dread : Float, fled : Int, press : Float) : StrataArmy.Nerve.ArMoment do
     { mo_lost: lost, mo_tired: tired, mo_odds: odds, mo_heart: heart, mo_dread: dread, mo_fled: fled, mo_press: press }
   end
+  doc "What standing higher than the enemy near by gives a regiment's nerve, or standing lower takes: a point for each voxel, six at most."
+  fn lofty(b : ArBand) : Float do if b.ab_near > 45.0 do 0.0 else Math.max_float(-6.0, Math.min_float(6.0, b.ab_rise)) end end
   doc "How much regiments of one side stand in each other's way, 0 to 1: men in a crush cannot swing an arm."
   fn jammed(f : ArField, b : ArBand) : Float do
     if b.ab_men < 6 || b.ab_mood == 3 do 0.0
@@ -918,7 +933,7 @@ mod StrataArmy.Field do
   pfn blow(id : Int, harm : Float, u : ArUnit, dash : Float, k : StrataArmy.Kind.ArKind) : ArHit do { hi_to: id, hi_harm: harm, hi_from: u.au_id, hi_x: u.au_x, hi_z: u.au_z, hi_way: 1, hi_dash: dash, hi_venom: k.ak_venom, hi_fright: k.ak_fright } end
   -- a charge downhill goes deeper, and one uphill is spent
   pfn fall(w : StrataLand.Ways.LdWays, u : ArUnit, a : ArMark) : Float do
-    Math.max_float(0.3, Math.min_float(1.8, 1.0 +. 0.12 *. int_to_float(FdW.level_at(w, u.au_x -. 5.0 *. Math.sin(u.au_yaw), u.au_z -. 5.0 *. Math.cos(u.au_yaw)) - FdW.level_at(w, a.am_x, a.am_z))))
+    Math.max_float(0.25, Math.min_float(2.0, 1.0 +. 0.16 *. int_to_float(FdW.level_at(w, u.au_x -. 5.0 *. Math.sin(u.au_yaw), u.au_z -. 5.0 *. Math.cos(u.au_yaw)) - FdW.level_at(w, a.am_x, a.am_z))))
   end
 
   -- to his place in the ranks; where nobody can stand there, toward the anchor

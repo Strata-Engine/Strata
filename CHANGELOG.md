@@ -5,6 +5,17 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Battles seen from the ground.** In Leviathan, Enter goes down to the nearest
+battle: time slows, the village panels make way for both armies' morale and
+strength, and every regiment has a card with its men, nerve, breath and
+supplies. `StrataCommand.View` can now be lowered, leaned and sent to a place;
+its `CmView` has three more fields. `strata_supply` is a new plugin: the food and
+water that regiments carry. `strata_army` regiments can be veiled, tire uphill,
+charge and shoot by their height over the enemy, and hide under trees when they
+do not hurry. `strata_land` makes battlefields (`StrataLand.Arenas`) between the
+villages, and can say how well a place would hold (`StrataLand.Holds`); ground
+made by hand needs `gd_fields`. Saves from before are refused (version 22).
+
 **Waves on a shore, birds, fish and herds.** `Strata.Render.set_shore` takes a
 grid of how far water is from land, and waves then break along that shore on
 water made of blocks. The ocean's own swell is unchanged, and so is water with

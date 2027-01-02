@@ -50,6 +50,7 @@ mod Leviathan do
   alias Leviathan.Look as LvO
   alias Leviathan.Scene as LvS
   alias Leviathan.Hud as LvH
+  alias Leviathan.Warcard as LvW2
   alias Leviathan.Style as LvStyle
   alias Leviathan.Faces as LvFc
   alias Leviathan.Sounds as LvQ
@@ -82,13 +83,15 @@ mod Leviathan do
                   -- the hand: what it is doing, whether it is over something it can take, and the figures of it and of what it has thrown
                   lg_grab : StrataHand.Grab.HgGrab, lg_over : Int, lg_mien : StrataHand.Pose.HpManner, lg_kindled : Float, lg_figs : Leviathan.Grasp.GrShow,
                   -- the film, when it is on, and whether the panels are put away
-                  lg_film : Option(Leviathan.Filming.FiFilm), lg_clean : Bool, lg_told : List(String) }
+                  lg_film : Option(Leviathan.Filming.FiFilm), lg_clean : Bool, lg_told : List(String),
+                  -- the battle the player is at, and where the pointer was a frame ago
+                  lg_war : Option(Leviathan.Fight.FgWatch), lg_was : (Float, Float) }
   -- what a scripted run is asked for: frames, seconds to warp, what to look at, from how far, which panel
   type LvScript = { ls_frames : Int, ls_warp : Int, ls_look : Int, ls_dist : Int, ls_show : Int, ls_cast : Int, ls_hour : Int, ls_save : Int }
 
   -- ── Keys ─────────────────────────────────────────────────────────────────
   pfn bindings() : List((String, Strata.Input.Source, Float)) do
-    let mine = List.append(List.map([("game.away", 256), ("game.techs", 258), ("game.home", 32), ("game.beast", 66), ("game.draw", 67), ("game.film", 79), ("game.clean", 90), ("game.cut", 74), ("game.help", 72), ("game.court", 73), ("game.form", 71), ("game.stance", 89), ("game.run", 78), ("game.fire", 85), ("game.merge", 77), ("game.praise", 82), ("game.blame", 84), ("game.free", 76), ("game.guard", 86), ("game.train", 75), ("game.pause", 80), ("game.slower", 45), ("game.faster", 61), ("game.save", 298), ("game.load", 299)],
+    let mine = List.append(List.map([("game.away", 256), ("game.techs", 258), ("game.home", 32), ("game.beast", 66), ("game.draw", 67), ("game.film", 79), ("game.clean", 90), ("game.cut", 74), ("game.help", 72), ("game.court", 73), ("game.form", 71), ("game.stance", 89), ("game.run", 78), ("game.fire", 85), ("game.merge", 77), ("game.praise", 82), ("game.blame", 84), ("game.free", 76), ("game.guard", 86), ("game.train", 75), ("game.pause", 80), ("game.slower", 45), ("game.faster", 61), ("game.fight", 257), ("game.follow", 47), ("game.slow", 259), ("game.before", 91), ("game.after", 93), ("game.save", 298), ("game.load", 299)],
       fn k -> match k do (n, c) -> (n, Strata.Input.Key(c), 1.0) end), List.map(List.range(0, 8), fn i -> ("game.miracle" ++ int_to_string(i), Strata.Input.Key(290 + i), 1.0)))
     match LvI.merge([("game", mine), ("command", LvHand.bindings())]) do (bs, _) -> bs end
   end
@@ -558,10 +561,70 @@ mod Leviathan do
     let g3 = on_(on_(on_(on_(g2, "guard", guard), "pause", fn a -> speed(a, if h.hv_speed == 0 do 1 else 0 end)), "slower", fn a -> speed(a, h.hv_speed - 1)), "faster", fn a -> speed(a, h.hv_speed + 1))
     let g3b = on_(g3, "court", fn a -> courted(a, !h.hv_court))
     let g3c = on_(on_(on_(g3b, "film", filmed), "clean", fn a -> { a with lg_clean: !a.lg_clean }), "cut", fn a -> { a with lg_film: Option.map(a.lg_film, fn f -> { f with fi_cam: StrataCommand.Film.cut(f.fi_cam) }) })
-    let g4 = on_(on_(on_(g3c, "away", away), "save", fn a -> kept(a, a.lg_slot)), "load", fn a -> reload(a, a.lg_slot))
+    let g3d = on_(on_(on_(on_(on_(g3c, "fight", warring), "follow", following), "slow", slowed), "before", fn a -> stepped(a, -1)), "after", fn a -> stepped(a, 1))
+    let g4 = on_(on_(on_(g3d, "away", away), "save", fn a -> kept(a, a.lg_slot)), "load", fn a -> reload(a, a.lg_slot))
     List.fold_left(List.range(0, 8), on_(g4, "draw", fn a -> drawing(a, !h.hv_draw)), fn (a, n) ->
       let m = if LvI.held(i, "command.more") do n + 8 else n end
       if m >= List.length(LvR.miracles()) do a else on_(a, "miracle" ++ int_to_string(n), fn b -> armed(b, m)) end)
+  end
+
+  -- down to the battle nearest to the view, or back from it
+  -- the view where it was going, at once, for a picture
+  pfn arrived(g : LvGame) : LvGame do match g.lg_view do v -> { g with lg_view: { v with cv_x: v.cv_to_x, cv_z: v.cv_to_z, cv_dist: int_to_float(env("STRATA_NEAR", 46)), cv_to_dist: int_to_float(env("STRATA_NEAR", 46)), cv_yaw: v.cv_to_yaw, cv_low: v.cv_to_low } } end end
+  pfn warring(g : LvGame) : LvGame do
+    let v = g.lg_view
+    match g.lg_war do
+      Some(w) -> { g with lg_war: None, lg_view: match LvView.lowered(v, false) do u -> { u with cv_to_dist: Math.max_float(60.0, w.fg_back.cv_to_dist) } end }
+      None ->
+        let to_ = match Leviathan.Fight.afoot(g.lg_realm, v.cv_x, v.cv_z) do
+          Some(p) -> Some(p)
+          None -> match LvW2.bands(g.lg_realm, ids(g)) do
+            Nil -> None
+            Cons(b, _) -> Some((b.ab_mx, b.ab_mz, b.ab_yaw))
+          end
+        end
+        match to_ do
+          None -> say(g, "No regiment of yours is near an enemy. Pick one to go to it.")
+          Some((x, z, yaw)) -> { panels(armed(laying(g, -1), -1), false, false) with lg_war: Some({ fg_back: v, fg_follow: false, fg_slow: true }), lg_film: None, lg_view: LvView.go(LvView.lowered(v, true), x -. 9.0 *. Math.sin(yaw), z -. 9.0 *. Math.cos(yaw), 46.0, yaw) }
+        end
+    end
+  end
+  pfn with_war(g : LvGame, f : Leviathan.Fight.FgWatch -> Leviathan.Fight.FgWatch) : LvGame do { g with lg_war: Option.map(g.lg_war, f) } end
+  pfn following(g : LvGame) : LvGame do with_war(g, fn w -> { w with fg_follow: !w.fg_follow }) end
+  pfn slowed(g : LvGame) : LvGame do with_war(g, fn w -> { w with fg_slow: !w.fg_slow }) end
+  -- the next regiment picked and looked at
+  pfn stepped(g : LvGame, by_ : Int) : LvGame do
+    match Leviathan.Fight.next(g.lg_realm, ids(g), by_) do
+      None -> g
+      Some(b) -> match picked({ g with lg_hand: LvHand.pick(g.lg_hand, [b.ab_id]) }, [b.ab_id]) do a -> { a with lg_view: LvView.look(a.lg_view, b.ab_mx, b.ab_mz) } end
+    end
+  end
+  -- a regiment's card: picks it, or with Shift adds it or takes it away; the card of the one already picked goes to it
+  pfn card(g : LvGame, id : Int) : LvGame do
+    let had = ids(g)
+    let more = LvI.held(g.lg_input, "command.more")
+    let now_ = if !more do [id] else if List.member(had, id) do List.filter(had, fn i -> i != id) else Cons(id, had) end end
+    let g1 = picked({ g with lg_hand: LvHand.pick(g.lg_hand, now_) }, now_)
+    if more || had != [id] do g1 else match LvA.band(g.lg_realm.rm_army, id) do
+      Some(b) -> { g1 with lg_view: LvView.look(g1.lg_view, b.ab_mx, b.ab_mz) }
+      None -> g1
+    end end
+  end
+  pfn slowing(g : LvGame) : Float do match g.lg_war do
+    Some(w) -> if w.fg_slow do Leviathan.Fight.pace() else 1.0 end
+    None -> 1.0
+  end end
+  -- the middle button turns and leans the view, the keys lean it, and it goes with the regiments picked when asked to
+  pfn watched(g : LvGame, inp : Strata.Input.Input, p : (Float, Float), live : Bool, moved_ : Bool, dt : Float) : LvGame do
+    let v0 = LvView.leaned(g.lg_view, LvI.value(inp, "command.lean") *. dt *. 0.8)
+    let v1 = match (g.lg_was, p) do ((ax, ay), (bx, by_)) -> if live && LvK.mouse_button(2) do LvView.dragged(v0, bx -. ax, by_ -. ay) else v0 end end
+    match g.lg_war do
+      None -> { g with lg_view: v1, lg_was: p }
+      Some(w) ->
+        let us = if w.fg_follow && !moved_ do LvW2.bands(g.lg_realm, ids(g)) else Nil end
+        let v2 = if List.is_empty(us) do v1 else match Leviathan.General.middle(us) do (x, z) -> LvView.look(v1, x, z) end end
+        { g with lg_view: v2, lg_was: p, lg_war: Some({ w with fg_follow: w.fg_follow && !moved_ }) }
+    end
   end
 
   pfn told(g : LvGame, o : (Leviathan.Realm.Realm, String)) : LvGame do match o do (r, why) -> say({ g with lg_realm: r }, why) end end
@@ -609,7 +672,16 @@ mod Leviathan do
     else if n("form") >= 0 do { g with lg_realm: LvCp.formed(r, ids(g), n("form")) }
     else if n("stance") >= 0 do { g with lg_realm: LvCp.stance(r, ids(g), n("stance")) }
     else if n("plan") >= 0 do arrayed(g, n("plan"))
-    else if n("band") >= 0 do picked({ g with lg_hand: LvHand.pick(g.lg_hand, [n("band")]) }, [n("band")])
+    else if n("band") >= 0 do card(g, n("band"))
+    else if id == "fight" do warring(g)
+    else if id == "follow" do following(g)
+    else if id == "slow" do slowed(g)
+    else if id == "charge" do { g with lg_realm: Leviathan.Fight.charge(r, ids(g)) }
+    else if id == "fall" do { g with lg_realm: Leviathan.Fight.fall_back(r, ids(g)) }
+    else if n("picks") >= 0 do match (match shown(g) do s -> s.hv_fight end) do
+      Some((x, z, _)) -> match Leviathan.Fight.part(r, Leviathan.Fight.ours(r, x, z), n("picks")) do us -> picked({ g with lg_hand: LvHand.pick(g.lg_hand, us) }, us) end
+      None -> g
+    end
     else if n("slot") >= 0 do naming(g, n("slot"))
     else if id == "run" do { g with lg_realm: LvCp.run(r, ids(g)) }
     else if id == "fire" do { g with lg_realm: LvCp.fire(r, ids(g)) }
@@ -620,10 +692,13 @@ mod Leviathan do
     else if n("focus") >= 0 do { g with lg_realm: LvM.focus(r, town, n("focus")) }
     else if n("build") >= 0 do told(g, LvM.ask(r, town, n("build")))
     else if n("raise") >= 0 do told(g, LvM.muster(r, town, n("raise")))
-    else g end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
+    else g end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
   end
   -- the panels' view, with what the sign being drawn looks like
-  pfn shown(g : LvGame) : Leviathan.Hud.HdView do match g.lg_hud do h -> { h with hv_guess: g.lg_guess } end end
+  pfn shown(g : LvGame) : Leviathan.Hud.HdView do match g.lg_hud do h -> { h with hv_guess: g.lg_guess, hv_fight: Option.map(g.lg_war, fn w -> match Leviathan.Fight.afoot(g.lg_realm, g.lg_view.cv_x, g.lg_view.cv_z) do
+    Some((x, z, _)) -> if hypot(x -. g.lg_view.cv_x, z -. g.lg_view.cv_z) < 120.0 do (x, z, w) else (g.lg_view.cv_x, g.lg_view.cv_z, w) end
+    None -> (g.lg_view.cv_x, g.lg_view.cv_z, w)
+  end) } end end
   pfn gui_events(g : LvGame, res : Strata.Gui.GResult) : LvGame do
     List.fold_left(LvG.events(res), g, fn (a, e) -> match e do
       Clicked(id) -> clicked(a, id)
@@ -677,7 +752,7 @@ mod Leviathan do
         let u2b = List.fold_left(r.rm_roads.ky_routes, u2, fn (u, q) -> List.fold_left(along(q.kr_way, 9.0), u, fn (w, p) -> match p do (x, z) -> dot(w, x, z, 2.0, (1.0, 0.93, 0.72, 0.85)) end))
         let u2c = List.fold_left(r.rm_roads.ky_walkers, u2b, fn (u, w) -> dot(dot(u, w.kw_x, w.kw_z, 4.5, if w.kw_what == 1 do (1.0, 1.0, 1.0, 1.0) else (0.2, 0.12, 0.04, 1.0) end), w.kw_x, w.kw_z, 3.0, clear(w.kw_side, 1.0)))
         let u3 = List.fold_left(r.rm_towns.ts_towns, u2c, fn (u, t) -> dot(dot(u, t.tw_x, t.tw_z, 11.0, (0.0, 0.0, 0.0, 0.8)), t.tw_x, t.tw_z, 8.0, clear(t.tw_side, 1.0)))
-        let u4 = List.fold_left(r.rm_army.af_bands, u3, fn (u, b) -> dot(u, b.ab_mx, b.ab_mz, 3.0 +. 0.12 *. int_to_float(Math.min_int(20, b.ab_men)), clear(b.ab_side, 1.0)))
+        let u4 = List.fold_left(List.filter(r.rm_army.af_bands, fn b -> !LvA.unseen(r.rm_army, b, 0)), u3, fn (u, b) -> dot(u, b.ab_mx, b.ab_mz, 3.0 +. 0.12 *. int_to_float(Math.min_int(20, b.ab_men)), clear(b.ab_side, 1.0)))
         let u5 = List.fold_left(r.rm_minds, u4, fn (u, c) -> dot(dot(u, c.cr_x, c.cr_z, 8.0, (1.0, 1.0, 1.0, 1.0)), c.cr_x, c.cr_z, 5.5, clear(c.cr_side, 1.0)))
         let u6 = List.fold_left(r.rm_seats, u5, fn (u, q) -> gem(gem(u, px(q.se_x), py(q.se_z), 7, (1.0, 1.0, 1.0, 1.0)), px(q.se_x), py(q.se_z), 5, if q.se_broken do (0.2, 0.2, 0.2, 1.0) else clear(q.se_side, 1.0) end))
         -- where the view looks, and which way
@@ -926,7 +1001,7 @@ mod Leviathan do
           None -> { g5 with lg_view: v }
           Some(f) -> if moved_ do { g5 with lg_film: None, lg_view: f.fi_back } else match LvFi.step(f, g5.lg_realm, dt) do f1 -> { g5 with lg_film: Some(f1), lg_view: StrataCommand.Film.as_view(f1.fi_cam, g5.lg_view) } end end
         end
-        (prune(g6), res, under)
+        (prune(watched(g6, inp, p, live, moved_, dt)), res, under)
     end
   end
   pfn worked(g : LvGame, under : Option((Float, Float, Float))) : LvGame do
@@ -979,7 +1054,7 @@ mod Leviathan do
           let g1 = if live do autosaved(g00, false) else g00 end
           let fast = if g1.lg_hud.hv_menu do 0.0 else if g1.lg_realm.rm_won > -2 do 1.0 else int_to_float(g1.lg_hud.hv_speed) *. (match g1.lg_film do
             Some(f) -> LvFi.pace(f)
-            None -> 1.0
+            None -> slowing(g1)
           end) end end
           -- signs in the air go by the hand's time, paused or not
           match LvT.take_sparks(LvT.step(g1.lg_trail, dt)) do (trail_, motes) -> match steps(gestured({ g1 with lg_trail: trail_, lg_acc: g1.lg_acc +. dt *. fast, lg_time: g1.lg_time +. dt }, s0.sc_shapes, dt), LvS.embers(LvS.sparks(s0, motes), List.append(if g1.lg_hud.hv_armed == 14 do Option.unwrap_or(Option.map(g1.lg_ball, fn b -> [b]), Nil) else Nil end, if fast > 0.0 do LvS.balls(g1.lg_realm, Math.min_float(1.0, g1.lg_acc /. LvM.tick())) else Nil end)), 4) do
@@ -989,7 +1064,7 @@ mod Leviathan do
                 let s2b = snowed(s2, g2, fast)
                 match LvGs.frame(g2.lg_figs, s2b.sc_anim, rd0, s2b.sc_shapes, List.append(figures(g2, s2b.sc_shapes, part, if live do under else None end), List.map(LvS.loads(s2b, g2.lg_realm), fn h -> match h do (k, n, x, y, z, q) -> LvGs.carried(k, n, x, y, z, q) end)), if fast == 0.0 do 0.0 else 0.12 end) do (figs, moved, rd0b) -> match LvS.frame({ s2b with sc_anim: moved }, rd0b, g2.lg_view.cv_x, g2.lg_view.cv_z, part, if fast == 0.0 do 0.0 else match g2.lg_film do
                   Some(f) -> dt *. LvFi.pace(f)
-                  None -> dt
+                  None -> dt *. slowing(g2)
                 end end) do
                   (s3, rd1) ->
                     let v = if live do g2.lg_view else trailing(g2, part) end
@@ -1108,7 +1183,7 @@ mod Leviathan do
   end
 
   -- ── A new map ────────────────────────────────────────────────────────────
-  pfn clear_hud() : Leviathan.Hud.HdView do { hv_pick: Leviathan.Hud.HdNone, hv_armed: -1, hv_techs: false, hv_help: false, hv_form: 0, hv_speed: 1, hv_news: Nil, hv_menu: false, hv_saves: Nil, hv_work: -1, hv_draw: false, hv_tray: 0, hv_guess: "", hv_named: false, hv_plans: Nil, hv_naming: -1, hv_name: "", hv_court: false, hv_deal: -1, hv_train: false } end
+  pfn clear_hud() : Leviathan.Hud.HdView do { hv_pick: Leviathan.Hud.HdNone, hv_armed: -1, hv_techs: false, hv_help: false, hv_form: 0, hv_speed: 1, hv_news: Nil, hv_menu: false, hv_saves: Nil, hv_work: -1, hv_draw: false, hv_tray: 0, hv_guess: "", hv_named: false, hv_plans: Nil, hv_naming: -1, hv_name: "", hv_court: false, hv_deal: -1, hv_train: false, hv_fight: None } end
   pfn levels() : Int do 3 end
   pfn start(reg : Strata.Blocks.Registry, rd : Strata.Render.Render, t : Strata.Gui.GTheme, p : Leviathan.Menu.LvPick, sc : LvScript) : Option(Leviathan.Menu.LvPick) do
     if p.lp_load < 0 do
@@ -1155,13 +1230,13 @@ mod Leviathan do
           Some(s) -> s.sg_time
           None -> 0.0
         end
-        let g = { lg_realm: r1, lg_air: LvAir.settled(p.lp_seed, sky_drawn(LvY.at(r1.rm_sky, v.cv_x, v.cv_z), false)), lg_view: v, lg_hand: LvHand.hand(), lg_hud: { clear_hud() with hv_saves: LvD.held(), hv_plans: LvDr.read(LvD.folder()) }, lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_go: LvOn, lg_pick: p, lg_slot: if p.lp_load > 0 do p.lp_load else 1 end, lg_saved: began, lg_time: began, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil, lg_line: None, lg_pen: LvP.pen(), lg_shapes: LvW.shapes(), lg_guess: "", lg_trail: LvT.air(), lg_ball: None, lg_swing: None, lg_grab: LvGr.hand(), lg_over: 0, lg_mien: LvPo.manner(0, LvPo.size_for(v.cv_dist), 0.0, 0.0), lg_kindled: 0.0, lg_figs: LvGs.show(), lg_film: None, lg_clean: false, lg_told: Nil }
+        let g = { lg_realm: r1, lg_air: LvAir.settled(p.lp_seed, sky_drawn(LvY.at(r1.rm_sky, v.cv_x, v.cv_z), false)), lg_view: v, lg_hand: LvHand.hand(), lg_hud: { clear_hud() with hv_saves: LvD.held(), hv_plans: LvDr.read(LvD.folder()) }, lg_gui: LvG.start(), lg_input: LvI.start(LvI.new(bindings())), lg_acc: 0.0, lg_keen: 0.6 +. 0.4 *. int_to_float(p.lp_keen), lg_map: chart(r1), lg_frame: 0, lg_go: LvOn, lg_pick: p, lg_slot: if p.lp_load > 0 do p.lp_load else 1 end, lg_saved: began, lg_time: began, lg_cost: 0, lg_focus: (v.cv_x, v.cv_z), lg_cues: Nil, lg_line: None, lg_pen: LvP.pen(), lg_shapes: LvW.shapes(), lg_guess: "", lg_trail: LvT.air(), lg_ball: None, lg_swing: None, lg_grab: LvGr.hand(), lg_over: 0, lg_mien: LvPo.manner(0, LvPo.size_for(v.cv_dist), 0.0, 0.0), lg_kindled: 0.0, lg_figs: LvGs.show(), lg_film: None, lg_clean: false, lg_told: Nil, lg_war: None, lg_was: (0.0, 0.0) }
         let g0 = if sc.ls_cast < 0 || sc.ls_cast >= 8 do g else { g with lg_realm: { r1 with rm_due: [{ du_what: sc.ls_cast, du_x: v.cv_x, du_z: v.cv_z, du_left: 0.25, du_god: env("STRATA_BY", 0) }] } } end
-        let g1 = if env("STRATA_FILM", -1) >= 0 do filmed(g0) else match kept_ do
+        let g1 = if env("STRATA_FILM", -1) >= 0 do filmed(g0) else if env("STRATA_FIGHT", 0) == 1 do arrived(warring(shown_panel(g0, sc.ls_show))) else match kept_ do
           Some(s) -> say(picked_up(g0, s), "You were away. They noticed.")
           None -> match Leviathan.Culture.people(LvM.people_of(r1, 0)) do c ->
             say(say(shown_panel(g0, sc.ls_show), "You wake among the " ++ c.cu_name ++ ". " ++ c.cu_about), "Welcome. H shows how to play.") end
-        end end
+        end end end
         match Strata.Render.sync(rd, st2) do
           (rd1, st3) ->
             match LvQ.open(Authority.must(Env.get("STRATA_AUDIO", if sc.ls_frames > 0 do "0" else "1" end))) do

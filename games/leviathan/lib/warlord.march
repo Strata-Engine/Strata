@@ -1,5 +1,9 @@
 -- Warlord — how a rival god raises and leads its regiments.
 --
+-- It looks for good ground: it meets an army on its way to a village where
+-- the land helps it, draws up before a village on the best side of it, and
+-- tries to draw the defenders out. Its regiments drink on the way.
+--
 -- It raises whole regiments of the role its army most lacks, of the kinds its
 -- villages' people are best at. It sends a scout to a village before it comes,
 -- draws up short of it, and goes in together. A battle itself is fought by
@@ -122,9 +126,10 @@ mod Leviathan.Warlord do
       let war = r1.rm_time > 540.0 /. keen
       let bold = 0.9 +. 0.2 *. Math.min_float(3.0, late)
       -- those who wear a seat down stay at it until it breaks, or until they are met
-      match besieged(r1, g, rest) do
-        Some(_) -> r1
-        None ->
+      match (fed(r1, g, rest), besieged(r1, g, rest)) do
+        (Some(r2), _) -> r2
+        (None, Some(_)) -> r1
+        (None, None) ->
           if total(free) *. 2.0 < total(rest) || total(free) < enough do r1
           else
             let town = prey(r1, g, rest, war, bold)
@@ -160,7 +165,7 @@ mod Leviathan.Warlord do
       None -> called(r, g)
       here -> here
     end) do
-      None -> (r, Nil)
+      None -> posted(r, g, mine)
       Some((x, z)) ->
         let close = near(mine, x, z, 110.0)
         let us = if might(close) < might(near(foes(r, g), x, z, 75.0)) *. 1.2 do near(mine, x, z, 220.0) else close end
@@ -171,6 +176,71 @@ mod Leviathan.Warlord do
     match met(r1, g, nature, out) do (r2, more) -> (r2, List.append(more, used)) end
   end
 
+  -- how good a place is for its regiments to fight from, facing a way
+  pfn ground(r : Leviathan.Realm.Realm, x : Float, z : Float, yaw : Float) : Float do Leviathan.Terrain.field(r.rm_ways, r.rm_nodes, x, z, yaw) end
+  -- is there patience left to wait for an enemy to come? Three minutes in every four, so that no two armies wait for each other for ever
+  pfn patient(r : Leviathan.Realm.Realm) : Bool do r.rm_tick / 600 % 4 != 3 end
+
+  -- an army seen on its way to one of its villages is met where the land is best for it, between the two: and who went
+  pfn posted(r : Leviathan.Realm.Realm, g : Int, mine : List(StrataArmy.Field.ArBand)) : (Leviathan.Realm.Realm, List(Int)) do
+    let all = foes(r, g)
+    let asked = List.filter_map(WaM.towns_of(r, g), fn t -> match List.filter(all, fn b -> match hypot(b.ab_mx -. t.tw_x, b.ab_mz -. t.tw_z) do d -> d > 60.0 && d < 135.0 end) do
+      Nil -> None
+      them -> match near(mine, t.tw_x, t.tw_z, 85.0) do
+        us -> if might(them) < 2.0 || might(us) < might(them) *. 0.55 || List.any(us, fn b -> b.ab_near < 62.0) do None else Some((t, us, them)) end
+      end
+    end)
+    match asked do
+      Nil -> (r, Nil)
+      Cons((t, us, them), _) -> match (middle(us), middle(them)) do ((ux, uz), (x, z)) ->
+        let yaw = Math.atan2(x -. t.tw_x, z -. t.tw_z)
+        let d = hypot(x -. t.tw_x, z -. t.tw_z)
+        let spots = List.flat_map([24.0, 38.0, 52.0, 66.0], fn a -> if a > d -. 58.0 do Nil else List.filter_map([0.0, 18.0, -18.0, 36.0, -36.0], fn s ->
+          let px = t.tw_x +. a *. Math.sin(yaw) +. s *. Math.cos(yaw)
+          let pz = t.tw_z +. a *. Math.cos(yaw) -. s *. Math.sin(yaw)
+          match ground(r, px, pz, Math.atan2(x -. px, z -. pz)) do v -> if v < -20.0 do None else Some((px, pz, v -. 0.03 *. (a +. Math.abs(s)))) end end) end)
+        let here = ground(r, ux, uz, Math.atan2(x -. ux, z -. uz))
+        match List.head_opt(List.sort_by(spots, fn (a, b) -> match (a, b) do ((_, _, p), (_, _, q)) -> p > q end)) do
+          None -> (r, ids(us))
+          Some((px, pz, v)) -> if List.any(us, fn b -> WaA.busy(b)) || hypot(px -. ux, pz -. uz) < 14.0 || here > v -. 2.0 && hypot(ux -. t.tw_x, uz -. t.tw_z) > 20.0 do (r, ids(us)) else (faced(r, us, WaG.plan_for(us, them), px, pz, Math.atan2(x -. px, z -. pz), false), ids(us)) end
+        end
+      end
+    end
+  end
+  -- some regiments drawn up at (x, z) facing [yaw]
+  pfn faced(r : Leviathan.Realm.Realm, bs : List(StrataArmy.Field.ArBand), plan : Int, x : Float, z : Float, yaw : Float, push : Bool) : Leviathan.Realm.Realm do
+    let f = WaA.running(r.rm_army, ids(bs), false)
+    { r with rm_army: WaD.send(f, r.rm_ways, WaD.stands(f, ids(bs), Nil, plan, x, z, yaw, 0.0), push, false) }
+  end
+  -- those far from home with little water go to the nearest there is; those with nothing to eat go home
+  pfn fed(r : Leviathan.Realm.Realm, g : Int, rest : List(StrataArmy.Field.ArBand)) : Option(Leviathan.Realm.Realm) do
+    let out = List.filter(rest, fn b -> b.ab_near > 60.0 && Option.is_none(WaM.larder(r, b)))
+    let dry = List.filter(out, fn b -> (WaM.pack(r, b.ab_id)).su_water < 0.35 && WaM.water(r, b) < 0.5)
+    let hungry = List.filter(out, fn b -> (WaM.pack(r, b.ab_id)).su_food < 0.12)
+    if !List.is_empty(hungry) do match middle(hungry) do (x, z) -> Some(withdrawn(r, g, hungry, x, z)) end
+    else if List.is_empty(dry) do None
+    else match middle(dry) do (x, z) ->
+      let far = fn p -> match p do (a, b) -> hypot(a -. x, b -. z) end
+      match List.fold_left(r.rm_springs, None, fn (m, p) -> match m do
+        None -> if far(p) < 130.0 do Some(p) else None end
+        Some(o) -> if far(p) < far(o) do Some(p) else m end
+      end) do
+        None -> None
+        Some((a, b)) ->
+          let go = List.filter(dry, fn u -> !(WaA.busy(u) && post_off(u, a, b) < 30.0))
+          match WaW.stand_near(r.rm_ways, WaW.walker(), a, b, 14.0) do
+            Some((px, pz)) -> Some(if List.is_empty(go) do r else sent(r, go, 0, px, pz, false) end)
+            None -> None
+          end
+      end
+    end end end
+  end
+  -- a veil over those who go in, when the god has the faith for it and there are enough together to be worth it
+  pfn veiled(r : Leviathan.Realm.Realm, g : Int, bs : List(StrataArmy.Field.ArBand)) : Leviathan.Realm.Realm do
+    match middle(bs) do (x, z) ->
+      if total(near(bs, x, z, 15.0)) < 5.0 || StrataFaith.faith(r.rm_faith, g) < 110.0 || WaM.saving(r, g) || List.any(bs, fn b -> b.ab_veil > 0.0 || b.ab_near < 40.0) do r else Tuple.first(WaM.cast(r, g, 15, x, z)) end
+    end
+  end
   -- at its own gates: out to meet them, or, when they are far too many, round the store
   pfn defend(r : Leviathan.Realm.Realm, g : Int, nature : Int, us : List(StrataArmy.Field.ArBand), x : Float, z : Float) : Leviathan.Realm.Realm do
     let them = near(foes(r, g), x, z, 75.0)
@@ -235,7 +305,11 @@ mod Leviathan.Warlord do
     match middle(them) do (x, z) ->
       let hunting = Option.is_some(giant(r, g, x, z, 45.0))
       let line = if hunting do List.filter(us, fn b -> !WaR.hunter(b.ab_kind)) else us end
-      let f = WaG.lead(r.rm_army, r.rm_ways, line, them, WaG.of_nature(nature), fn p -> match p do (px, pz) -> Leviathan.Terrain.good(r.rm_ways, px, pz) end)
+      -- near its own village, and on ground that helps it, it lets them come
+      let style = WaG.of_nature(nature)
+      let at_home = fn (ux, uz) -> patient(r) && List.any(WaM.towns_of(r, g), fn t -> hypot(t.tw_x -. ux, t.tw_z -. uz) < 85.0) && List.all(us, fn b -> b.ab_near > 30.0) && ground(r, ux, uz, Math.atan2(x -. ux, z -. uz)) >= 3.0
+      let waits = match middle(us) do (ux, uz) -> at_home(ux, uz) end
+      let f = WaG.lead(r.rm_army, r.rm_ways, line, them, { style with gn_hold: style.gn_hold || waits }, fn p -> match p do (px, pz, yaw) -> ground(r, px, pz, yaw) end)
       hunt({ r with rm_army: f }, g, us, x, z)
     end
   end
@@ -326,12 +400,16 @@ mod Leviathan.Warlord do
         let plan = WaG.plan_for(others, List.filter(r.rm_army.af_bands, fn b -> b.ab_side == t.tw_side && b.ab_side != g))
         let (mx, mz) = middle(others)
         let d = hypot(mx -. t.tw_x, mz -. t.tw_z)
+        let guards = total(List.filter(near(foes(r, g), t.tw_x, t.tw_z, 70.0), fn o -> o.ab_side == t.tw_side))
+        let good = ground(r, mx, mz, Math.atan2(t.tw_x -. mx, t.tw_z -. mz)) >= 2.5
         let r1 = if !List.is_empty(there) do held(r, there, t)
-          else if d < 100.0 || t.tw_side < 0 do sent(r, others, plan, t.tw_x, t.tw_z, true)
-          else match short_of(r, t, mx, mz, 82.0) do
+          -- well placed before a village that is well guarded: it waits a while, and has someone quick show themselves at the edge of the fields
+          else if d < 100.0 && t.tw_side >= 0 && good && guards > total(others) *. 0.45 && patient(r) do baited(r, others, t)
+          else if d < 100.0 || t.tw_side < 0 do sent(if t.tw_side < 0 do r else veiled(r, g, others) end, others, plan, t.tw_x, t.tw_z, true)
+          else match staged(r, t, mx, mz) do
             Some((x, z)) -> sent(r, others, plan, x, z, true)
             None -> sent(r, others, plan, t.tw_x, t.tw_z, true)
-          end end end
+          end end end end
         match engines do
           Nil -> r1
           Cons(e, _) -> match mark_for(r, e, t) do
@@ -339,6 +417,28 @@ mod Leviathan.Warlord do
             None -> sent(r1, engines, 0, t.tw_x +. 16.0, t.tw_z +. 16.0, true)
           end
         end
+    end
+  end
+  -- the best of the ground 82 metres from a village, no more than a third of the way round it
+  pfn staged(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown, x : Float, z : Float) : Option((Float, Float)) do
+    let from = Math.atan2(x -. t.tw_x, z -. t.tw_z)
+    let spots = List.filter_map([0.0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05], fn a ->
+      let px = t.tw_x +. 82.0 *. Math.sin(from +. a)
+      let pz = t.tw_z +. 82.0 *. Math.cos(from +. a)
+      match ground(r, px, pz, from +. a +. 3.1415927) do v -> if v < -5.0 do None else Some((px, pz, v -. 4.0 *. Math.abs(a))) end end)
+    match List.head_opt(List.sort_by(spots, fn (a, b) -> match (a, b) do ((_, _, p), (_, _, q)) -> p > q end)) do
+      Some((px, pz, _)) -> Some((px, pz))
+      None -> short_of(r, t, x, z, 82.0)
+    end
+  end
+  -- one quick regiment to where the village can see it, and back when it is met
+  pfn baited(r : Leviathan.Realm.Realm, us : List(StrataArmy.Field.ArBand), t : StrataTowns.TwTown) : Leviathan.Realm.Realm do
+    match List.find(us, fn b -> role(b) == 3 || role(b) == 5) do
+      None -> r
+      Some(b) -> match short_of(r, t, b.ab_mx, b.ab_mz, 50.0) do
+        Some((x, z)) -> { r with rm_army: WaA.stance(WaA.march(WaA.running(r.rm_army, [b.ab_id], true), r.rm_ways, [WaA.post(b.ab_id, x, z, WaA.any_way(), 0)], false, false, false), [b.ab_id], 3) }
+        None -> r
+      end
     end
   end
   -- a place [far] metres this side of a village

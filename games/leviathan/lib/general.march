@@ -58,8 +58,8 @@ mod Leviathan.General do
     else 1 end end end
   end
 
-  doc "The next orders for the regiments [us] of one side against [them]. Broken ones are left alone. [good] says how good a place is to stand on, for choosing where to form up; higher is better."
-  fn lead(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us0 : List(StrataArmy.Field.ArBand), them0 : List(StrataArmy.Field.ArBand), style : GnStyle, good : (Float, Float) -> Float needs c) : StrataArmy.Field.ArField needs c do
+  doc "The next orders for the regiments [us] of one side against [them]. Broken ones are left alone. [good] says how good a place (x, z) is to fight from facing a way, for choosing where to form up; higher is better. They do not go up a hill at an enemy who waits on it until they have looked for another way for forty seconds."
+  fn lead(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us0 : List(StrataArmy.Field.ArBand), them0 : List(StrataArmy.Field.ArBand), style : GnStyle, good : (Float, Float, Float) -> Float needs c) : StrataArmy.Field.ArField needs c do
     let us = List.filter(us0, fn b -> b.ab_mood < 3)
     let them = List.filter(them0, fn b -> b.ab_mood < 3)
     if List.is_empty(us) || List.is_empty(them) do f
@@ -67,10 +67,15 @@ mod Leviathan.General do
     else
       let gap = List.fold_left(us, 1000.0, fn (m, b) -> List.fold_left(them, m, fn (n, o) -> Math.min_float(n, apart(b, o))))
       let met = List.any(us, fn b -> b.ab_near < 11.0)
-      if gap > 58.0 && !met do formed_up(f, w, us, them, style, good)
+      if !met && (gap > 58.0 || gap > 34.0 && uphill(us, them)) do formed_up(f, w, us, them, style, good)
       else if !met && gap > 30.0 && !ready(us) do f
       else fought(f, w, us, them, style, met) end end
     end end
+  end
+  -- do those who wait for us stand well over us, and is there still patience to look for a better way?
+  pfn uphill(us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand)) : Bool do
+    let n = int_to_float(List.length(us))
+    List.fold_left(us, 0.0, fn (s, b) -> s +. b.ab_rise) /. n < -3.5 && List.any(us, fn b -> b.ab_stood < 40.0) && !List.any(them, fn b -> b.ab_busy > 0) && !coming(us, them)
   end
   -- all of them at the middle of the enemy, and at the next middle when that is done
   pfn lumped(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand)) : StrataArmy.Field.ArField do
@@ -85,7 +90,7 @@ mod Leviathan.General do
   end
 
   -- out of reach of them, in an army formation, on the best ground about
-  pfn formed_up(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand), style : GnStyle, good : (Float, Float) -> Float) : StrataArmy.Field.ArField do
+  pfn formed_up(f : StrataArmy.Field.ArField, w : StrataLand.Ways.LdWays, us : List(StrataArmy.Field.ArBand), them : List(StrataArmy.Field.ArBand), style : GnStyle, good : (Float, Float, Float) -> Float) : StrataArmy.Field.ArField do
     match (middle(us), middle(them)) do ((mx, mz), (x, z)) ->
       let d = Math.max_float(1.0, hypot(x -. mx, z -. mz))
       let yaw = Math.atan2(x -. mx, z -. mz)
@@ -94,15 +99,17 @@ mod Leviathan.General do
       else
         -- nearer by stages, so that the line is whole when it arrives
         let far = Math.max_float(50.0, d -. 45.0)
-        let at = fn (back, side) -> (x -. Math.sin(yaw) *. back -. Math.cos(yaw) *. side, z -. Math.cos(yaw) *. back +. Math.sin(yaw) *. side)
-        let spots = List.flat_map([0.0, 14.0, 28.0], fn b -> List.map([0.0, 18.0, -18.0], fn s -> (at(far +. b, s), b +. Math.abs(s) *. 0.5)))
+        let at = fn (back, side) -> (x -. Math.sin(yaw) *. back -. Math.cos(yaw) *. side, z -. Math.cos(yaw) *. back +. Math.sin(yaw) *. side, yaw)
+        -- or from another side of them altogether, for a longer walk
+        let round_ = fn a -> ((x -. Math.sin(yaw +. a) *. far, z -. Math.cos(yaw +. a) *. far, yaw +. a), 0.6 *. d *. Math.abs(a))
+        let spots = List.append(List.flat_map([0.0, 14.0, 28.0], fn b -> List.map([0.0, 18.0, -18.0], fn s -> (at(far +. b, s), b +. Math.abs(s) *. 0.5))), List.map([0.6, -0.6, 1.2, -1.2], round_))
         let here = style.gn_hold && List.all(us, fn b -> !GnA.busy(b)) && d < 130.0
         if here do f
         else match List.fold_left(spots, None, fn (m, s) -> match s do (p, cost) -> match good(p) -. cost *. 0.06 do v -> match m do
           None -> Some((p, v))
           Some((_, u)) -> if v > u do Some((p, v)) else m end
         end end end) do
-          Some(((px, pz), _)) -> GnD.send(GnA.running(f, ids(us), false), w, drawn(f, us, them, style, px, pz, yaw), true, false)
+          Some(((px, pz, way), _)) -> if d < 100.0 && hypot(px -. mx, pz -. mz) < 12.0 do f else GnD.send(GnA.running(f, ids(us), false), w, drawn(f, us, them, style, px, pz, way), true, false) end
           None -> f
         end end
       end

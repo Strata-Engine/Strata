@@ -26,6 +26,7 @@ others' rules, and none edits the world. The game joins them.
 | `strata_tiles` | block textures from a pattern, two colours and a seed | Strata |
 | `strata_command` | the selection, control groups, fronts drawn with the mouse, army formations, the camera | Strata |
 | `strata_army` | kinds of soldier, regiments in the field, their formations and nerve | `strata_land` |
+| `strata_supply` | the food and water regiments carry | nothing |
 | `strata_creature` | a creature's mind, and its body and clips | `strata_land` |
 | `strata_faith` | towns' faith, influence, belief | Strata |
 | `strata_hand` | a hand that lifts and throws, and thrown-body flight | `strata_command` |
@@ -190,6 +191,46 @@ battles last; `STRATA_TIMES` is how many of each. Change a number in the rules, 
 
 `STRATA_BENCH=2` times a battle of four hundred men. `STRATA_SHOW=10` draws one,
 `STRATA_WARP` seconds in, and with `STRATA_FILM` as the camera sees it.
+
+## A battle seen from the ground
+
+Battles are fought on the map itself, not on one made for them. Walls, bridges,
+woods and villages are then part of the battle, and the war goes on round it.
+Enter goes down to the nearest one (`Leviathan.Fight`), and Enter again leaves.
+
+- **The view** comes as near as 5 metres and looks along the land. Drag the
+  middle button to turn and lean it. Page Up and Page Down lean it too. `/` goes
+  with the regiments picked, `[` and `]` step from one to the next.
+- **Time** runs at about a third. Backspace sets that on or off. P still stops it.
+- **Over the field** are both armies' men and morale, and how the strength is
+  shared. An army's morale is its regiments' nerve, man for man. Those who run
+  count as nothing. Enemies you cannot see are not counted.
+- **Under it** is a card for each regiment: men, the one thing that matters most
+  now, and bars for nerve, breath and supplies. A click picks it, Shift adds it,
+  a second click goes to it. The orders are over the cards.
+
+## Ground
+
+- **Battlefields.** The map has three, five or seven by its size, between the
+  villages: a knoll, a pass, a ridge or a hollow (`StrataLand.Arenas`). Woods are
+  planted at their sides.
+- **Height.** Shots carry 3% further a voxel. A charge gains or loses 16% a
+  voxel, between a quarter and twice. Men with an enemy near take heart from
+  height, and tire climbing.
+- **Woods** hide a regiment that does not hurry. They slow foot by 35% and riders
+  by 55%. The Ixim's forest soldiers are not slowed.
+- **The veil** is a miracle (a closed eye). It hides your regiments for 45
+  seconds, wherever they go, until they fight.
+- **Rivals** look for the best ground near them (`StrataLand.Holds.worth`) and
+  meet you there. They go round a side rather than attack uphill, keep a force
+  waiting on good ground, and may show a quick regiment to draw you on.
+
+## Supplies
+
+Each regiment carries food for five minutes and water for a little over three. In
+a village of yours or an ally's it eats from the store. At a river, a spring or a
+village it drinks. With none it loses heart, tires sooner, goes slower and breaks
+easily. Rivals go to drink, and turn home when they are hungry.
 
 ## Fighting a leviathan
 

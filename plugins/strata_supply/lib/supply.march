@@ -1,0 +1,65 @@
+-- Supply — what regiments on the march eat and drink.
+--
+-- Each regiment carries a pack of food and of water, each from 1 (full) down
+-- to 0 (empty), and then below 0, as far as -1, the longer it goes without.
+-- Where the game says there is a larder it eats from that and fills its
+-- pack; by water it drinks. Nothing here knows what a regiment or a larder
+-- is: they are numbers.
+mod StrataSupply do
+
+  type SuPack = { su_id : Int, su_food : Float, su_water : Float }
+  -- how many seconds full packs last, how many it takes to fill them, how many without until it can get no worse, and the food that one mouth eats in a second
+  type SuRules = { sr_food : Float, sr_water : Float, sr_eat : Float, sr_drink : Float, sr_worst : Float, sr_mouth : Float }
+  -- a regiment as supply sees it: its mouths, how hard it works (1 the usual), the larder it is at (-1 for none), and how much water there is about it, 0 to 1
+  type SuPlace = { sl_id : Int, sl_mouths : Float, sl_toil : Float, sl_larder : Int, sl_water : Float }
+
+  doc "Packs that last 300 seconds for food and 200 for water, filled in 12 and 8, for mouths that eat [mouth] food a second."
+  fn rules(mouth : Float) : SuRules do { sr_food: 300.0, sr_water: 200.0, sr_eat: 12.0, sr_drink: 8.0, sr_worst: 120.0, sr_mouth: mouth } end
+  doc "A regiment as supply sees it."
+  fn place(id : Int, mouths : Float, toil : Float, larder : Int, water : Float) : SuPlace do { sl_id: id, sl_mouths: mouths, sl_toil: toil, sl_larder: larder, sl_water: water } end
+  doc "The pack of regiment [id]; a full one if it has not been seen yet."
+  fn pack(ps : List(SuPack), id : Int) : SuPack do List.find(ps, fn p -> p.su_id == id) |> Option.unwrap_or({ su_id: id, su_food: 1.0, su_water: 1.0 }) end
+
+  pfn clamp(v : Float) : Float do Math.max_float(-1.0, Math.min_float(1.0, v)) end
+  -- a pack used for [dt] seconds that lasts [whole]; an empty one goes down to -1 in [worst]
+  pfn used(v : Float, dt : Float, whole : Float, worst : Float) : Float do if v > 0.0 do Math.max_float(0.0 -. dt /. worst, v -. dt /. whole) else clamp(v -. dt /. worst) end end
+
+  doc "[dt] seconds on: the packs of the regiments in [places], the others forgotten, and what was eaten from each larder. [stock] says how much food a larder has."
+  fn step(ps : List(SuPack), u : SuRules, places : List(SuPlace), stock : Int -> Float needs c, dt : Float) : (List(SuPack), List((Int, Float))) needs c do
+    let (packs, eaten) = List.fold_left(places, (Nil, Nil), fn (acc, l) -> match acc do (done, took) ->
+      let p = pack(ps, l.sl_id)
+      let water = if l.sl_water > 0.0 do clamp(Math.max_float(0.0, p.su_water) +. l.sl_water *. dt /. u.sr_drink) else used(p.su_water, dt *. l.sl_toil, u.sr_water, u.sr_worst) end
+      let gone = List.fold_left(took, 0.0, fn (n, t) -> if Tuple.first(t) == l.sl_larder do n +. Tuple.second(t) else n end)
+      let meal = l.sl_mouths *. u.sr_mouth *. dt
+      -- filling a pack takes the food it holds
+      let fill = Math.min_float(dt /. u.sr_eat, 1.0 -. Math.max_float(0.0, p.su_food))
+      let wants = meal +. fill *. u.sr_food *. u.sr_mouth *. l.sl_mouths
+      let has = if l.sl_larder < 0 do 0.0 else Math.max_float(0.0, stock(l.sl_larder) -. gone) end
+      if l.sl_larder >= 0 && has >= wants do (Cons({ su_id: l.sl_id, su_food: Math.max_float(0.0, p.su_food) +. fill, su_water: water }, done), Cons((l.sl_larder, wants), took))
+      else (Cons({ su_id: l.sl_id, su_food: used(p.su_food, dt, u.sr_food, u.sr_worst), su_water: water }, done), took) end end)
+    (List.reverse(packs), List.reverse(eaten))
+  end
+
+  doc "How badly a pack is missed: 0 while there is anything in it, and up to 1 the longer it is empty."
+  fn lack(v : Float) : Float do Math.max_float(0.0, 0.0 -. v) end
+  doc "What going without takes from a regiment's nerve, in points: up to 24 for hunger and 28 for thirst. An empty pack takes 6 at once."
+  fn dismay(p : SuPack) : Float do part(p.su_food, 18.0) +. part(p.su_water, 22.0) end
+  pfn part(v : Float, most : Float) : Float do if v > 0.0 do 0.0 else 6.0 +. most *. lack(v) end end
+  doc "How many times as soon as usual it tires: up to twice for hunger, and three times for thirst."
+  fn toll(p : SuPack) : Float do 1.0 +. lack(p.su_food) +. 2.0 *. lack(p.su_water) end
+  doc "How much of its usual pace it keeps."
+  fn pace(p : SuPack) : Float do 1.0 -. 0.15 *. lack(p.su_food) -. 0.2 *. lack(p.su_water) end
+  doc "What it is short of: 0 nothing, 1 food is low, 2 water is low, 3 it is hungry, 4 it thirsts. The worst comes first."
+  fn want(p : SuPack) : Int do if p.su_water <= 0.0 do 4 else if p.su_food <= 0.0 do 3 else if p.su_water < 0.3 do 2 else if p.su_food < 0.3 do 1 else 0 end end end end end
+
+  doc "The packs as a value, for Strata.Pack."
+  fn of_packs(ps : List(SuPack)) : Strata.Pack.PkValue do Strata.Pack.of_list(ps, fn p -> PkList([PkInt(p.su_id), PkFloat(p.su_food), PkFloat(p.su_water)])) end
+  doc "The packs back from their value; None if it is not one."
+  fn to_packs(v : Strata.Pack.PkValue) : Option(List(SuPack)) do Strata.Pack.to_list(v, fn p -> to_pack(p)) end
+  pfn to_pack(v : Strata.Pack.PkValue) : Option(SuPack) do
+    match v do
+      PkList([PkInt(id), PkFloat(food), PkFloat(water)]) -> Some({ su_id: id, su_food: food, su_water: water })
+      _ -> None
+    end
+  end
+end
