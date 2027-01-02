@@ -1,0 +1,90 @@
+-- Diplomat — how a rival god deals with the others.
+--
+-- At each of its turns it answers what it has been offered; breaks with an
+-- ally it has fallen out with; looks for an ally when someone has made an
+-- enemy of them both; and, now and then, opens a trade route, sends a
+-- missionary where it cannot work wonders itself, or a gift to a god it
+-- nearly has for a friend. It uses the commands a player has
+-- (Leviathan.Envoys), and pays what a player pays.
+mod Leviathan.Diplomat do
+
+  alias StrataAccord.Bonds as DpB
+  alias Leviathan.Envoys as DpE
+  alias Leviathan.Pacts as DpP
+  alias Leviathan.Realm as DpM
+
+  -- something now and then: one turn in [n]
+  pfn now_and_then(r : Leviathan.Realm.Realm, g : Int, salt : Int, n : Int) : Bool do Strata.Seed.cell(r.rm_seed, 2207, r.rm_tick, g, salt) / 64 % n == 0 end
+
+  doc "God [g]'s turn at it."
+  fn turn(r : Leviathan.Realm.Realm, g : Int, nature : Int) : Leviathan.Realm.Realm do
+    let r1 = answers(r, g)
+    match DpB.allies(r1.rm_bonds, g) do
+      Cons(a, _) -> if DpB.between(r1.rm_bonds, g, a) < -10.0 do Tuple.first(DpE.break_pact(r1, g, a)) else errands(r1, g, nature) end
+      Nil -> errands(suits(r1, g), g, nature)
+    end
+  end
+  pfn answers(r : Leviathan.Realm.Realm, g : Int) : Leviathan.Realm.Realm do
+    List.fold_left(DpB.offers_to(r.rm_bonds, g), r, fn (a, o) -> Tuple.first(DpE.answer(a, o, if o.ko_what == 0 do DpE.willing(a, g, o.ko_from) else fair(a, o.ko_b, o.ko_a) end)))
+  end
+  -- is the other village's faith no great danger to this one? One that believes much more, and in another god, is let alone
+  pfn fair(r : Leviathan.Realm.Realm, mine : Int, theirs : Int) : Bool do
+    let love = fn t -> match StrataFaith.town_of(r.rm_faith, t) do
+      Some(f) -> if f.ft_god < 0 do 0.0 else StrataFaith.belief(f, f.ft_god) end
+      None -> 0.0
+    end
+    DpM.side_of_town(r, mine) == DpM.side_of_town(r, theirs) || love(theirs) < love(mine) *. 1.4 +. 10.0
+  end
+  -- an alliance offered to whoever it wants most; the player is left to find its feet for three minutes
+  pfn suits(r : Leviathan.Realm.Realm, g : Int) : Leviathan.Realm.Realm do
+    if !now_and_then(r, g, 1, 4) do r
+    else match List.find(r.rm_gods, fn o -> o.go_id != g && (o.go_id != 0 || r.rm_time > 180.0) && DpE.ally_bars(r, g, o.go_id) == "" && DpE.willing(r, g, o.go_id)) do
+      Some(o) -> Tuple.first(DpE.offer_pact(r, g, o.go_id))
+      None -> r
+    end end
+  end
+  pfn errands(r : Leviathan.Realm.Realm, g : Int, nature : Int) : Leviathan.Realm.Realm do
+    if Option.is_some(Leviathan.Warlord.threat(r, g)) do r
+    else
+      let r1 = if now_and_then(r, g, 2, 5) do market(r, g) else r end
+      let r2 = if now_and_then(r, g, 3, if nature == 1 do 6 else 14 end) do preach(r1, g) else r1 end
+      if now_and_then(r, g, 4, 15) do courts(r2, g) else r2 end
+    end
+  end
+  -- a route from one of its villages to the nearest that will have one: to another people first, then between its own
+  pfn market(r : Leviathan.Realm.Realm, g : Int) : Leviathan.Realm.Realm do
+    let mine = DpM.towns_of(r, g)
+    let pairs = List.flat_map(mine, fn a -> List.filter_map(r.rm_towns.ts_towns, fn b -> if DpE.trade_bars(r, a.tw_id, b.tw_id) == "" && fair(r, a.tw_id, b.tw_id) do Some((a.tw_id, b.tw_id, DpE.apart(a, b) +. (if b.tw_side == g do 250.0 else 0.0 end))) else None end))
+    -- a village keeps one place free for what may be offered to it
+    match List.head_opt(List.sort_by(pairs, fn (p, q) -> match (p, q) do ((_, _, d), (_, _, e)) -> d <= e end)) do
+      Some((a, b, _)) -> if List.length(StrataAccord.Roads.routes_of(r.rm_roads, a)) >= DpP.routes() - 1 && List.length(mine) > 1 do r else Tuple.first(DpE.trade(r, a, b)) end
+      None -> r
+    end
+  end
+  -- a missionary to the village easiest to win, of those beyond its own reach and not sure to kill one; an ally's are let alone
+  pfn preach(r : Leviathan.Realm.Realm, g : Int) : Leviathan.Realm.Realm do
+    if DpM.saving(r, g) || DpM.purse(r, g, "faith") < 120.0 do r
+    else
+      let want = fn b -> match StrataFaith.town_of(r.rm_faith, b.tw_id) do
+        Some(f) -> StrataFaith.asks(r.rm_faith, f) -. StrataFaith.belief(f, g)
+        None -> 1000.0
+      end
+      let marks = List.filter(r.rm_towns.ts_towns, fn b -> !DpM.spares(r, g, b.tw_side) && DpB.regard(r.rm_bonds, b.tw_id, b.tw_side, g) > -15.0 && want(b) < 170.0 && (b.tw_side != 0 || r.rm_time > 300.0))
+      match List.head_opt(List.sort_by(marks, fn (a, b) -> want(a) <= want(b))) do
+        None -> r
+        Some(b) -> match List.head_opt(List.sort_by(DpM.towns_of(r, g), fn (p, q) -> DpE.apart(p, b) <= DpE.apart(q, b))) do
+          Some(a) -> Tuple.first(DpE.mission(r, g, a.tw_id, b.tw_id))
+          None -> r
+        end
+      end
+    end
+  end
+  -- food and wood, when there is plenty, for a god that a little more would win over
+  pfn courts(r : Leviathan.Realm.Realm, g : Int) : Leviathan.Realm.Realm do
+    if DpM.saving(r, g) || DpM.purse(r, g, "food") < 300.0 || DpM.purse(r, g, "wood") < 160.0 do r
+    else match List.find(r.rm_gods, fn o -> o.go_id != g && !DpE.willing(r, g, o.go_id) && DpE.interest(r, g, o.go_id) > 12.0 && DpE.ally_bars(r, g, o.go_id) == "") do
+      Some(o) -> Tuple.first(DpE.gift(r, g, o.go_id))
+      None -> r
+    end end
+  end
+end

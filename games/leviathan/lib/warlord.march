@@ -27,10 +27,10 @@ mod Leviathan.Warlord do
   pfn ids(bs : List(StrataArmy.Field.ArBand)) : List(Int) do List.map(bs, fn b -> b.ab_id) end
   pfn role(b : StrataArmy.Field.ArBand) : Int do List.head_opt(WaD.roles(b.ab_kind)) |> Option.unwrap_or(0) end
   pfn near(bs : List(StrataArmy.Field.ArBand), x : Float, z : Float, d : Float) : List(StrataArmy.Field.ArBand) do List.filter(bs, fn b -> hypot(b.ab_mx -. x, b.ab_mz -. z) < d) end
-  pfn foes(r : Leviathan.Realm.Realm, g : Int) : List(StrataArmy.Field.ArBand) do List.filter(r.rm_army.af_bands, fn b -> b.ab_side != g && b.ab_mood < 3) end
+  pfn foes(r : Leviathan.Realm.Realm, g : Int) : List(StrataArmy.Field.ArBand) do List.filter(r.rm_army.af_bands, fn b -> !WaM.spares(r, g, b.ab_side) && b.ab_mood < 3) end
   pfn post_off(b : StrataArmy.Field.ArBand, x : Float, z : Float) : Float do match b.ab_post do (px, pz) -> hypot(px -. x, pz -. z) end end
   -- an enemy's leviathan on its feet within [d]
-  pfn giant(r : Leviathan.Realm.Realm, g : Int, x : Float, z : Float, d : Float) : Option(StrataCreature.Mind.CrMind) do List.find(r.rm_minds, fn c -> c.cr_side != g && !WaC.down(c) && hypot(c.cr_x -. x, c.cr_z -. z) < d) end
+  pfn giant(r : Leviathan.Realm.Realm, g : Int, x : Float, z : Float, d : Float) : Option(StrataCreature.Mind.CrMind) do List.find(r.rm_minds, fn c -> !WaM.spares(r, g, c.cr_side) && !WaC.down(c) && hypot(c.cr_x -. x, c.cr_z -. z) < d) end
 
   -- ── Raising ──────────────────────────────────────────────────────────────
   doc "How many villagers are under arms for god [g]."
@@ -60,11 +60,11 @@ mod Leviathan.Warlord do
     let hunters = List.filter(can, fn k -> WaR.hunter(k))
     let hunting = total(List.filter(bs, fn b -> WaR.hunter(b.ab_kind)))
     -- an enemy's leviathan grown big, or come close, is answered: up to a third of its soldiers hunt
-    let feared = List.any(r.rm_minds, fn c -> c.cr_side != g && !WaC.down(c) && (c.cr_size > 0.25 || hypot(c.cr_x -. t.tw_x, c.cr_z -. t.tw_z) < 90.0))
+    let feared = List.any(r.rm_minds, fn c -> !WaM.spares(r, g, c.cr_side) && !WaC.down(c) && (c.cr_size > 0.25 || hypot(c.cr_x -. t.tw_x, c.cr_z -. t.tw_z) < 90.0))
     if feared && !List.is_empty(hunters) && all > 2.0 && hunting *. 3.0 <= all do List.head_opt(List.reverse(hunters)) |> Option.unwrap_or(-1)
     else if all >= 6.0 && List.member(can, 16) && !List.any(bs, fn b -> b.ab_kind == 16) do 16
     else
-      let riding = List.any(r.rm_army.af_bands, fn b -> b.ab_side != g && WaR.mounted(b.ab_kind))
+      let riding = List.any(r.rm_army.af_bands, fn b -> !WaM.spares(r, g, b.ab_side) && WaR.mounted(b.ab_kind))
       let want = fn i -> (List.nth_opt(mix(nature), i) |> Option.unwrap_or(0.0)) +. (if i == 1 && riding do 0.15 else 0.0 end)
       let plain = List.filter(can, fn k -> !WaR.hunter(k) && k != 16 && (all >= 6.0 || k != 5 && k != 7))
       let first_ = fn k -> List.head_opt(WaD.roles(k)) |> Option.unwrap_or(0)
@@ -92,14 +92,28 @@ mod Leviathan.Warlord do
     let near_ = fn (x, z) -> List.any(ts, fn t -> hypot(x -. t.tw_x, z -. t.tw_z) < 48.0)
     match List.find(foes(r, g), fn b -> near_(b.ab_mx, b.ab_mz)) do
       Some(b) -> Some((b.ab_mx, b.ab_mz))
-      None -> Option.map(List.find(r.rm_minds, fn c -> c.cr_side != g && !WaC.down(c) && near_(c.cr_x, c.cr_z) && c.cr_deed >= 7 && c.cr_deed <= 9), fn c -> (c.cr_x, c.cr_z))
+      None -> Option.map(List.find(r.rm_minds, fn c -> !WaM.spares(r, g, c.cr_side) && !WaC.down(c) && near_(c.cr_x, c.cr_z) && c.cr_deed >= 7 && c.cr_deed <= 9), fn c -> (c.cr_x, c.cr_z))
     end
   end
-  doc "What the god has its regiments do now: home first; then whoever meets an enemy fights or goes home; then out, when there are enough, at the weakest village in reach. [keen] is how soon it thinks there are enough."
+  -- an enemy at an ally's village near one of its own, and where
+  pfn called(r : Leviathan.Realm.Realm, g : Int) : Option((Float, Float)) do
+    let mine = WaM.towns_of(r, g)
+    List.fold_left(StrataAccord.Bonds.allies(r.rm_bonds, g), None, fn (b, a) -> match b do
+      Some(_) -> b
+      None -> match threat(r, a) do
+        Some((x, z)) -> if List.any(mine, fn t -> hypot(x -. t.tw_x, z -. t.tw_z) < 170.0) do Some((x, z)) else None end
+        None -> None
+      end
+    end)
+  end
+  doc "What the god has its regiments do now: home first, or an ally's home near by; then whoever meets an enemy fights or goes home; then out, when there are enough, at the weakest village in reach. [keen] is how soon it thinks there are enough."
   fn lead(r : Leviathan.Realm.Realm, g : Int, nature : Int, keen : Float) : Leviathan.Realm.Realm do
     let mine = List.filter(WaA.bands_of(r.rm_army, g), fn b -> !WaA.broken(b))
     if List.is_empty(mine) do r
-    else match threat(r, g) do
+    else match (match threat(r, g) do
+      None -> called(r, g)
+      here -> here
+    end) do
       Some((x, z)) -> defend(r, g, mine, x, z)
       None ->
         let homes = WaM.towns_of(r, g)
@@ -233,7 +247,7 @@ mod Leviathan.Warlord do
       Cons(u, _) ->
         let scored = List.filter_map(r.rm_towns.ts_towns, fn t ->
           let guards = total(List.filter(near(r.rm_army.af_bands, t.tw_x, t.tw_z, 60.0), fn o -> o.ab_side == t.tw_side && o.ab_side != g))
-          if t.tw_side == g || t.tw_side == 0 && !war || guards *. 4.0 > total(us) *. 5.0 do None else Some((t, hypot(u.ab_mx -. t.tw_x, u.ab_mz -. t.tw_z) +. guards *. 14.0 +. (if t.tw_side < 0 do 30.0 else 0.0 end))) end)
+          if WaM.spares(r, g, t.tw_side) || t.tw_side == 0 && !war || guards *. 4.0 > total(us) *. 5.0 do None else Some((t, hypot(u.ab_mx -. t.tw_x, u.ab_mz -. t.tw_z) +. guards *. 14.0 +. (if t.tw_side < 0 do 30.0 else 0.0 end))) end)
         Option.map(List.fold_left(scored, None, fn (b, s) -> match (b, s) do
           (None, _) -> Some(s)
           (Some((_, d)), (_, e)) -> if e < d do Some(s) else b end

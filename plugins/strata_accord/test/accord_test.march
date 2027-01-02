@@ -1,0 +1,130 @@
+-- Feelings move and fade, alliances are made and broken, and travellers walk.
+mod StrataAccord.Test.Accord do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias StrataAccord.Bonds as KtB
+  alias StrataAccord.Roads as KtR
+  alias StrataAccord.Saved as KtS
+
+  pfn later(s : StrataAccord.Bonds.KnBonds, n : Int) : StrataAccord.Bonds.KnBonds do List.fold_left(List.range(0, n), s, fn (a, _) -> Tuple.first(KtB.step(a, 0.1, 30.0, 1.0))) end
+  pfn near(a : Float, b : Float) : Bool do Math.abs(a -. b) < 0.01 end
+  pfn same(a : Strata.Pack.PkValue, b : Strata.Pack.PkValue) : Bool do
+    match (a, b) do
+      (PkInt(x), PkInt(y)) -> x == y
+      (PkFloat(x), PkFloat(y)) -> x == y
+      (PkList(xs), PkList(ys)) -> List.length(xs) == List.length(ys) && List.all(List.zip(xs, ys), fn p -> match p do (x, y) -> same(x, y) end)
+      _ -> false
+    end
+  end
+  pfn way() : List((Float, Float)) do [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)] end
+  pfn even(_p : (Float, Float)) : Float do 1.0 end
+  -- [n] steps of a tenth of a second, and what happened, in order
+  pfn walk(s : StrataAccord.Roads.KnRoads, n : Int) : (StrataAccord.Roads.KnRoads, List(Int)) do
+    List.fold_left(List.range(0, n), (s, Nil), fn (acc, _) -> match acc do (a, seen) -> match KtR.step(a, 2.0, even, 0.1) do (b, evs) -> (b, List.append(seen, List.map(evs, fn e -> match KtR.event_parts(e) do (k, _, _) -> k end))) end end)
+  end
+  pfn trader(s : StrataAccord.Roads.KnRoads) : StrataAccord.Roads.KnRoads do Tuple.first(KtR.set_out(s, 0, 1, 5, 6, -1, way(), (0, 20.0), 3, 900.0, 40.0)) end
+
+  describe "bonds" do
+    test "a deed is felt from both ends, and stays within its bounds" do
+      let s = KtB.stir(KtB.stir(KtB.start(), 2, 1, -30.0), 1, 2, -90.0)
+      let _ = Test.assert_true(near(KtB.between(s, 1, 2), -100.0) && near(KtB.between(s, 2, 1), -100.0), "both ends")
+      Test.assert_true(near(KtB.between(KtB.stir(KtB.start(), -1, 2, 50.0), -1, 2), 0.0), "no side, no bond")
+    end
+    test "feelings fade to nothing, and those of allies to fondness" do
+      let s = KtB.join(KtB.stir(KtB.touch(KtB.start(), 7, 1, -4.0), 0, 1, 5.0), 0, 2, 10.0)
+      let t = later(s, 400)
+      let _ = Test.assert_true(near(KtB.between(t, 0, 1), 0.0) && near(KtB.of_place(t, 7, 1), 0.0), "forgotten")
+      Test.assert_true(near(KtB.between(t, 0, 2), 30.0), "fond")
+    end
+    test "a place thinks half of what its side does" do
+      let s = KtB.stir(KtB.touch(KtB.start(), 7, 1, 10.0), 0, 1, -40.0)
+      let _ = Test.assert_true(near(KtB.regard(s, 7, 0, 1), -10.0), "with a side")
+      Test.assert_true(near(KtB.regard(s, 7, -1, 1), 10.0), "with none")
+    end
+  end
+  describe "alliances" do
+    test "allies are at peace, and a broken word costs the one who broke it with everyone" do
+      let s = KtB.join(KtB.start(), 0, 1, 10.0)
+      let _ = Test.assert_true(KtB.allied(s, 1, 0) && KtB.at_peace(s, 0, 1) && !KtB.at_peace(s, 0, 2), "allies")
+      let _ = Test.assert_eq("1", String.join(List.map(KtB.allies(s, 0), fn i -> int_to_string(i)), ","), "who")
+      let b = KtB.betray(s, 0, 1, [0, 1, 2], [7], 50.0, 0.4, 20.0, 300.0)
+      let _ = Test.assert_true(!KtB.allied(b, 0, 1) && near(KtB.between(b, 0, 1), -40.0), "the ally")
+      let _ = Test.assert_true(near(KtB.between(b, 0, 2), -20.0) && near(KtB.of_place(b, 7, 0), -20.0), "the others")
+      let _ = Test.assert_true(near(KtB.between(b, 1, 2), 0.0) && near(KtB.of_place(b, 7, 1), 0.0), "not the one betrayed")
+      let _ = Test.assert_true(KtB.at_peace(b, 0, 1) && !KtB.at_peace(later(b, 21), 0, 1), "a truce, and its end")
+      Test.assert_true(KtB.wait_for(b, 1, 0, 0) > 299.0 && KtB.wait_for(later(b, 301), 0, 1, 0) <= 0.0, "no new one for a while")
+    end
+    test "an offer runs out, or is answered" do
+      let s = KtB.propose(KtB.start(), 1, 0, 0, -1, -1, 5.0)
+      let _ = Test.assert_eq(1, List.length(KtB.offers_to(s, 0)), "on the table")
+      let _ = Test.assert_eq(0, List.length(KtB.offers_to(later(s, 6), 0)), "run out")
+      match KtB.offers_to(s, 0) do
+        Cons(o, _) -> match KtB.answered(s, o, 60.0) do t -> Test.assert_true(List.is_empty(KtB.offers_to(t, 0)) && KtB.wait_for(t, 1, 0, 0) > 59.0 && KtB.wait_for(t, 0, 1, 0) <= 0.0, "answered") end
+        Nil -> Test.assert_true(false, "an offer")
+      end
+    end
+    test "a side that is gone leaves nothing" do
+      let s = KtB.gone(KtB.propose(KtB.join(KtB.touch(KtB.stir(KtB.start(), 1, 2, 9.0), 7, 1, 9.0), 1, 0, 0.0), 1, 2, 1, 7, 8, 9.0), 1)
+      Test.assert_true(List.is_empty(s.kn_sides) && List.is_empty(s.kn_homes) && List.is_empty(s.kn_pacts) && List.is_empty(s.kn_offers), "nothing")
+    end
+  end
+  describe "roads" do
+    test "a traveller walks the way and is told of at its end, then walks home by it" do
+      let s = trader(KtR.start(100))
+      match walk(s, 104) do (a, seen) ->
+        let _ = Test.assert_true(!List.is_empty(seen) && List.all(seen, fn k -> k == 0), "there")
+        match walk(KtR.turn_back(a, 100), 106) do (b, seen2) ->
+          let _ = Test.assert_true(!List.is_empty(seen2) && List.all(seen2, fn k -> k == 1), "home")
+          match KtR.walker(b, 100) do
+            Some(w) -> Test.assert_true(near(w.kw_x, 0.0) && near(w.kw_z, 0.0), "where it began")
+            None -> Test.assert_true(false, "still told of")
+          end end end
+    end
+    test "one who stays is told of each second, and then is done" do
+      let s = KtR.stay(trader(KtR.start(100)), 100, 3.0)
+      match walk(s, 31) do (_, seen) -> Test.assert_true(List.length(List.filter(seen, fn k -> k == 2)) >= 2 && List.member(seen, 3), "stays") end
+    end
+    test "one who is hurt enough is gone, and it is known by whom" do
+      let s = trader(KtR.start(100))
+      match KtR.hurt(s, 100, 30.0, 2) do (a, e1) -> match KtR.hurt(a, 100, 30.0, 2) do (b, e2) ->
+        let _ = Test.assert_true(List.is_empty(e1) && List.is_empty(b.ky_walkers), "gone")
+        Test.assert_eq(2, List.fold_left(e2, -9, fn (_, e) -> match KtR.event_parts(e) do (k, _, by_) -> if k == 4 do by_ else -9 end end), "by whom") end end
+    end
+    test "a route is opened once, waits for its trader, and sends it home when it is closed" do
+      let s = KtR.open_(KtR.open_(KtR.start(100), 5, 6, 1, way(), 1.0), 6, 5, 1, way(), 1.0)
+      let _ = Test.assert_eq(1, List.length(s.ky_routes), "one route")
+      let _ = Test.assert_eq(0, List.length(KtR.due(s)), "not yet")
+      let t = Tuple.first(walk(s, 12))
+      match KtR.due(t) do
+        Cons(r, _) ->
+          let u = Tuple.first(walk(Tuple.first(KtR.set_out(t, 0, 1, 5, 6, r.kr_id, r.kr_way, (0, 1.0), 0, 900.0, 40.0)), 20))
+          let _ = Test.assert_eq(0, List.length(KtR.due(u)), "one at a time")
+          match List.head_opt((KtR.close(u, r.kr_id)).ky_walkers) do
+            Some(w) -> Test.assert_eq(1, w.kw_leg, "going home")
+            None -> Test.assert_true(false, "a trader")
+          end
+        Nil -> Test.assert_true(false, "due")
+      end
+    end
+  end
+  describe "saves" do
+    test "bonds and roads come back as they were" do
+      let b = KtB.propose(KtB.betray(KtB.join(KtB.touch(KtB.stir(KtB.start(), 0, 2, -12.5), 9, 1, 3.0), 0, 1, 5.0), 0, 1, [2], [9], 40.0, 0.5, 20.0, 99.0), 2, 0, 1, 9, 8, 33.0)
+      let r = Tuple.first(walk(trader(KtR.open_(KtR.start(100), 5, 6, 1, way(), 4.0)), 13))
+      let _ = match KtS.to_bonds(KtS.of_bonds(b)) do
+        Some(v) -> Test.assert_true(same(KtS.of_bonds(v), KtS.of_bonds(b)), "bonds")
+        None -> Test.assert_true(false, "bonds")
+      end
+      let _ = match KtS.to_roads(KtS.of_roads(r)) do
+        Some(v) -> Test.assert_true(same(KtS.of_roads(v), KtS.of_roads(r)), "roads")
+        None -> Test.assert_true(false, "roads")
+      end
+      Test.assert_true(Option.is_none(KtS.to_roads(KtS.of_bonds(b))), "not one for the other")
+    end
+  end
+end

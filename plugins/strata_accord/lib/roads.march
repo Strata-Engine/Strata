@@ -1,0 +1,123 @@
+-- Roads — trade routes, and the travellers who walk them.
+--
+-- A route joins two places and is a way over the land, as corner points. A
+-- traveller walks one way or the other at a steady pace, can be hurt and
+-- killed, and carries a load. A trader goes out from home, turns round at
+-- the other end, and comes home; a missionary goes one way, and stays a
+-- while where it is going.
+--
+-- The game finds the ways (StrataLand.Ways does it well), and says what a
+-- load is and what an arrival means. Here they are only walked.
+mod StrataAccord.Roads do
+
+  -- a route between two places; the way runs from the first to the second. kr_wait: seconds until the next trader sets out; kr_trips: how many have come home; kr_side: who opened it
+  type KnRoute = { kr_id : Int, kr_a : Int, kr_b : Int, kr_side : Int, kr_way : List((Float, Float)), kr_wait : Float, kr_trips : Int }
+  -- someone on the road. kw_what: 0 a trader, 1 a missionary; kw_leg: 0 on the way out, 1 on the way home, 2 staying (kw_left seconds more);
+  -- kw_load: goods by the game's number; kw_look and kw_age: who they were at home; kw_back: the way home
+  type KnWalker = { kw_id : Int, kw_what : Int, kw_side : Int, kw_from : Int, kw_to : Int, kw_route : Int, kw_leg : Int, kw_x : Float, kw_z : Float, kw_was_x : Float, kw_was_z : Float, kw_yaw : Float, kw_hp : Float,
+                    kw_way : List((Float, Float)), kw_back : List((Float, Float)), kw_left : Float, kw_load : (Int, Float), kw_look : Int, kw_age : Float }
+  type KnRoads = { ky_routes : List(KnRoute), ky_walkers : List(KnWalker), ky_next : Int }
+  -- a traveller came to the far end; came home; has stayed a second more; has stayed its time; died (the number of who did it, as the game gave it)
+  type KnRoadEvent = KnThere(KnWalker) | KnHome(KnWalker) | KnStays(KnWalker) | KnDone(KnWalker) | KnKilled(KnWalker, Int)
+
+  doc "No routes; travellers get numbers from [first] up, which the game keeps apart from its own."
+  fn start(first : Int) : KnRoads do { ky_routes: Nil, ky_walkers: Nil, ky_next: first } end
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  doc "How long a way is, in metres."
+  fn length(way : List((Float, Float))) : Float do
+    match way do
+      Cons(p, more) -> Tuple.second(List.fold_left(more, (p, 0.0), fn (acc, q) -> match (acc, q) do (((ax, az), d), (bx, bz)) -> (q, d +. hypot(bx -. ax, bz -. az)) end))
+      Nil -> 0.0
+    end
+  end
+
+  -- ── Routes ───────────────────────────────────────────────────────────────
+  doc "The route between two places, either way round."
+  fn route_between(s : KnRoads, a : Int, b : Int) : Option(KnRoute) do List.find(s.ky_routes, fn r -> (r.kr_a == a && r.kr_b == b) || (r.kr_a == b && r.kr_b == a)) end
+  doc "The routes at a place."
+  fn routes_of(s : KnRoads, place : Int) : List(KnRoute) do List.filter(s.ky_routes, fn r -> r.kr_a == place || r.kr_b == place) end
+  doc "The other end of a route."
+  fn other_end(r : KnRoute, place : Int) : Int do if r.kr_a == place do r.kr_b else r.kr_a end end
+  doc "A route opened by [side] from place [a] to place [b], along a way that starts at [a] and ends at [b]. Its first trader sets out [wait] seconds from now."
+  fn open_(s : KnRoads, a : Int, b : Int, side : Int, way : List((Float, Float)), wait : Float) : KnRoads do
+    if a == b || Option.is_some(route_between(s, a, b)) do s
+    else { s with ky_next: s.ky_next + 1, ky_routes: Cons({ kr_id: s.ky_next, kr_a: a, kr_b: b, kr_side: side, kr_way: way, kr_wait: wait, kr_trips: 0 }, s.ky_routes) } end
+  end
+  doc "The route closed. Those on it go home from where they are."
+  fn close(s : KnRoads, id : Int) : KnRoads do
+    { s with ky_routes: List.filter(s.ky_routes, fn r -> r.kr_id != id), ky_walkers: List.map(s.ky_walkers, fn w -> if w.kw_route == id && w.kw_leg == 0 do turned(w) else w end) }
+  end
+  doc "The route changed by [f]."
+  fn with_route(s : KnRoads, id : Int, f : KnRoute -> KnRoute) : KnRoads do { s with ky_routes: List.map(s.ky_routes, fn r -> if r.kr_id == id do f(r) else r end) } end
+  doc "Is a trader of this route on the road?"
+  fn busy(s : KnRoads, id : Int) : Bool do List.any(s.ky_walkers, fn w -> w.kw_route == id) end
+  doc "The routes whose next trader should set out now: none on the road, and the wait over."
+  fn due(s : KnRoads) : List(KnRoute) do List.filter(s.ky_routes, fn r -> r.kr_wait <= 0.0 && !busy(s, r.kr_id)) end
+
+  -- ── Travellers ───────────────────────────────────────────────────────────
+  doc "The traveller numbered [id]."
+  fn walker(s : KnRoads, id : Int) : Option(KnWalker) do List.find(s.ky_walkers, fn w -> w.kw_id == id) end
+  doc "Someone sets out along a way, from its first point: [what] 0 a trader, 1 a missionary; [route] the route's number or -1; [load] goods by the game's number; [look] and [age] who they are. And their number."
+  fn set_out(s : KnRoads, what : Int, side : Int, from : Int, to : Int, route_ : Int, way : List((Float, Float)), load : (Int, Float), look : Int, age : Float, hp : Float) : (KnRoads, Int) do
+    match way do
+      Nil -> (s, -1)
+      Cons((x, z), more) ->
+        let w = { kw_id: s.ky_next, kw_what: what, kw_side: side, kw_from: from, kw_to: to, kw_route: route_, kw_leg: 0, kw_x: x, kw_z: z, kw_was_x: x, kw_was_z: z, kw_yaw: 0.0, kw_hp: hp,
+          kw_way: more, kw_back: [(x, z)], kw_left: 0.0, kw_load: load, kw_look: look, kw_age: age }
+        ({ s with ky_next: s.ky_next + 1, ky_walkers: Cons(w, s.ky_walkers) }, w.kw_id)
+    end
+  end
+  doc "The traveller changed by [f]."
+  fn with_walker(s : KnRoads, id : Int, f : KnWalker -> KnWalker) : KnRoads do { s with ky_walkers: List.map(s.ky_walkers, fn w -> if w.kw_id == id do f(w) else w end) } end
+  -- on the way home from where they are, back along what they have walked
+  pfn turned(w : KnWalker) : KnWalker do { w with kw_leg: 1, kw_way: w.kw_back, kw_back: [(w.kw_x, w.kw_z)] } end
+  doc "The traveller turned round, to walk home the way it came."
+  fn turn_back(s : KnRoads, id : Int) : KnRoads do with_walker(s, id, fn w -> if w.kw_leg == 1 do w else turned(w) end) end
+  doc "The traveller stays where it is for so many seconds."
+  fn stay(s : KnRoads, id : Int, seconds : Float) : KnRoads do with_walker(s, id, fn w -> { w with kw_leg: 2, kw_left: seconds, kw_way: Nil }) end
+  doc "The traveller is no longer on the road."
+  fn leave(s : KnRoads, id : Int) : KnRoads do { s with ky_walkers: List.filter(s.ky_walkers, fn w -> w.kw_id != id) } end
+  doc "The traveller hurt by [by]; and the event, if that killed it."
+  fn hurt(s : KnRoads, id : Int, harm : Float, by_ : Int) : (KnRoads, List(KnRoadEvent)) do
+    match walker(s, id) do
+      None -> (s, Nil)
+      Some(w) -> if w.kw_hp -. harm <= 0.0 do (leave(s, id), [KnKilled(w, by_)]) else (with_walker(s, id, fn q -> { q with kw_hp: q.kw_hp -. harm }), Nil) end
+    end
+  end
+
+  -- ── Time ─────────────────────────────────────────────────────────────────
+  doc "[dt] seconds on: everyone walks at [speed] metres a second, slower where [ease] says so, and the routes' waits run down. One who stays is told of once each whole second."
+  fn step(s : KnRoads, speed : Float, ease : (Float, Float) -> Float, dt : Float) : (KnRoads, List(KnRoadEvent)) do
+    match List.fold_left(s.ky_walkers, (Nil, Nil), fn (acc, w0) -> match acc do (ws, evs) -> match onward(w0, speed *. ease((w0.kw_x, w0.kw_z)), dt) do (w, e) -> (Cons(w, ws), List.append(evs, e)) end end) do
+      (ws, evs) -> ({ s with ky_walkers: List.reverse(ws), ky_routes: List.map(s.ky_routes, fn r -> if r.kr_wait > 0.0 do { r with kr_wait: r.kr_wait -. dt } else r end) }, evs)
+    end
+  end
+  pfn onward(w0 : KnWalker, speed : Float, dt : Float) : (KnWalker, List(KnRoadEvent)) do
+    let w = { w0 with kw_was_x: w0.kw_x, kw_was_z: w0.kw_z }
+    if w.kw_leg == 2 do
+      let left = w.kw_left -. dt
+      let w1 = { w with kw_left: left }
+      if left <= 0.0 do (w1, [KnDone(w1)]) else if Math.floor(left) < Math.floor(w.kw_left) do (w1, [KnStays(w1)]) else (w1, Nil) end end
+    else match w.kw_way do
+      -- told again each step until the game has dealt with it
+      Nil -> (w, [if w.kw_leg == 0 do KnThere(w) else KnHome(w) end])
+      Cons((x, z), more) ->
+        let dx = x -. w.kw_x
+        let dz = z -. w.kw_z
+        let d = hypot(dx, dz)
+        let go = speed *. dt
+        if d <= Math.max_float(go, 0.05) do ({ w with kw_x: x, kw_z: z, kw_way: more, kw_back: if w.kw_leg == 0 do Cons((x, z), w.kw_back) else w.kw_back end, kw_yaw: if d > 0.01 do Math.atan2(dx, dz) else w.kw_yaw end }, Nil)
+        else ({ w with kw_x: w.kw_x +. dx /. d *. go, kw_z: w.kw_z +. dz /. d *. go, kw_yaw: Math.atan2(dx, dz) }, Nil) end
+    end end
+  end
+  doc "An event as plain values, for a game that cannot match another package's constructors (GAPS S33): what happened (0 at the far end, 1 home, 2 stays a second more, 3 has stayed its time, 4 killed), to whom, and by whom (-1 when nobody)."
+  fn event_parts(e : KnRoadEvent) : (Int, KnWalker, Int) do
+    match e do
+      KnThere(w) -> (0, w, -1)
+      KnHome(w) -> (1, w, -1)
+      KnStays(w) -> (2, w, -1)
+      KnDone(w) -> (3, w, -1)
+      KnKilled(w, by_) -> (4, w, by_)
+    end
+  end
+end

@@ -1,0 +1,144 @@
+-- Bonds — what sides and places think of each other.
+--
+-- Two kinds of number, each from -100 (hatred) to 100 (love): one between
+-- each pair of sides, the same from both ends, and one from each place to
+-- each side. A place may have no side of its own. Deeds move them, and with
+-- time they go back to nothing.
+--
+-- Two sides may be allies. An alliance is offered, and the other side says
+-- yes or no. One that is broken costs the breaker the good opinion of
+-- everyone, and a truce follows it, so nobody is struck down in the hour the
+-- word is broken. An offer may also be of something else: the game numbers
+-- what it means.
+--
+-- Sides and places are numbers of the game's. Nothing here knows what a deed
+-- is worth: the game says so.
+mod StrataAccord.Bonds do
+
+  -- an offer from one side to another: of what (0 an alliance; others are the game's), about which two places, and the seconds left to answer
+  type KnOffer = { ko_from : Int, ko_to : Int, ko_what : Int, ko_a : Int, ko_b : Int, ko_left : Float }
+  -- pairs of sides are kept the lower first. kn_sides: (side, side, feeling); kn_homes: (place, side, feeling); kn_pacts: (side, side, seconds so far); kn_truces: (side, side, seconds left);
+  -- kn_waits: (side, side, what, seconds until the first may ask it of the second again)
+  type KnBonds = { kn_sides : List((Int, Int, Float)), kn_homes : List((Int, Int, Float)), kn_pacts : List((Int, Int, Float)), kn_truces : List((Int, Int, Float)), kn_offers : List(KnOffer), kn_waits : List((Int, Int, Int, Float)) }
+  -- an offer ran out (from, to, what)
+  type KnBondEvent = KnLapsed(Int, Int, Int)
+
+  doc "Nobody knows anybody."
+  fn start() : KnBonds do { kn_sides: Nil, kn_homes: Nil, kn_pacts: Nil, kn_truces: Nil, kn_offers: Nil, kn_waits: Nil } end
+
+  pfn held(v : Float) : Float do Math.max_float(-100.0, Math.min_float(100.0, v)) end
+  pfn find(xs : List((Int, Int, Float)), a : Int, b : Int) : Option(Float) do
+    match List.find(xs, fn p -> match p do (x, y, _) -> x == a && y == b end) do
+      Some((_, _, v)) -> Some(v)
+      None -> None
+    end
+  end
+  pfn put(xs : List((Int, Int, Float)), a : Int, b : Int, v : Float) : List((Int, Int, Float)) do Cons((a, b, v), without(xs, a, b)) end
+  pfn without(xs : List((Int, Int, Float)), a : Int, b : Int) : List((Int, Int, Float)) do List.filter(xs, fn p -> match p do (x, y, _) -> x != a || y != b end) end
+
+  -- ── How they feel ────────────────────────────────────────────────────────
+  doc "What two sides think of each other, -100 to 100; 0 for strangers, and for a side and itself."
+  fn between(s : KnBonds, a : Int, b : Int) : Float do find(s.kn_sides, Math.min_int(a, b), Math.max_int(a, b)) |> Option.unwrap_or(0.0) end
+  doc "What a place thinks of a side, -100 to 100."
+  fn of_place(s : KnBonds, place : Int, side : Int) : Float do find(s.kn_homes, place, side) |> Option.unwrap_or(0.0) end
+  doc "A deed between two sides. Nothing happens when there are not two of them (numbers under 0 are no side)."
+  fn stir(s : KnBonds, a : Int, b : Int, by_ : Float) : KnBonds do
+    if a == b || a < 0 || b < 0 || by_ == 0.0 do s else { s with kn_sides: put(s.kn_sides, Math.min_int(a, b), Math.max_int(a, b), held(between(s, a, b) +. by_)) } end
+  end
+  doc "A deed of a side's that a place feels."
+  fn touch(s : KnBonds, place : Int, side : Int, by_ : Float) : KnBonds do
+    if side < 0 || by_ == 0.0 do s else { s with kn_homes: put(s.kn_homes, place, side, held(of_place(s, place, side) +. by_)) } end
+  end
+  doc "A place of side [own] (-1 for none) as side [other] finds it: what its people think, and half of what its side does."
+  fn regard(s : KnBonds, place : Int, own : Int, other : Int) : Float do held(of_place(s, place, other) +. 0.5 *. between(s, own, other)) end
+
+  -- ── Alliances ────────────────────────────────────────────────────────────
+  doc "Are the two allies?"
+  fn allied(s : KnBonds, a : Int, b : Int) : Bool do
+    match s.kn_pacts do
+      Nil -> false
+      ps -> Option.is_some(find(ps, Math.min_int(a, b), Math.max_int(a, b)))
+    end
+  end
+  doc "Must the two leave each other alone: as allies, or in the truce after an alliance?"
+  fn at_peace(s : KnBonds, a : Int, b : Int) : Bool do
+    if allied(s, a, b) do true
+    else match s.kn_truces do
+      Nil -> false
+      ts -> Option.is_some(find(ts, Math.min_int(a, b), Math.max_int(a, b)))
+    end end
+  end
+  doc "The side's allies."
+  fn allies(s : KnBonds, a : Int) : List(Int) do List.filter_map(s.kn_pacts, fn p -> match p do (x, y, _) -> if x == a do Some(y) else if y == a do Some(x) else None end end end) end
+  doc "The two made allies, whatever they think; both think [by] the better of each other."
+  fn join(s : KnBonds, a : Int, b : Int, by_ : Float) : KnBonds do
+    if a == b || allied(s, a, b) do s
+    else
+      let lo = Math.min_int(a, b)
+      let hi = Math.max_int(a, b)
+      let s1 = stir(s, a, b, by_)
+      { s1 with kn_pacts: Cons((lo, hi, 0.0), s1.kn_pacts), kn_truces: without(s1.kn_truces, lo, hi), kn_offers: List.filter(s1.kn_offers, fn o -> !(o.ko_what == 0 && one_of(o, a, b))) }
+    end
+  end
+  pfn one_of(o : KnOffer, a : Int, b : Int) : Bool do (o.ko_from == a && o.ko_to == b) || (o.ko_from == b && o.ko_to == a) end
+  doc "Side [by] breaks its alliance with [with_]: that side thinks [price] the worse of it, and every other of [sides], and each of [places], a part of that ([told], 0 to 1). They keep a truce for [truce] seconds, and make no alliance again for [wait]."
+  fn betray(s : KnBonds, by_ : Int, with_ : Int, sides : List(Int), places : List(Int), price : Float, told : Float, truce : Float, wait : Float) : KnBonds do
+    if !allied(s, by_, with_) do s
+    else
+      let lo = Math.min_int(by_, with_)
+      let hi = Math.max_int(by_, with_)
+      let s1 = stir(s, by_, with_, 0.0 -. price)
+      let s2 = List.fold_left(sides, s1, fn (a, o) -> if o == with_ do a else stir(a, by_, o, 0.0 -. price *. told) end)
+      let s3 = List.fold_left(places, s2, fn (a, p) -> touch(a, p, by_, 0.0 -. price *. told))
+      waiting(waiting({ s3 with kn_pacts: without(s3.kn_pacts, lo, hi), kn_truces: put(s3.kn_truces, lo, hi, truce) }, by_, with_, 0, wait), with_, by_, 0, wait)
+    end
+  end
+
+  -- ── Offers ───────────────────────────────────────────────────────────────
+  doc "Side [a] may not ask [what] of [b] again for so many seconds."
+  fn waiting(s : KnBonds, a : Int, b : Int, what : Int, seconds : Float) : KnBonds do
+    { s with kn_waits: Cons((a, b, what, seconds), List.filter(s.kn_waits, fn w -> match w do (x, y, k, _) -> x != a || y != b || k != what end)) }
+  end
+  doc "Seconds until side [a] may ask [what] of [b]; 0 for now."
+  fn wait_for(s : KnBonds, a : Int, b : Int, what : Int) : Float do
+    match List.find(s.kn_waits, fn w -> match w do (x, y, k, _) -> x == a && y == b && k == what end) do
+      Some((_, _, _, t)) -> t
+      None -> 0.0
+    end
+  end
+  doc "An offer made, to be answered in so many seconds; one of the same kind between the two before it is forgotten."
+  fn propose(s : KnBonds, from : Int, to : Int, what : Int, place_a : Int, place_b : Int, seconds : Float) : KnBonds do
+    { s with kn_offers: Cons({ ko_from: from, ko_to: to, ko_what: what, ko_a: place_a, ko_b: place_b, ko_left: seconds }, List.filter(s.kn_offers, fn o -> o.ko_from != from || o.ko_to != to || o.ko_what != what)) }
+  end
+  doc "What is on offer to a side, the newest first."
+  fn offers_to(s : KnBonds, side : Int) : List(KnOffer) do List.filter(s.kn_offers, fn o -> o.ko_to == side) end
+  doc "The offer taken off the table, and no more of its kind from that side to the other for [wait] seconds. What saying yes means is for the game to do."
+  fn answered(s : KnBonds, o : KnOffer, wait : Float) : KnBonds do
+    let s1 = { s with kn_offers: List.filter(s.kn_offers, fn q -> q.ko_from != o.ko_from || q.ko_to != o.ko_to || q.ko_what != o.ko_what) }
+    if wait > 0.0 do waiting(s1, o.ko_from, o.ko_to, o.ko_what, wait) else s1 end
+  end
+
+  -- ── Time ─────────────────────────────────────────────────────────────────
+  doc "The side is gone: its alliances, offers and feelings with it."
+  fn gone(s : KnBonds, side : Int) : KnBonds do
+    let keep = fn p -> match p do (a, b, _) -> a != side && b != side end
+    { kn_sides: List.filter(s.kn_sides, keep), kn_homes: List.filter(s.kn_homes, fn p -> match p do (_, b, _) -> b != side end), kn_pacts: List.filter(s.kn_pacts, keep), kn_truces: List.filter(s.kn_truces, keep),
+      kn_offers: List.filter(s.kn_offers, fn o -> o.ko_from != side && o.ko_to != side), kn_waits: List.filter(s.kn_waits, fn w -> match w do (a, b, _, _) -> a != side && b != side end) }
+  end
+  doc "The place is gone."
+  fn lost(s : KnBonds, place : Int) : KnBonds do { s with kn_homes: List.filter(s.kn_homes, fn p -> match p do (a, _, _) -> a != place end), kn_offers: List.filter(s.kn_offers, fn o -> o.ko_what == 0 || (o.ko_a != place && o.ko_b != place)) } end
+  pfn toward(v : Float, goal : Float, by_ : Float) : Float do if Math.abs(v -. goal) <= by_ do goal else if v > goal do v -. by_ else v +. by_ end end end
+  doc "[dt] seconds on: feelings go back toward nothing by [drift] a second (those of allies toward [fond]), truces and waits run down, and offers run out."
+  fn step(s : KnBonds, drift : Float, fond : Float, dt : Float) : (KnBonds, List(KnBondEvent)) do
+    let run = fn p -> match p do (a, b, t) -> if t -. dt > 0.0 do Some((a, b, t -. dt)) else None end end
+    let fade = fn p -> match p do (a, b, v) -> match toward(v, 0.0, drift *. dt) do w -> if w == 0.0 do None else Some((a, b, w)) end end end
+    let sides = List.filter_map(s.kn_sides, fn p -> match p do (a, b, v) -> if allied(s, a, b) do Some((a, b, toward(v, fond, drift *. dt))) else fade(p) end end)
+    let over = List.filter(s.kn_offers, fn o -> o.ko_left <= dt)
+    ({ kn_sides: sides, kn_homes: List.filter_map(s.kn_homes, fade), kn_pacts: List.map(s.kn_pacts, fn p -> match p do (a, b, t) -> (a, b, t +. dt) end), kn_truces: List.filter_map(s.kn_truces, run),
+       kn_offers: List.filter_map(s.kn_offers, fn o -> if o.ko_left <= dt do None else Some({ o with ko_left: o.ko_left -. dt }) end),
+       kn_waits: List.filter_map(s.kn_waits, fn w -> match w do (a, b, k, t) -> if t -. dt > 0.0 do Some((a, b, k, t -. dt)) else None end end) },
+     List.map(over, fn o -> KnLapsed(o.ko_from, o.ko_to, o.ko_what)))
+  end
+  doc "An event as plain values, for a game that cannot match another package's constructors (GAPS S33): an offer that ran out as (from, to, what)."
+  fn event_parts(e : KnBondEvent) : (Int, Int, Int) do match e do KnLapsed(a, b, k) -> (a, b, k) end end
+end
