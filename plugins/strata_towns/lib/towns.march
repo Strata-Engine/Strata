@@ -12,6 +12,13 @@
 -- town can send settlers to found another (`settle`). The game can set a town
 -- to one great work at its centre (`labour`), and is told when it is done.
 --
+-- A building has a grade, the age it was built in. When the game says a town
+-- builds at a higher one (px_grade) its people rebuild what stands, a few at
+-- a time and the nearest to the middle first; a kind may be larger in each
+-- grade (`growing`). A town with a street plan (`styled`, StrataPlans) puts
+-- its buildings along its streets, on ground kept for the size they will
+-- grow to; one without looks for level ground round about.
+--
 -- Nothing here touches the land or the world. The step tells the game what
 -- it wants done as events: a building marked out (level the ground, block
 -- its cells), one more stage of it up, a tree felled.
@@ -25,44 +32,65 @@ mod StrataTowns do
   alias StrataLand.Ways as TwW
   alias StrataLand.Nodes as TwN
   alias StrataTowns.Life as TwL
+  alias StrataPlans as TwS
 
   -- what a building is: its size in metres, cost, work in person-seconds, hit points, and what it is for
-  -- (tk_use: 0 the centre, 1 a house, 2 a farm, 3 a place of study, 4 a place of prayer, 5 a place to raise soldiers, 6 a tower, 7 other, 8 a well, 9 a work laid out by the game)
-  type TwKind = { tk_id : String, tk_name : String, tk_about : String, tk_wide : Float, tk_deep : Float, tk_wood : Float, tk_ore : Float, tk_work : Float, tk_hp : Float, tk_use : Int, tk_room : Int, tk_wants : String, tk_most : Int }
-  type TwPlace = { tp_id : Int, tp_town : Int, tp_kind : Int, tp_x : Float, tp_z : Float, tp_y : Int, tp_w : Float, tp_d : Float, tp_rot : Int, tp_work : Float, tp_hp : Float, tp_born : Bool }
+  -- (tk_use: 0 the centre, 1 a house, 2 a farm, 3 a place of study, 4 a place of prayer, 5 a place to raise soldiers, 6 a tower, 7 other, 8 a well, 9 a work laid out by the game, 10 something to dress a square or a yard, 11 a roof over a lane).
+  -- tk_sizes is how wide and deep it is in each grade, a list for each style of town; with none it stays as it is
+  type TwKind = { tk_id : String, tk_name : String, tk_about : String, tk_wide : Float, tk_deep : Float, tk_wood : Float, tk_ore : Float, tk_work : Float, tk_hp : Float, tk_use : Int, tk_room : Int, tk_wants : String, tk_most : Int, tk_sizes : List(List((Float, Float))) }
+  -- tp_grade is the age it was built in; one that stands and is being rebuilt is still born, with its work under 1
+  type TwPlace = { tp_id : Int, tp_town : Int, tp_kind : Int, tp_x : Float, tp_z : Float, tp_y : Int, tp_w : Float, tp_d : Float, tp_rot : Int, tp_work : Float, tp_hp : Float, tp_born : Bool, tp_grade : Int }
   -- pe_task: 0 idle, 1 to the field, 2 farming, 3 to a tree or rock, 4 cutting, 5 carrying home, 6 to a site, 7 building, 8 to study, 9 studying, 10 to prayer, 11 praying, 12 fleeing, 13 strolling, 14 held (StrataTowns.Held), 15 on the road to where they live. pe_age is in seconds
   type TwPerson = { pe_id : Int, pe_x : Float, pe_z : Float, pe_was_x : Float, pe_was_z : Float, pe_yaw : Float, pe_hp : Float, pe_task : Int, pe_way : List((Float, Float)), pe_time : Float, pe_at : Int, pe_node : Option(StrataLand.Nodes.LdNode), pe_load : (Int, Float), pe_look : Int, pe_age : Float }
   type TwOrder = { to_what : Int, to_time : Float, to_left : Float }
   type TwTown = { tw_id : Int, tw_side : Int, tw_name : String, tw_x : Float, tw_z : Float, tw_people : List(TwPerson), tw_food : Float, tw_wood : Float, tw_ore : Float,
                   tw_focus : Int, tw_grow : Float, tw_starve : Float, tw_plan : Float, tw_wish : List(Int), tw_orders : List(TwOrder), tw_learnt : Float, tw_turns : Int, tw_plots : List(TwPlace),
                   -- hunger and sickness, 0 to 1; deaths of sickness owed; how much more than usual its homes hold; the work left of a great work, and all of it
-                  tw_hunger : Float, tw_ill : Float, tw_toll : Float, tw_homes : Float, tw_labour : Float, tw_all : Float }
-  -- what each is good at, 1 usual; px_homes is how many a home holds and how large a town stays healthy, px_heal how little sickness there is, px_crews how many orders are worked on at once, px_keep the wood it leaves in store when it builds unasked; px_pray is how much worship is wanted, which a game lowers as the faith it keeps fills
-  type TwPerks = { px_farm : Float, px_cut : Float, px_build : Float, px_study : Float, px_grow : Float, px_tough : Float, px_store : Float, px_pray : Float, px_homes : Float, px_heal : Float, px_crews : Int, px_keep : Float }
-  type TwState = { ts_kinds : List(TwKind), ts_towns : List(TwTown), ts_places : List(TwPlace), ts_next : Int, ts_seed : Int }
+                  tw_hunger : Float, tw_ill : Float, tw_toll : Float, tw_homes : Float, tw_labour : Float, tw_all : Float,
+                  -- which of the styles its streets follow (-1 none), which it keeps whoever rules it; and the grade it builds at
+                  tw_style : Int, tw_grade : Int }
+  -- what each is good at, 1 usual; px_homes is how many a home holds and how large a town stays healthy, px_heal how little sickness there is, px_crews how many orders are worked on at once, px_keep the wood it leaves in store when it builds unasked; px_grade is the age its buildings are of; px_pray is how much worship is wanted, which a game lowers as the faith it keeps fills
+  type TwPerks = { px_farm : Float, px_cut : Float, px_build : Float, px_study : Float, px_grow : Float, px_tough : Float, px_store : Float, px_pray : Float, px_homes : Float, px_heal : Float, px_crews : Int, px_keep : Float, px_grade : Int }
+  type TwState = { ts_kinds : List(TwKind), ts_towns : List(TwTown), ts_places : List(TwPlace), ts_next : Int, ts_seed : Int, ts_styles : List(StrataPlans.PlStyle) }
   -- a building marked out; how far up it is, 0 to 1, changed; it was finished; it fell; a node gave (node, amount); someone was born (town); someone died (town, person, x, z); an order was ready (town, what); the town is empty;
-  -- someone died in bed (town, why: 0 of age, 1 of sickness, 2 of hunger, x, z); hunger (0) or sickness (1) took hold; someone moved (from, to); the great work is done
-  type TwEvent = TeMarked(TwPlace) | TeStage(TwPlace, Float) | TeBuilt(TwPlace) | TeFell(TwPlace) | TeTook(StrataLand.Nodes.LdNode, Float) | TeBorn(Int) | TeDied(Int, Int, Float, Float) | TeReady(Int, Int) | TeEmpty(Int) | TePassed(Int, Int, Float, Float) | TeWoe(Int, Int) | TeMoved(Int, Int) | TeDone(Int)
+  -- someone died in bed (town, why: 0 of age, 1 of sickness, 2 of hunger, x, z); hunger (0) or sickness (1) took hold; someone moved (from, to); the great work is done; a building that stands is rebuilt larger (what it is now, and its width and depth before)
+  type TwEvent = TeMarked(TwPlace) | TeStage(TwPlace, Float) | TeBuilt(TwPlace) | TeFell(TwPlace) | TeTook(StrataLand.Nodes.LdNode, Float) | TeBorn(Int) | TeDied(Int, Int, Float, Float) | TeReady(Int, Int) | TeEmpty(Int) | TePassed(Int, Int, Float, Float) | TeWoe(Int, Int) | TeMoved(Int, Int) | TeDone(Int) | TeGrown(TwPlace, Float, Float)
 
   doc "A kind of building [wide] by [deep] metres, for [use] (see the head of TwKind), costing [wood] and [ore] and [work] person-seconds."
   fn kind(id : String, name : String, use_ : Int, wide : Float, deep : Float, wood : Float, ore : Float, work : Float, hp : Float) : TwKind do
-    { tk_id: id, tk_name: name, tk_about: "", tk_wide: wide, tk_deep: deep, tk_wood: wood, tk_ore: ore, tk_work: work, tk_hp: hp, tk_use: use_, tk_room: 0, tk_wants: "", tk_most: 99 }
+    { tk_id: id, tk_name: name, tk_about: "", tk_wide: wide, tk_deep: deep, tk_wood: wood, tk_ore: ore, tk_work: work, tk_hp: hp, tk_use: use_, tk_room: 0, tk_wants: "", tk_most: 99, tk_sizes: Nil }
   end
   doc "The kind housing [n] people."
   fn housing(k : TwKind, n : Int) : TwKind do { k with tk_room: n } end
   doc "The kind only for towns whose people know [what], and no more than [most] to a town."
   fn wanting(k : TwKind, what : String, most : Int) : TwKind do { k with tk_wants: what, tk_most: most } end
+  doc "The kind growing with the ages: its width and depth in each grade, a list for each style of town."
+  fn growing(k : TwKind, sizes : List(List((Float, Float)))) : TwKind do { k with tk_sizes: sizes } end
   doc "The kind with its words."
   fn about(k : TwKind, words : String) : TwKind do { k with tk_about: words } end
   doc "No better at anything than usual."
-  fn plain() : TwPerks do { px_farm: 1.0, px_cut: 1.0, px_build: 1.0, px_study: 1.0, px_grow: 1.0, px_tough: 1.0, px_store: 1.0, px_pray: 1.0, px_homes: 1.0, px_heal: 1.0, px_crews: 1, px_keep: 0.0 } end
+  fn plain() : TwPerks do { px_farm: 1.0, px_cut: 1.0, px_build: 1.0, px_study: 1.0, px_grow: 1.0, px_tough: 1.0, px_store: 1.0, px_pray: 1.0, px_homes: 1.0, px_heal: 1.0, px_crews: 1, px_keep: 0.0, px_grade: 0 } end
   doc "What a town may be set on, by number."
   fn focuses() : List(String) do ["Balance", "Growth", "Knowledge", "War", "Worship"] end
 
   doc "No towns yet: [kinds] are the game's buildings; people and buildings get ids from [first] up, which the game keeps apart from its own."
-  fn start(kinds : List(TwKind), first : Int, seed : Int) : TwState do { ts_kinds: kinds, ts_towns: Nil, ts_places: Nil, ts_next: first, ts_seed: seed } end
+  fn start(kinds : List(TwKind), first : Int, seed : Int) : TwState do { ts_kinds: kinds, ts_towns: Nil, ts_places: Nil, ts_next: first, ts_seed: seed, ts_styles: Nil } end
+  doc "Towns whose streets follow these plans; a town is founded to one of them (`found_as`)."
+  fn styled(s : TwState, styles : List(StrataPlans.PlStyle)) : TwState do { s with ts_styles: styles } end
   doc "Kind number [k]."
   fn kind_of(s : TwState, k : Int) : TwKind do List.nth_opt(s.ts_kinds, k) |> Option.unwrap_or(kind("none", "None", 7, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0)) end
+  doc "How wide and deep kind [k] is in a style of town and a grade, its door to the front."
+  fn size_of(s : TwState, k : Int, style : Int, grade : Int) : (Float, Float) do
+    let d = kind_of(s, k)
+    match List.nth_opt(d.tk_sizes, Math.max_int(0, style)) do
+      Some(by_grade) -> List.nth_opt(by_grade, Math.min_int(grade, List.length(by_grade) - 1)) |> Option.unwrap_or((d.tk_wide, d.tk_deep))
+      None -> (d.tk_wide, d.tk_deep)
+    end
+  end
+  pfn last_size(s : TwState, k : Int, style : Int) : (Float, Float) do size_of(s, k, style, 1000) end
+  pfn lain(size : (Float, Float), rot : Int) : (Float, Float) do match size do (w, d) -> if rot % 2 == 0 do (w, d) else (d, w) end end end
+  doc "How much tougher a building is for the grade it was built in: a seventh more in each."
+  fn hardy(grade : Int) : Float do 1.0 +. 0.15 *. int_to_float(grade) end
   doc "The number of the kind called [id], or -1."
   fn kind_number(s : TwState, id : String) : Int do List.find_index(s.ts_kinds, fn k -> k.tk_id == id) |> Option.unwrap_or(-1) end
   doc "The town numbered [id]."
@@ -77,7 +105,7 @@ mod StrataTowns do
   fn grown(t : TwTown) : Int do List.length(List.filter(t.tw_people, fn p -> !TwL.child(p.pe_age))) end
   doc "How many its finished buildings house."
   fn room(s : TwState, t : Int) : Int do
-    let n = List.fold_left(places(s, t), 0, fn (n, p) -> if p.tp_born do n + room_of(s, p.tp_kind) else n end)
+    let n = List.fold_left(places(s, t), 0, fn (n, p) -> if p.tp_born do n + housed(room_of(s, p.tp_kind), p.tp_grade) else n end)
     match town(s, t) do
       Some(o) -> float_to_int(int_to_float(n) *. o.tw_homes +. 0.01)
       None -> n
@@ -91,6 +119,8 @@ mod StrataTowns do
   fn labour(s : TwState, id : Int, work : Float) : TwState do with_town(s, id, fn t -> { t with tw_labour: work, tw_all: work }) end
   doc "How far a town's great work has come, 0 to 1; 0 when it has none."
   fn labour_done(t : TwTown) : Float do if t.tw_labour <= 0.0 do 0.0 else 1.0 -. t.tw_labour /. Math.max_float(1.0, t.tw_all) end end
+  -- the largest homes have room for one more
+  pfn housed(n : Int, grade : Int) : Int do if n > 0 && grade >= 2 do n + 1 else n end end
   pfn room_of(s : TwState, k : Int) : Int do match kind_of(s, k) do d -> d.tk_room end end
   pfn use_of(s : TwState, k : Int) : Int do match kind_of(s, k) do d -> d.tk_use end end
   doc "How many at worship."
@@ -108,7 +138,7 @@ mod StrataTowns do
   fn pass(s : TwState, id : Int, side : Int) : TwState do with_town(s, id, fn t -> { t with tw_side: side, tw_orders: Nil, tw_wish: Nil, tw_focus: 0, tw_plots: Nil, tw_labour: 0.0 }) end
   doc "A plot for a work of kind [k]: [w] by [d] metres about (x, z), its foot at [y] voxels, turned or linked as [rot] says."
   fn plot(s : TwState, id : Int, k : Int, x : Float, z : Float, y : Int, w : Float, d : Float, rot : Int) : TwPlace do
-    { tp_id: -1, tp_town: id, tp_kind: k, tp_x: x, tp_z: z, tp_y: y, tp_w: w, tp_d: d, tp_rot: rot, tp_work: 0.0, tp_hp: (kind_of(s, k)).tk_hp *. 0.25, tp_born: false }
+    { tp_id: -1, tp_town: id, tp_kind: k, tp_x: x, tp_z: z, tp_y: y, tp_w: w, tp_d: d, tp_rot: rot, tp_work: 0.0, tp_hp: (kind_of(s, k)).tk_hp *. 0.25, tp_born: false, tp_grade: Option.unwrap_or(Option.map(town(s, id), fn t -> t.tw_grade), 0) }
   end
   doc "The town given plots to build on, after those it has."
   fn lay(s : TwState, id : Int, plots : List(TwPlace)) : TwState do with_town(s, id, fn t -> { t with tw_plots: List.append(t.tw_plots, plots) }) end
@@ -153,8 +183,10 @@ mod StrataTowns do
 
   -- ── Founding ─────────────────────────────────────────────────────────────
   doc "A town founded at (x, z) with [n] people, its centre (kind 0) standing and, when there is room, one of each kind in [with_] too; and the events that tell of them."
-  fn found(s0 : TwState, g : StrataLand.Ground.LdGround, id : Int, side : Int, name : String, x : Float, z : Float, n : Int, with_ : List(Int)) : (TwState, List(TwEvent)) do
-    let t = bare(id, side, name, x, z)
+  fn found(s0 : TwState, g : StrataLand.Ground.LdGround, id : Int, side : Int, name : String, x : Float, z : Float, n : Int, with_ : List(Int)) : (TwState, List(TwEvent)) do found_as(s0, g, id, side, name, x, z, n, with_, -1, 0) end
+  doc "The same, its streets to follow style [style], its first buildings of [grade]."
+  fn found_as(s0 : TwState, g : StrataLand.Ground.LdGround, id : Int, side : Int, name : String, x : Float, z : Float, n : Int, with_ : List(Int), style : Int, grade : Int) : (TwState, List(TwEvent)) do
+    let t = { bare(id, side, name, x, z) with tw_style: style, tw_grade: grade }
     let s1 = { s0 with ts_towns: List.append(s0.ts_towns, [t]) }
     match List.fold_left(Cons(0, with_), (s1, Nil), fn (acc, k) -> match acc do (s, evs) -> raise_now(s, g, t, k, evs) end) do
       (s2, evs) -> (List.fold_left(List.range(0, n), s2, fn (s, _) -> arrival(s, id, TwL.settler_age(s.ts_seed, s.ts_next))), List.reverse(evs))
@@ -162,7 +194,7 @@ mod StrataTowns do
   end
   pfn bare(id : Int, side : Int, name : String, x : Float, z : Float) : TwTown do
     { tw_id: id, tw_side: side, tw_name: name, tw_x: x, tw_z: z, tw_people: Nil, tw_food: 60.0, tw_wood: 60.0, tw_ore: 10.0, tw_focus: 0, tw_grow: 0.0, tw_starve: 0.0, tw_plan: 3.0, tw_wish: Nil, tw_orders: Nil, tw_learnt: 0.0, tw_turns: id * 7, tw_plots: Nil,
-      tw_hunger: 0.0, tw_ill: 0.0, tw_toll: 0.0, tw_homes: 1.0, tw_labour: 0.0, tw_all: 0.0 }
+      tw_hunger: 0.0, tw_ill: 0.0, tw_toll: 0.0, tw_homes: 1.0, tw_labour: 0.0, tw_all: 0.0, tw_style: -1, tw_grade: 0 }
   end
   doc "Settlers: [n] grown people of town [from] leave it with [food] and [wood] of its store for (x, z), where a new town of theirs is marked out, to be raised when they come. The towns and what there is to do about it; unchanged when there is no way there or too few to go."
   fn settle(s : TwState, g : StrataLand.Ground.LdGround, w : StrataLand.Ways.LdWays, from : Int, id : Int, name : String, x : Float, z : Float, n : Int, food : Float, wood : Float) : (TwState, List(TwEvent)) do
@@ -175,7 +207,7 @@ mod StrataTowns do
         else
           let go = List.take(able, n)
           let gone = List.map(go, fn p -> p.pe_id)
-          let t1 = { bare(id, t.tw_side, name, x, z) with tw_food: food, tw_wood: wood, tw_ore: 0.0, tw_homes: t.tw_homes, tw_people: List.map(List.enumerate(go), fn e -> match e do (i, p) -> travelling(p, road, i) end) }
+          let t1 = { bare(id, t.tw_side, name, x, z) with tw_food: food, tw_wood: wood, tw_ore: 0.0, tw_homes: t.tw_homes, tw_style: t.tw_style, tw_people: List.map(List.enumerate(go), fn e -> match e do (i, p) -> travelling(p, road, i) end) }
           let s1 = with_town(give(s, from, 0.0 -. food, 0.0 -. wood, 0.0), from, fn o -> { o with tw_people: List.filter(o.tw_people, fn p -> !List.member(gone, p.pe_id)) })
           let c = standing(s1, g, t1, kind_of(s1, 0), 0, x, z, 0)
           ({ s1 with ts_towns: List.append(s1.ts_towns, [t1]), ts_places: Cons(c, s1.ts_places), ts_next: s1.ts_next + 1 }, [TeMarked(c)])
@@ -185,11 +217,11 @@ mod StrataTowns do
   -- off along a road, a little apart from the one in front
   pfn travelling(p : TwPerson, road : List((Float, Float)), i : Int) : TwPerson do { idle(p) with pe_task: 15, pe_way: road, pe_time: 0.0 -. 1.5 *. int_to_float(i) } end
   pfn raise_now(s : TwState, g : StrataLand.Ground.LdGround, t : TwTown, k : Int, evs : List(TwEvent)) : (TwState, List(TwEvent)) do
-    match site(s, g, t, k) do
+    match sited(s, g, None, t, k) do
       None -> (s, evs)
       Some(p0) ->
         let d = kind_of(s, k)
-        let p = { p0 with tp_work: 1.0, tp_hp: d.tk_hp, tp_born: true }
+        let p = { p0 with tp_work: 1.0, tp_hp: d.tk_hp *. hardy(p0.tp_grade), tp_born: true }
         ({ s with ts_next: s.ts_next + 1, ts_places: Cons(p, s.ts_places) }, Cons(TeBuilt(p), Cons(TeMarked(p), evs)))
     end
   end
@@ -206,24 +238,100 @@ mod StrataTowns do
     { s1 with ts_next: n + 1 }
   end
 
-  doc "Level ground for a building of kind [k] near the town's centre, clear of its others: where it would stand, or none."
-  fn site(s : TwState, g : StrataLand.Ground.LdGround, t : TwTown, k : Int) : Option(TwPlace) do
+  doc "The streets of a town as the land lies now, or none when it follows no plan. Give the ways to stop them at what stands in the way too."
+  fn streets(s : TwState, g : StrataLand.Ground.LdGround, w : Option(StrataLand.Ways.LdWays), t : TwTown) : Option(StrataPlans.PlPlan) do
+    if t.tw_style < 0 do None
+    else match List.nth_opt(s.ts_styles, t.tw_style) do
+      None -> None
+      Some(st) ->
+        let high = fn (x, z) -> TwG.top(g, TwG.voxel(g, x), TwG.voxel(g, z))
+        let free = fn (x, z) -> match w do
+          Some(ws) -> TwW.open_at(ws, TwW.sided(TwW.walker(), t.tw_side), x, z)
+          None -> true
+        end
+        Some(TwS.plan(st, s.ts_seed * 13 + t.tw_id * 101, t.tw_x, t.tw_z, heart(s, t), fn (a, b) -> match (a, b) do ((ax, az), (bx, bz)) ->
+          let to = high(bx, bz)
+          let by = to - high(ax, az)
+          if to <= g.gd_sea || by > 3 || by < -3 do false else free(bx, bz) end end))
+    end end
+  end
+  -- half the side of the ground the middle will fill
+  pfn heart(s : TwState, t : TwTown) : Float do match last_size(s, 0, t.tw_style) do (w, d) -> Math.max_float(w, d) *. 0.5 +. 0.5 end end
+  -- the ground a building will fill when it is fully grown
+  pfn grown_box(s : TwState, style : Int, p : TwPlace) : StrataPlans.PlBox do
+    match lain(last_size(s, p.tp_kind, style), p.tp_rot) do (w, d) ->
+      if is_work(s, p) do { bx_x: p.tp_x, bx_z: p.tp_z, bx_w: p.tp_w, bx_d: p.tp_d } else { bx_x: p.tp_x, bx_z: p.tp_z, bx_w: Math.max_float(w, p.tp_w), bx_d: Math.max_float(d, p.tp_d) } end
+    end
+  end
+  pfn kept_ground(s : TwState, t : TwTown) : List(StrataPlans.PlBox) do
+    let near_ = fn p -> Math.abs(p.tp_x -. t.tw_x) < 110.0 && Math.abs(p.tp_z -. t.tw_z) < 110.0
+    List.append(List.filter_map(s.ts_places, fn p -> if near_(p) do Some(grown_box(s, t.tw_style, p)) else None end),
+      List.flat_map(s.ts_towns, fn o -> List.filter_map(o.tw_plots, fn p -> if near_(p) do Some(grown_box(s, t.tw_style, p)) else None end)))
+  end
+
+  doc "Ground for a building of kind [k] in a town, clear of its others: on its streets when it has a plan, or else level ground near the centre. Where it would stand, or none."
+  fn site(s : TwState, g : StrataLand.Ground.LdGround, t : TwTown, k : Int) : Option(TwPlace) do sited(s, g, None, t, k) end
+  pfn sited(s : TwState, g : StrataLand.Ground.LdGround, w : Option(StrataLand.Ways.LdWays), t : TwTown, k : Int) : Option(TwPlace) do
     let d = kind_of(s, k)
     let h = Strata.Seed.cell(s.ts_seed, 83, t.tw_id, k, s.ts_next)
     if k == 0 do Some(standing(s, g, t, d, k, t.tw_x, t.tw_z, 0))
-    else match site_go(s, g, t, d, k, h, 0, 5, None) do
-      Some(p) -> Some(p)
+    else
+      let plan_ = streets(s, g, w, t)
+      let taken = if Option.is_some(plan_) do kept_ground(s, t) else Nil end
       -- nothing flat: a slope will do, for the ground is levelled; or a town among hills and rivers would never build again
-      None -> site_go(s, g, t, d, k, h, 0, 13, None)
-    end end
+      first_of([fn _ -> on_plan(s, g, w, t, d, k, plan_, taken, 5), fn _ -> on_plan(s, g, w, t, d, k, plan_, taken, 11),
+        fn _ -> site_go(s, g, t, d, k, h, 0, 5, None, plan_), fn _ -> site_go(s, g, t, d, k, h, 0, 13, None, plan_)])
+    end
   end
+  pfn first_of(ways : List(Int -> Option(TwPlace))) : Option(TwPlace) do
+    match ways do
+      Nil -> None
+      Cons(f, rest) -> match f(0) do
+        Some(p) -> Some(p)
+        None -> first_of(rest)
+      end
+    end
+  end
+  -- a plot on a street: what all come to on the main ways, homes on the lanes, farms and towers further out; young villages stand loose
+  pfn on_plan(s : TwState, g : StrataLand.Ground.LdGround, w : Option(StrataLand.Ways.LdWays), t : TwTown, d : TwKind, k : Int, plan_ : Option(StrataPlans.PlPlan), taken : List(StrataPlans.PlBox), most : Int) : Option(TwPlace) do
+    match (plan_, last_size(s, k, t.tw_style)) do
+      (None, _) -> None
+      (Some(p), (wide, deep)) ->
+        let u = d.tk_use
+        let rank = if u == 3 || u == 4 do 0 else if u == 1 do 2 else 1 end end
+        let from = if u == 2 do 24.0 else if u == 6 do 22.0 else 0.0 end end
+        let good = fn q ->
+          let lv = TwG.relief(g, q.pp_x, q.pp_z, Math.max_float(q.pp_w, q.pp_d) *. 0.5)
+          if Tuple.second(lv) - Tuple.first(lv) > most || Tuple.first(lv) <= g.gd_sea do false else reached(w, t, heart(s, t), q) end
+        Option.map(TwS.plot(p, Strata.Seed.cell(s.ts_seed, 89, t.tw_id, k, s.ts_next) % 1000000, wide, deep, rank, from, if t.tw_grade == 0 do 2.5 else 0.0 end, taken, good), fn q ->
+          let b = standing(s, g, t, d, k, q.pp_x, q.pp_z, q.pp_rot)
+          -- its floor is level with the street at its door
+          let sill = match List.nth_opt(p.pl_streets, q.pp_street) do
+            Some(r) -> match List.nth_opt(r.pr_pts, q.pp_at) do
+              Some((x, z)) -> TwG.height(g, TwG.voxel(g, x), TwG.voxel(g, z))
+              None -> b.tp_y
+            end
+            None -> b.tp_y
+          end
+          { b with tp_y: Math.max_int(g.gd_sea + 1, sill) })
+    end
+  end
+  -- can one walk from its door to the town's middle?
+  pfn reached(w : Option(StrataLand.Ways.LdWays), t : TwTown, h : Float, q : StrataPlans.PlPlot) : Bool do
+    match (w, facing(q.pp_rot)) do
+      (None, _) -> true
+      (Some(ws), (fx, fz)) -> !List.is_empty(TwW.route(ws, TwW.sided(TwW.walker(), t.tw_side), q.pp_x +. fx *. (q.pp_w *. 0.5 +. 1.5), q.pp_z +. fz *. (q.pp_d *. 0.5 +. 1.5), t.tw_x, t.tw_z +. h +. 2.0, 130.0))
+    end
+  end
+  doc "Which way a building's door looks, by its turn."
+  fn facing(rot : Int) : (Float, Float) do List.nth_opt([(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)], rot % 4) |> Option.unwrap_or((0.0, 1.0)) end
   pfn standing(s : TwState, g : StrataLand.Ground.LdGround, t : TwTown, d : TwKind, k : Int, x : Float, z : Float, rot : Int) : TwPlace do
-    let w = if rot % 2 == 0 do d.tk_wide else d.tk_deep end
-    let e = if rot % 2 == 0 do d.tk_deep else d.tk_wide end
-    { tp_id: s.ts_next, tp_town: t.tw_id, tp_kind: k, tp_x: x, tp_z: z, tp_y: TwG.height(g, TwG.voxel(g, x), TwG.voxel(g, z)), tp_w: w, tp_d: e, tp_rot: rot, tp_work: 0.0, tp_hp: d.tk_hp *. 0.25, tp_born: false }
+    match lain(size_of(s, k, t.tw_style, t.tw_grade), rot) do (w, e) ->
+      { tp_id: s.ts_next, tp_town: t.tw_id, tp_kind: k, tp_x: x, tp_z: z, tp_y: TwG.height(g, TwG.voxel(g, x), TwG.voxel(g, z)), tp_w: w, tp_d: e, tp_rot: rot, tp_work: 0.0, tp_hp: d.tk_hp *. 0.25, tp_born: false, tp_grade: t.tw_grade }
+    end
   end
   -- rings about the centre, 16 tries each, widening; the flattest good place of the first ring with one
-  pfn site_go(s : TwState, g : StrataLand.Ground.LdGround, t : TwTown, d : TwKind, k : Int, h : Int, i : Int, most : Int, best : Option((Int, TwPlace))) : Option(TwPlace) do
+  pfn site_go(s : TwState, g : StrataLand.Ground.LdGround, t : TwTown, d : TwKind, k : Int, h : Int, i : Int, most : Int, best : Option((Int, TwPlace)), plan_ : Option(StrataPlans.PlPlan)) : Option(TwPlace) do
     if i >= 160 do Option.map(best, fn b -> Tuple.second(b))
     else if i % 16 == 0 && Option.is_some(best) do Option.map(best, fn b -> Tuple.second(b))
     else
@@ -234,16 +342,25 @@ mod StrataTowns do
       let x = Math.floor(t.tw_x +. r *. Math.cos(a)) +. 0.0
       let z = Math.floor(t.tw_z +. r *. Math.sin(a)) +. 0.0
       let p = standing(s, g, t, d, k, x, z, rot_toward(t, x, z))
-      let lv = TwG.relief(g, x, z, Math.max_float(p.tp_w, p.tp_d) *. 0.5)
+      let b = grown_box(s, t.tw_style, p)
+      let full = { p with tp_w: b.bx_w, tp_d: b.bx_d }
+      let lv = TwG.relief(g, x, z, Math.max_float(full.tp_w, full.tp_d) *. 0.5)
       let rough = Tuple.second(lv) - Tuple.first(lv)
       let good = rough <= most && Tuple.first(lv) > g.gd_sea
-      let b2 = if !good do best else if List.any(s.ts_places, fn o -> touching(o, p)) || List.any(s.ts_towns, fn o -> List.any(o.tw_plots, fn q -> touching(q, p))) do best
+      let b2 = if !good do best else if List.any(s.ts_places, fn o -> touching(s, t, o, full)) || List.any(s.ts_towns, fn o -> List.any(o.tw_plots, fn q -> touching(s, t, q, full))) do best
+        else if in_street(plan_, full) do best
         else match best do
           Some((v, _)) -> if rough < v do Some((rough, p)) else best end
           None -> Some((rough, p))
-        end end end
-      site_go(s, g, t, d, k, Strata.Seed.next(Strata.Seed.next(h)), i + 1, most, b2)
+        end end end end
+      site_go(s, g, t, d, k, Strata.Seed.next(Strata.Seed.next(h)), i + 1, most, b2, plan_)
     end end
+  end
+  pfn in_street(plan_ : Option(StrataPlans.PlPlan), p : TwPlace) : Bool do
+    match plan_ do
+      Some(q) -> TwS.on_street(q, { pp_x: p.tp_x, pp_z: p.tp_z, pp_w: p.tp_w, pp_d: p.tp_d, pp_rot: p.tp_rot, pp_street: 0, pp_at: 0, pp_way: 0.0 })
+      None -> false
+    end
   end
   -- the door looks at the centre: 0 toward +z, 1 +x, 2 -z, 3 -x
   pfn rot_toward(t : TwTown, x : Float, z : Float) : Int do
@@ -251,7 +368,7 @@ mod StrataTowns do
     let dz = t.tw_z -. z
     if Math.abs(dz) >= Math.abs(dx) do (if dz > 0.0 do 0 else 2 end) else if dx > 0.0 do 1 else 3 end end
   end
-  pfn touching(a : TwPlace, b : TwPlace) : Bool do Math.abs(a.tp_x -. b.tp_x) < (a.tp_w +. b.tp_w) *. 0.5 +. 3.0 && Math.abs(a.tp_z -. b.tp_z) < (a.tp_d +. b.tp_d) *. 0.5 +. 3.0 end
+  pfn touching(s : TwState, t : TwTown, a : TwPlace, b : TwPlace) : Bool do match grown_box(s, t.tw_style, a) do o -> Math.abs(o.bx_x -. b.tp_x) < (o.bx_w +. b.tp_w) *. 0.5 +. 3.0 && Math.abs(o.bx_z -. b.tp_z) < (o.bx_d +. b.tp_d) *. 0.5 +. 3.0 end end
 
   -- ── Harm ─────────────────────────────────────────────────────────────────
   doc "A building hurt by [harm]: it loses height as it goes, and falls with nothing left."
@@ -270,7 +387,7 @@ mod StrataTowns do
   doc "How whole a building stands, 0 to 1: how far up it is while being built, how little it is hurt after."
   fn whole(s : TwState, p : TwPlace) : Float do
     let d = kind_of(s, p.tp_kind)
-    if p.tp_born do Math.min_float(1.0, p.tp_hp /. d.tk_hp) else p.tp_work end
+    if p.tp_born do Math.min_float(p.tp_work, p.tp_hp /. (d.tk_hp *. hardy(p.tp_grade))) else p.tp_work end
   end
   pfn stage(s : TwState, p : TwPlace) : Int do float_to_int(Math.ceil(whole(s, p) *. 6.0)) end
   doc "A person hurt; they die with nothing left."
@@ -308,7 +425,7 @@ mod StrataTowns do
         match live(s1, w, ns, wood, ore, px, town(s1, t.tw_id) |> Option.unwrap_or(t), dt) do
           (s2, e1) -> match keep(s2, px, t.tw_id, dt) do
             (s3, e2) -> match drift(s3, w, t.tw_id, px) do
-              (s4, e3) -> match plan(s4, g, fn k -> knows(t.tw_side, k), t.tw_id, px, dt) do
+              (s4, e3) -> match plan(s4, g, w, fn k -> knows(t.tw_side, k), t.tw_id, px, dt) do
                 (s5, e4) -> (s5, List.append(evs, List.append(e1, List.append(e2, List.append(e3, e4)))))
               end
             end
@@ -333,7 +450,7 @@ mod StrataTowns do
         let n = int_to_float(List.length(ps))
         let most = 200.0 *. px.px_store +. 12.0 *. n
         let eaten = List.fold_left(ps, 0.0, fn (a, p) -> a +. TwL.eats(TwL.child(p.pe_age)))
-        let s1 = with_town(s, t.tw_id, fn o -> { o with tw_people: List.reverse(ps), tw_food: Math.min_float(most, pos(o.tw_food +. sum.su_food -. eaten *. dt)), tw_wood: Math.min_float(most, o.tw_wood +. sum.su_wood), tw_ore: Math.min_float(most, o.tw_ore +. sum.su_ore), tw_learnt: o.tw_learnt +. sum.su_learnt, tw_turns: o.tw_turns + 1, tw_homes: px.px_homes })
+        let s1 = with_town(s, t.tw_id, fn o -> { o with tw_people: List.reverse(ps), tw_food: Math.min_float(most, pos(o.tw_food +. sum.su_food -. eaten *. dt)), tw_wood: Math.min_float(most, o.tw_wood +. sum.su_wood), tw_ore: Math.min_float(most, o.tw_ore +. sum.su_ore), tw_learnt: o.tw_learnt +. sum.su_learnt, tw_turns: o.tw_turns + 1, tw_homes: px.px_homes, tw_grade: px.px_grade })
         List.fold_left(sum.su_built, (s1, sum.su_events), fn (acc, b) -> match acc do (s2, evs) -> match built(s2, b, px) do (s3, e) -> (s3, List.append(evs, e)) end end)
     end
   end
@@ -349,8 +466,8 @@ mod StrataTowns do
         if left > 0.0 do (with_town(s, p.tp_town, fn t -> { t with tw_labour: pos(left -. Tuple.second(b)) }), if left <= Tuple.second(b) do [TeDone(p.tp_town)] else Nil end)
         else
         let add = Tuple.second(b) /. d.tk_work
-        let full = d.tk_hp *. px.px_tough
-        let q = if p.tp_born do { p with tp_hp: Math.min_float(full, p.tp_hp +. add *. full *. 0.5) }
+        let full = d.tk_hp *. px.px_tough *. hardy(p.tp_grade)
+        let q = if p.tp_born do { p with tp_hp: Math.min_float(full, p.tp_hp +. add *. full *. 0.5), tp_work: Math.min_float(1.0, p.tp_work +. add *. 1.3) }
           else { p with tp_work: Math.min_float(1.0, p.tp_work +. add), tp_hp: Math.min_float(full, p.tp_hp +. add *. full *. 0.75), tp_born: p.tp_work +. add >= 1.0 } end
         let evs = if q.tp_born && !p.tp_born do [TeStage(q, 1.0), TeBuilt(q)] else if stage(s, q) != stage(s, p) do [TeStage(q, whole(s, q))] else Nil end end
         ({ s with ts_places: List.map(s.ts_places, fn o -> if o.tp_id == q.tp_id do q else o end) }, evs)
@@ -396,7 +513,7 @@ mod StrataTowns do
     let k = p.pe_task
     if k == 0 && hypot(p.pe_x -. t.tw_x, p.pe_z -. t.tw_z) > 130.0 && p.pe_time > 0.4 do ({ p with pe_task: 15, pe_time: 0.0, pe_way: TwW.route(w, TwW.sided(TwW.walker(), t.tw_side), p.pe_x, p.pe_z, t.tw_x +. 7.0, t.tw_z, 400.0) }, sum)
     else if k == 0 do (if p.pe_time > 0.4 do (match (if TwL.child(p.pe_age) do -1 else most_wanted(ws, sum.su_counts, grown(t)) end) do i -> (set_out(s, w, ns, wood, ore, t, mine, p, i), { sum with su_counts: bump(sum.su_counts, i) }) end) else (p, sum) end)
-    else if !List.is_empty(p.pe_way) do (walk(p, if k == 12 do 4.2 else if k == 5 do 1.9 else 2.3 end end, dt), sum)
+    else if !List.is_empty(p.pe_way) do (walk(p, (if k == 12 do 4.2 else if k == 5 do 1.9 else 2.3 end end) *. TwW.ease(w, p.pe_x, p.pe_z), dt), sum)
     -- there
     else if k == 1 || k == 3 || k == 6 || k == 8 || k == 10 do ({ p with pe_task: k + 1, pe_time: 0.0 }, sum)
     else if k == 2 do (if p.pe_time > 9.0 do (home(w, t, { p with pe_load: (0, 9.0 *. px.px_farm) }), sum) else (p, sum) end)
@@ -564,16 +681,116 @@ mod StrataTowns do
   end
 
   -- ── Planning ─────────────────────────────────────────────────────────────
-  pfn plan(s : TwState, g : StrataLand.Ground.LdGround, knows : String -> Bool, id : Int, px : TwPerks, dt : Float) : (TwState, List(TwEvent)) do
+  pfn plan(s : TwState, g : StrataLand.Ground.LdGround, w : StrataLand.Ways.LdWays, knows : String -> Bool, id : Int, px : TwPerks, dt : Float) : (TwState, List(TwEvent)) do
     match town(s, id) do
       None -> (s, Nil)
       Some(t) ->
         if t.tw_plan > dt do (with_town(s, id, fn o -> { o with tw_plan: o.tw_plan -. dt }), Nil)
-        else match house(with_town(s, id, fn o -> { o with tw_plan: 4.0 }), g, knows, t, px) do
-          (s1, evs) -> match works(s1, id, 4, Nil) do (s2, more) -> (s2, List.append(evs, more)) end
+        else match house(with_town(s, id, fn o -> { o with tw_plan: 4.0 }), g, w, knows, t, px) do
+          (s1, evs) -> match works(s1, id, 4, Nil) do (s2, more) -> match renewed(s2, id) do (s3, e3) -> match dressed(s3, g, w, id) do
+            (s4, e4) -> (s4, List.append(evs, List.append(more, List.append(e3, e4)))) end end end
         end end
     end
   end
+  -- an older town's buildings rebuilt as its age builds: one at a time, or two or three in a large town, and no more while it goes hungry
+  pfn renewed(s : TwState, id : Int) : (TwState, List(TwEvent)) do
+    match town(s, id) do
+      None -> (s, Nil)
+      Some(t) ->
+        let old = List.filter(s.ts_places, fn p -> p.tp_town == id && p.tp_grade < t.tw_grade && p.tp_born)
+        -- walls are faced anew a few pieces at a time, by no one in particular
+        let works_ = List.map(List.take(List.filter(old, fn p -> is_work(s, p)), 3), fn p -> p.tp_id)
+        let s1 = if List.is_empty(works_) do s else { s with ts_places: List.map(s.ts_places, fn p -> if List.member(works_, p.tp_id) do { p with tp_grade: t.tw_grade } else p end) } end
+        let going = List.length(List.filter(s.ts_places, fn p -> p.tp_town == id && p.tp_work < 1.0 && p.tp_born))
+        if going > people(t) / 16 || t.tw_hunger > 0.0 do (s1, Nil)
+        else
+          let far = fn p -> hypot(p.tp_x -. t.tw_x, p.tp_z -. t.tw_z)
+          match List.fold_left(List.filter(old, fn p -> !is_work(s, p) && whole(s, p) > 0.6), None, fn (b, p) -> match b do
+            None -> Some(p)
+            Some(o) -> if far(p) < far(o) do Some(p) else b end
+          end) do
+            None -> (s1, Nil)
+            Some(p) ->
+              let q = renewal(s1, t, p)
+              ({ s1 with ts_places: List.map(s1.ts_places, fn o -> if o.tp_id == q.tp_id do q else o end) }, [TeGrown(q, p.tp_w, p.tp_d)])
+          end
+        end
+    end
+  end
+  -- the building in the town's grade: as large as it may be where it stands, and down to a third of its height until the work is done
+  pfn renewal(s : TwState, t : TwTown, p : TwPlace) : TwPlace do
+    let hp = p.tp_hp *. hardy(t.tw_grade) /. hardy(p.tp_grade)
+    let q = { p with tp_grade: t.tw_grade, tp_hp: hp, tp_work: 0.34 }
+    match lain(size_of(s, p.tp_kind, t.tw_style, t.tw_grade), p.tp_rot) do (w, d) ->
+      let big = { q with tp_w: Math.max_float(w, p.tp_w), tp_d: Math.max_float(d, p.tp_d) }
+      if List.any(s.ts_places, fn o -> o.tp_id != p.tp_id && over(o, big)) || List.any(s.ts_towns, fn o -> List.any(o.tw_plots, fn b -> over(b, big))) do q else big end
+    end
+  end
+  doc "Every building of a town rebuilt at [grade] at once, for a test or a picture; and what there is to do about it."
+  fn renew_all(s : TwState, id : Int, grade : Int) : (TwState, List(TwEvent)) do
+    match town(s, id) do
+      None -> (s, Nil)
+      Some(t0) ->
+        let t = { t0 with tw_grade: grade }
+        List.fold_left(places(s, id), (with_town(s, id, fn o -> { o with tw_grade: grade }), Nil), fn (acc, p) -> match acc do (a, evs) ->
+          if p.tp_grade >= grade do acc
+          else
+            let q = if is_work(a, p) do { p with tp_grade: grade } else { renewal(a, t, p) with tp_work: 1.0 } end
+            ({ a with ts_places: List.map(a.ts_places, fn o -> if o.tp_id == q.tp_id do q else o end) }, if is_work(a, p) do evs else List.append(evs, [TeGrown(q, p.tp_w, p.tp_d)]) end)
+          end end)
+    end
+  end
+  doc "A building of kind [k] put up in a town at once where its plan has room, for a test or a picture; and what there is to do about it."
+  fn raise_at_once(s : TwState, g : StrataLand.Ground.LdGround, w : StrataLand.Ways.LdWays, id : Int, k : Int) : (TwState, List(TwEvent)) do
+    match town(s, id) do
+      None -> (s, Nil)
+      Some(t) ->
+        let at = if (kind_of(s, k)).tk_use >= 10 do dressing(s, g, w, t, k) else sited(s, g, Some(w), t, k) end
+        match at do
+          None -> (s, Nil)
+          Some(p0) ->
+            let p = { p0 with tp_work: 1.0, tp_hp: (kind_of(s, k)).tk_hp *. hardy(p0.tp_grade), tp_born: true }
+            ({ s with ts_next: s.ts_next + 1, ts_places: Cons(p, s.ts_places) }, [TeMarked(p), TeBuilt(p)])
+        end
+    end
+  end
+
+  -- now and then, when nothing else is going up, a square or a lane is dressed: more of them in each grade
+  pfn dressed(s : TwState, g : StrataLand.Ground.LdGround, w : StrataLand.Ways.LdWays, id : Int) : (TwState, List(TwEvent)) do
+    match town(s, id) do
+      None -> (s, Nil)
+      Some(t) ->
+        if t.tw_grade <= 0 || (t.tw_turns / 20) % 4 != 0 || t.tw_hunger > 0.0 || List.any(s.ts_places, fn p -> p.tp_town == id && p.tp_work < 1.0) do (s, Nil)
+        else
+          let have = fn k -> List.length(List.filter(s.ts_places, fn p -> p.tp_town == id && p.tp_kind == k))
+          let found_ = first_of(List.filter_map(List.enumerate(s.ts_kinds), fn e -> match e do (k, d) -> if d.tk_use >= 10 && have(k) < t.tw_grade * 2 do Some(fn _ -> dressing(s, g, w, t, k)) else None end end))
+          match found_ do
+            None -> (s, Nil)
+            Some(p) -> ({ s with ts_next: s.ts_next + 1, ts_places: Cons(p, s.ts_places) }, [TeMarked(p)])
+          end
+        end
+    end
+  end
+  -- the nearest of the plan's spots still bare: squares and yards for a use of 10, a lane with a house on either hand for 11
+  pfn dressing(s : TwState, g : StrataLand.Ground.LdGround, w : StrataLand.Ways.LdWays, t : TwTown, k : Int) : Option(TwPlace) do
+    let d = kind_of(s, k)
+    let homes = List.filter(s.ts_places, fn p -> p.tp_town == t.tw_id && p.tp_born)
+    let doors = !List.is_empty(homes)
+    match streets(s, g, Some(w), t) do
+      None -> None
+      Some(p) ->
+        let by = fn (x, z, r) -> List.any(homes, fn o -> Math.abs(o.tp_x -. x) < o.tp_w *. 0.5 +. r && Math.abs(o.tp_z -. z) < o.tp_d *. 0.5 +. r)
+        let fits = fn (b, q) ->
+          let lv = TwG.relief(g, q.pt_x, q.pt_z, 2.5)
+          if Tuple.second(lv) - Tuple.first(lv) > 4 || Tuple.first(lv) <= g.gd_sea || List.any(s.ts_places, fn o -> over(o, b)) do false
+          else if q.pt_what != 3 do by(q.pt_x, q.pt_z, 14.0)
+          else if q.pt_rot == 1 do (if by(q.pt_x, q.pt_z -. 3.6, 0.0) do by(q.pt_x, q.pt_z +. 3.6, 0.0) else false end)
+          else if by(q.pt_x -. 3.6, q.pt_z, 0.0) do by(q.pt_x +. 3.6, q.pt_z, 0.0) else false end end end end
+        let wanted_ = List.filter(p.pl_spots, fn q -> (q.pt_what == 3) == (d.tk_use == 11))
+        List.fold_left(wanted_, None, fn (found_, q) -> if Option.is_some(found_) || !doors do found_ else match standing(s, g, t, d, k, Math.floor(q.pt_x) +. 0.5, Math.floor(q.pt_z) +. 0.5, q.pt_rot) do b -> if fits(b, q) do Some(b) else None end end end)
+    end
+  end
+
   -- the next plots begun, up to [most] at once and six unfinished, while there is enough over for a house; one that something stands on is dropped
   pfn works(s : TwState, id : Int, most : Int, evs : List(TwEvent)) : (TwState, List(TwEvent)) do
     match town(s, id) do
@@ -586,7 +803,7 @@ mod StrataTowns do
           if most <= 0 || t.tw_wood < d.tk_wood +. 24.0 || t.tw_ore < d.tk_ore || List.length(List.filter(places(s, id), fn p -> !p.tp_born && is_work(s, p))) >= 6 do (s, List.reverse(evs))
           else if List.any(s.ts_places, fn o -> over(o, p0) && !replaces(s, p0, o)) do works(s1, id, most, evs)
           else
-            let p = { p0 with tp_id: s.ts_next }
+            let p = { p0 with tp_id: s.ts_next, tp_grade: t.tw_grade }
             let old = List.filter(s.ts_places, fn o -> over(o, p0))
             let kept = List.filter(s1.ts_places, fn o -> !over(o, p0))
             works({ give(s1, id, 0.0, 0.0 -. d.tk_wood, 0.0 -. d.tk_ore) with ts_next: s.ts_next + 1, ts_places: Cons(p, kept) }, id, most - 1, Cons(TeMarked(p), List.append(List.map(old, fn o -> TeFell(o)), evs)))
@@ -597,9 +814,9 @@ mod StrataTowns do
   -- a work of one kind laid just where the town has one of another takes its place
   pfn replaces(s : TwState, p : TwPlace, o : TwPlace) : Bool do is_work(s, o) && o.tp_town == p.tp_town && o.tp_kind != p.tp_kind && Math.abs(o.tp_x -. p.tp_x) +. Math.abs(o.tp_z -. p.tp_z) < 0.1 end
   pfn over(a : TwPlace, b : TwPlace) : Bool do Math.abs(a.tp_x -. b.tp_x) < (a.tp_w +. b.tp_w) *. 0.5 -. 0.1 && Math.abs(a.tp_z -. b.tp_z) < (a.tp_d +. b.tp_d) *. 0.5 -. 0.1 end
-  pfn house(s1 : TwState, g : StrataLand.Ground.LdGround, knows : String -> Bool, t : TwTown, px : TwPerks) : (TwState, List(TwEvent)) do
+  pfn house(s1 : TwState, g : StrataLand.Ground.LdGround, w : StrataLand.Ways.LdWays, knows : String -> Bool, t : TwTown, px : TwPerks) : (TwState, List(TwEvent)) do
           let id = t.tw_id
-          let going = List.length(List.filter(places(s1, id), fn p -> !p.tp_born && !is_work(s1, p)))
+          let going = List.length(List.filter(places(s1, id), fn p -> !p.tp_born && !is_work(s1, p) && use_of(s1, p.tp_kind) < 10))
           if going >= (if people(t) > 14 do 2 else 1 end) do (s1, Nil)
           else match next_kind(s1, t, knows, px) do
             None -> (s1, Nil)
@@ -608,7 +825,7 @@ mod StrataTowns do
               if t.tw_wood < d.tk_wood +. (if asked do 0.0 else px.px_keep end) || t.tw_ore < d.tk_ore do (s1, Nil)
               else
                 let s2 = if asked do with_town(s1, id, fn o -> { o with tw_wish: List.drop(o.tw_wish, 1) }) else s1 end
-                match site(s2, g, t, k) do
+                match sited(s2, g, Some(w), t, k) do
                   None -> (s2, Nil)
                   Some(p) -> ({ give(s2, id, 0.0, 0.0 -. d.tk_wood, 0.0 -. d.tk_ore) with ts_next: s2.ts_next + 1, ts_places: Cons(p, s2.ts_places) }, [TeMarked(p)])
                 end
@@ -619,7 +836,7 @@ mod StrataTowns do
   fn may_build(s : TwState, id : Int, k : Int, knows : String -> Bool needs c) : Bool needs c do
     let d = kind_of(s, k)
     let have = List.length(List.filter(places(s, id), fn p -> p.tp_kind == k))
-    if k <= 0 || d.tk_use == 9 || have >= d.tk_most do false else if d.tk_wants == "" do true else knows(d.tk_wants) end end
+    if k <= 0 || d.tk_use >= 9 || have >= d.tk_most do false else if d.tk_wants == "" do true else knows(d.tk_wants) end end
   end
   -- what was asked for first; else what the town is short of
   pfn next_kind(s : TwState, t : TwTown, knows : String -> Bool, px : TwPerks) : Option((Int, Bool)) do
@@ -645,7 +862,7 @@ mod StrataTowns do
     List.fold_left(List.enumerate(s.ts_kinds), None, fn (b, e) -> match e do (k, d) -> if d.tk_use != u do b else if may_build(s, id, k, knows) do Some(k) else b end end end)
   end
 
-  doc "An event in parts, for a game that cannot match another package's constructors (GAPS S33): (what, a building, a node, a town's or an order's number, a second number, x or a share, z). What: 0 a building marked out; 1 it stands this much up (x, 0 to 1); 2 it was finished; 3 it fell; 4 a node gave x; 5 someone was born in the town; 6 someone died (town, person, x, z); 7 the town's order is ready (town, what); 8 the town is empty; 9 someone died in bed (town, why: 0 of age, 1 of sickness, 2 of hunger, x, z); 10 the town is hungry (0) or sick (1); 11 someone moved (from, to); 12 the town's great work is done."
+  doc "An event in parts, for a game that cannot match another package's constructors (GAPS S33): (what, a building, a node, a town's or an order's number, a second number, x or a share, z). What: 0 a building marked out; 1 it stands this much up (x, 0 to 1); 2 it was finished; 3 it fell; 4 a node gave x; 5 someone was born in the town; 6 someone died (town, person, x, z); 7 the town's order is ready (town, what); 8 the town is empty; 9 someone died in bed (town, why: 0 of age, 1 of sickness, 2 of hunger, x, z); 10 the town is hungry (0) or sick (1); 11 someone moved (from, to); 12 the town's great work is done; 13 a building that stands is being rebuilt (its width and depth before)."
   fn event_parts(e : TwEvent) : (Int, Option(TwPlace), Option(StrataLand.Nodes.LdNode), Int, Int, Float, Float) do
     match e do
       TeMarked(p) -> (0, Some(p), None, p.tp_town, 0, 0.0, 0.0)
@@ -661,6 +878,7 @@ mod StrataTowns do
       TeWoe(t, what) -> (10, None, None, t, what, 0.0, 0.0)
       TeMoved(a, b) -> (11, None, None, a, b, 0.0, 0.0)
       TeDone(t) -> (12, None, None, t, 0, 0.0, 0.0)
+      TeGrown(p, w, d) -> (13, Some(p), None, p.tp_town, 0, w, d)
     end
   end
 end

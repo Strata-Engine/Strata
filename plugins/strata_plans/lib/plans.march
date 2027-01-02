@@ -1,0 +1,373 @@
+-- Plans — where a town's streets run, and where its buildings stand on them.
+--
+-- A plan is made from a seed, a style, the town's middle and the land, and
+-- the same four always give the same plan, so a game need not keep it. A
+-- style is a form (a grid, a warren of lanes, rings of clusters, plazas on an
+-- axis) and the numbers that shape it.
+--
+-- Streets are lines of points, each but the first few growing out of another.
+-- Every one leads back to the town's middle, so what stands on a street with
+-- its door to it can be walked to. A street stops where the land stops it: at
+-- water, a cliff, or what the game says is in the way.
+--
+-- Plots are not fixed beforehand. `plot` is asked for room for a building of
+-- any size and finds the nearest free frontage, clear of every street and of
+-- what stands there. Ask for the size a building will have when it is fully
+-- grown, and it can grow where it stands.
+--
+-- Everything is in metres, and boxes are square to the land: a building's
+-- turn is 0 with its door toward +z, 1 +x, 2 -z, 3 -x.
+mod StrataPlans do
+
+  -- ps_form: 0 a grid, 1 a warren, 2 rings and clusters, 3 plazas on an axis. Then the main way's width and the others';
+  -- how far apart the streets run; the least room between two buildings, and between one and its street; how far the streets go; and by how many metres' walk a home would rather be on a lane than a street
+  type PlStyle = { ps_form : Int, ps_main : Float, ps_lane : Float, ps_block : Float, ps_gap : Float, ps_set : Float, ps_far : Float, ps_yard : Float }
+  -- a street: the one it grows from (-1 the middle) and at which of its points; its width; 0 a main way, 1 a street, 2 a lane; the points, and how many of them can be walked to
+  type PlStreet = { pr_from : Int, pr_root : Int, pr_wide : Float, pr_rank : Int, pr_pts : List((Float, Float)), pr_open : Int }
+  -- a place to dress: pt_what 0 a square's middle, 1 a cluster's, 2 beside the main way, 3 over a lane, which runs along x when pt_rot is 1
+  type PlSpot = { pt_what : Int, pt_x : Float, pt_z : Float, pt_rot : Int, pt_street : Int }
+  type PlPlan = { pl_style : PlStyle, pl_x : Float, pl_z : Float, pl_heart : Float, pl_streets : List(PlStreet), pl_spots : List(PlSpot) }
+  -- what stands: its middle and its size
+  type PlBox = { bx_x : Float, bx_z : Float, bx_w : Float, bx_d : Float }
+  -- room for a building: its middle, its size as it lies, its turn, and the street and the point on it its door looks at
+  type PlPlot = { pp_x : Float, pp_z : Float, pp_w : Float, pp_d : Float, pp_rot : Int, pp_street : Int, pp_at : Int, pp_way : Float }
+
+  doc "Straight streets and square blocks, a wide way through the middle."
+  fn grid() : PlStyle do { ps_form: 0, ps_main: 6.0, ps_lane: 3.5, ps_block: 24.0, ps_gap: 1.0, ps_set: 1.0, ps_far: 62.0, ps_yard: 4.0 } end
+  doc "Narrow lanes that bend every few steps, houses wall to wall."
+  fn warren() : PlStyle do { ps_form: 1, ps_main: 4.0, ps_lane: 3.0, ps_block: 12.0, ps_gap: 0.0, ps_set: 0.5, ps_far: 56.0, ps_yard: 3.0 } end
+  doc "Trodden paths that wander out to rings of buildings, with open ground between."
+  fn rings() : PlStyle do { ps_form: 2, ps_main: 3.5, ps_lane: 2.5, ps_block: 31.0, ps_gap: 3.0, ps_set: 2.0, ps_far: 66.0, ps_yard: 16.0 } end
+  doc "Plazas on a broad straight way, and clusters about yards of their own on either side."
+  fn axis() : PlStyle do { ps_form: 3, ps_main: 7.0, ps_lane: 2.5, ps_block: 26.0, ps_gap: 2.5, ps_set: 1.5, ps_far: 62.0, ps_yard: 13.0 } end
+
+  -- ── Small things ─────────────────────────────────────────────────────────
+  pfn rnd(seed : Int, k : Int) : Float do
+    let a = ((seed + 7919) * 7129 + k * 104729 + 12345) % 2147483647
+    let b = (a * 48271 + 11) % 2147483647
+    let c = (b * 69621 + 7) % 2147483647
+    int_to_float(c % 1000000) /. 1000000.0
+  end
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  pfn apart(a : (Float, Float), b : (Float, Float)) : Float do match (a, b) do ((ax, az), (bx, bz)) -> hypot(ax -. bx, az -. bz) end end
+  doc "Metres between two points of a street, about."
+  fn pace() : Float do 1.5 end
+  -- points from a to b, a left out
+  pfn run_(a : (Float, Float), b : (Float, Float)) : List((Float, Float)) do
+    match (a, b) do ((ax, az), (bx, bz)) ->
+      let n = Math.max_int(1, float_to_int(apart(a, b) /. pace() +. 0.5))
+      List.map(List.range(1, n + 1), fn i -> let t = int_to_float(i) /. int_to_float(n)
+        (ax +. (bx -. ax) *. t, az +. (bz -. az) *. t))
+    end
+  end
+  pfn through(ps : List((Float, Float))) : List((Float, Float)) do
+    match ps do
+      Cons(a, Cons(b, _)) -> List.append(run_(a, b), through(List.drop(ps, 1)))
+      _ -> Nil
+    end
+  end
+  pfn line(ps : List((Float, Float))) : List((Float, Float)) do List.append(List.take(ps, 1), through(ps)) end
+  pfn street(from : Int, root : Int, wide : Float, rank : Int, ps : List((Float, Float))) : PlStreet do { pr_from: from, pr_root: root, pr_wide: wide, pr_rank: rank, pr_pts: ps, pr_open: List.length(ps) } end
+  -- the point of a street nearest to p
+  pfn nearest(s : PlStreet, p : (Float, Float)) : Int do
+    match List.fold_left(List.enumerate(s.pr_pts), (0, 1000000.0), fn (b, e) -> match (b, e) do ((_, d), (i, q)) -> let v = apart(p, q)
+      if v < d do (i, v) else b end end) do (i, _) -> i end
+  end
+  -- a street that leaves number [from] of those there are, where it comes nearest to where the new one starts
+  pfn off(ss : List(PlStreet), from : Int, wide : Float, rank : Int, ps : List((Float, Float))) : List(PlStreet) do
+    let root = match (List.nth_opt(ss, from), List.head_opt(ps)) do
+      (Some(s), Some(p)) -> nearest(s, p)
+      _ -> 0
+    end
+    List.append(ss, [street(from, root, wide, rank, line(ps))])
+  end
+  pfn round_(x : Float, z : Float, r : Float, from : Float, turn : Float) : List((Float, Float)) do
+    let n = Math.max_int(8, float_to_int(r *. Math.abs(turn) /. pace()))
+    List.map(List.range(0, n + 1), fn i -> let a = from +. turn *. int_to_float(i) /. int_to_float(n)
+      (x +. r *. Math.sin(a), z +. r *. Math.cos(a)))
+  end
+  pfn spot(what : Int, x : Float, z : Float, rot : Int, street_ : Int) : PlSpot do { pt_what: what, pt_x: x, pt_z: z, pt_rot: rot, pt_street: street_ } end
+
+  -- ── The forms ────────────────────────────────────────────────────────────
+  -- each is drawn about (0, 0), the middle's door toward +z, and moved after
+  pfn drawn(st : PlStyle, seed : Int, h : Float) : (List(PlStreet), List(PlSpot)) do
+    if st.ps_form == 0 do gridded(st, seed, h) else if st.ps_form == 1 do bending(st, seed, h) else if st.ps_form == 2 do ringed(st, seed, h) else on_axis(st, seed, h) end end end
+  end
+
+  pfn gridded(st : PlStyle, seed : Int, h : Float) : (List(PlStreet), List(PlSpot)) do
+    let c = h +. 1.5 +. st.ps_lane *. 0.5
+    let far = st.ps_far
+    let b = st.ps_block +. 3.0 *. rnd(seed, 1)
+    let e = st.ps_block -. 2.0 +. 3.0 *. rnd(seed, 2)
+    let l = st.ps_lane
+    let ss = List.fold_left([
+      (0, 1, [(0.0, c), (far, c)]), (0, 1, [(0.0, c), (0.0 -. far, c)]),
+      -- round the middle and away behind it
+      (1, 1, [(c, c), (c, 0.0 -. far)]), (2, 1, [(0.0 -. c, c), (0.0 -. c, 0.0 -. far)]),
+      (3, 1, [(c, 0.0 -. c), (0.0 -. c, 0.0 -. c)]), (3, 1, [(c, 0.0 -. c), (far, 0.0 -. c)]), (4, 1, [(0.0 -. c, 0.0 -. c), (0.0 -. far, 0.0 -. c)]),
+      (0, 1, [(0.0, c +. e), (far, c +. e)]), (0, 1, [(0.0, c +. e), (0.0 -. far, c +. e)]),
+      (1, 1, [(b, c), (b, far)]), (2, 1, [(0.0 -. b, c), (0.0 -. b, far)]),
+      (1, 1, [(c +. b, c), (c +. b, 0.0 -. far)]), (2, 1, [(0.0 -. c -. b, c), (0.0 -. c -. b, 0.0 -. far)]),
+      (3, 1, [(c, 0.0 -. c -. e), (far, 0.0 -. c -. e)]), (4, 1, [(0.0 -. c, 0.0 -. c -. e), (0.0 -. far, 0.0 -. c -. e)]),
+      (0, 1, [(0.0, c +. 2.0 *. e), (far *. 0.8, c +. 2.0 *. e)]), (0, 1, [(0.0, c +. 2.0 *. e), (0.0 -. far *. 0.8, c +. 2.0 *. e)])
+      ], [street(-1, 0, st.ps_main, 0, line([(0.0, h +. 1.0), (0.0, far)]))], fn (ss, n) -> match n do (from, rank, ps) -> off(ss, from, l, rank, ps) end)
+    let side = st.ps_main *. 0.5 +. 3.5
+    let spots = List.flat_map([(c +. e *. 0.5), (c +. e *. 1.5)], fn z -> [spot(2, side, z, 3, 0), spot(2, 0.0 -. side, z, 1, 0)])
+    (ss, spots)
+  end
+
+  -- a lane that turns a corner every few steps, and sends others off at its corners
+  pfn bending(st : PlStyle, seed : Int, h : Float) : (List(PlStreet), List(PlSpot)) do
+    let c = h +. 1.0 +. st.ps_main *. 0.5
+    let ring = street(-1, 0, st.ps_main, 1, line([(0.0, c), (c, c), (c, 0.0 -. c), (0.0 -. c, 0.0 -. c), (0.0 -. c, c), (0.0, c)]))
+    let k = c *. 0.35
+    -- where each leaves the square, which way it heads, and whether it is a main one
+    let starts = [((0.0 -. k, c), (0, 1)), ((c, k), (1, 0)), ((0.0 -. c, 0.0 -. k), (-1, 0)), ((k, 0.0 -. c), (0, -1)), ((0.0 -. c, c), (-1, 0)), ((c, 0.0 -. c), (1, 0))]
+    match List.fold_left(List.enumerate(starts), ([ring], Nil), fn (acc, e) -> match e do (i, (at, dir)) -> lane(st, acc, seed * 31 + i * 1009, 0, at, dir, dir, if i < 4 do 0 else 1 end, if i < 4 do 8 else 6 end) end) do
+      (ss, spots) -> (ss, List.reverse(spots))
+    end
+  end
+  -- one lane from [at] on street [from], heading for the most part toward [out]
+  pfn lane(st : PlStyle, acc : (List(PlStreet), List(PlSpot)), seed : Int, from : Int, at : (Float, Float), dir : (Int, Int), out : (Int, Int), depth : Int, steps : Int) : (List(PlStreet), List(PlSpot)) do
+    match acc do (ss, spots) ->
+      match walk(st, ss, seed, at, dir, out, steps, 0, [at]) do corners ->
+        let pts = List.reverse(corners)
+        if List.length(pts) < 2 do acc
+        else
+          let me = List.length(ss)
+          let s1 = off(ss, from, if depth == 0 do st.ps_main else st.ps_lane end, if depth == 0 do 0 else 2 end, pts)
+          let over_ = List.flat_map(List.enumerate(List.zip(pts, List.drop(pts, 1))), fn e -> match e do (i, (a, b)) -> if apart(a, b) < 7.0 || (i + seed) % 2 == 0 do Nil else match (a, b) do ((ax, az), (bx, bz)) -> [spot(3, (ax +. bx) *. 0.5, (az +. bz) *. 0.5, if Math.abs(bx -. ax) > Math.abs(bz -. az) do 1 else 0 end, me)] end end end)
+          if depth >= 2 do (s1, List.append(over_, spots))
+          else
+            -- at a corner another sets off the way this one does not go
+            List.fold_left(List.enumerate(List.zip(pts, List.drop(pts, 1))), (s1, List.append(over_, spots)), fn (a2, e) -> match e do (i, ((px, pz), (qx, qz))) ->
+              if i == 0 || rnd(seed, 400 + i) > 0.85 do a2
+              else
+                let along_x = Math.abs(qx -. px) > Math.abs(qz -. pz)
+                let way = if along_x do (0, if rnd(seed, 500 + i) < 0.5 do 1 else -1 end) else (if rnd(seed, 500 + i) < 0.5 do 1 else -1 end, 0) end
+                let back = match way do (wx, wz) -> (0 - wx, 0 - wz) end
+                let one = lane(st, a2, seed * 7 + i * 131, me, (px, pz), way, way, depth + 1, 5)
+                if List.length(Tuple.first(one)) > List.length(Tuple.first(a2)) do one else lane(st, a2, seed * 7 + i * 131 + 5, me, (px, pz), back, back, depth + 1, 5) end
+              end end)
+          end
+        end
+      end
+    end
+  end
+  pfn walk(st : PlStyle, ss : List(PlStreet), seed : Int, at : (Float, Float), dir : (Int, Int), out : (Int, Int), left : Int, i : Int, acc : List((Float, Float))) : List((Float, Float)) do
+    if left <= 0 do acc
+    else match (dir, out) do ((dx, dz), (ox, oz)) ->
+      -- out and across by turns; the other way, or on, when there is no room
+      let n = (if i == 0 do st.ps_block +. 1.0 else 8.0 end) +. Math.floor(rnd(seed, 10 + i) *. 5.0)
+      let tries = if dx == ox && dz == oz do [(dx, dz, n), (dx, dz, n +. 4.0)] else [(dx, dz, n), (0 - dx, 0 - dz, n), (ox, oz, n), (dx, dz, n +. 4.0)] end
+      match List.find(List.map(tries, fn t -> match t do (a, b, m) -> (stepped(at, a, b, m), (a, b)) end), fn t -> roomy(st, ss, acc, at, Tuple.first(t))) do
+        None -> acc
+        Some((to, (a, b))) ->
+          let turn = if rnd(seed, 200 + i) < 0.5 do 1 else -1 end
+          let next = if a == ox && b == oz do (if ox == 0 do (turn, 0) else (0, turn) end) else out end
+          walk(st, ss, seed, to, next, out, left - 1, i + 1, Cons(to, acc))
+      end
+    end end
+  end
+  pfn stepped(at : (Float, Float), a : Int, b : Int, n : Float) : (Float, Float) do match at do (x, z) -> (x +. int_to_float(a) *. n, z +. int_to_float(b) *. n) end end
+  -- is there room for a row of houses between a piece of lane from a to b and every other?
+  pfn roomy(st : PlStyle, ss : List(PlStreet), mine : List((Float, Float)), a : (Float, Float), b : (Float, Float)) : Bool do
+    let ps = run_(a, b)
+    let out = match b do (x, z) -> hypot(x, z) > st.ps_far end
+    if out do false
+    else
+      let clear_ = fn q -> apart(q, a) < st.ps_block +. 1.0 || List.all(ps, fn p -> apart(p, q) >= st.ps_block -. 1.0)
+      if !List.all(ss, fn s -> List.all(s.pr_pts, clear_)) do false else List.all(List.drop(mine, 2), fn q -> List.all(ps, fn p -> apart(p, q) >= st.ps_block -. 4.0)) end
+    end
+  end
+
+  -- a ring about the middle, and paths that wander from it to other rings
+  pfn ringed(st : PlStyle, seed : Int, h : Float) : (List(PlStreet), List(PlSpot)) do
+    let r = h +. 4.5
+    let first = [street(-1, 0, st.ps_main, 1, List.append(line([(0.0, h +. 1.0), (0.0, r)]), List.drop(round_(0.0, 0.0, r, 0.0, 6.2832), 1)))]
+    let a0 = rnd(seed, 1) *. 1.05
+    let near_ = List.map(List.range(0, 6), fn i -> (i, a0 +. (int_to_float(i) +. 0.45 *. (rnd(seed, 20 + i) -. 0.5)) *. 1.0472, st.ps_block +. 5.0 *. rnd(seed, 30 + i), 6.5 +. 2.0 *. rnd(seed, 40 + i)))
+    let wide_ = List.map(List.range(0, 9), fn i -> (i + 6, a0 +. 0.35 +. (int_to_float(i) +. 0.4 *. (rnd(seed, 50 + i) -. 0.5)) *. 0.698, st.ps_block *. 1.95 +. 6.0 *. rnd(seed, 60 + i), 6.5 +. 2.0 *. rnd(seed, 70 + i)))
+    match List.fold_left(List.append(near_, wide_), (first, Nil), fn (acc, c) -> match (acc, c) do ((ss, spots), (i, a, d, rad)) ->
+      let cx = d *. Math.sin(a)
+      let cz = d *. Math.cos(a)
+      -- from the ring, or from the nearest of the inner clusters
+      let from = if i < 6 do 0 else match List.fold_left(near_, (0, 1000000.0), fn (b, n) -> match (b, n) do ((_, v), (j, na, nd, _)) -> let u = hypot(nd *. Math.sin(na) -. cx, nd *. Math.cos(na) -. cz)
+        if u < v do (j, u) else b end end) do (j, _) -> 2 * j + 2 end end
+      let start = match List.nth_opt(ss, from) do
+        Some(s) -> List.nth_opt(s.pr_pts, nearest(s, (cx, cz))) |> Option.unwrap_or((0.0, r))
+        None -> (0.0, r)
+      end
+      match start do (sx, sz) ->
+        let len = Math.max_float(1.0, hypot(cx -. sx, cz -. sz))
+        let ux = (cx -. sx) /. len
+        let uz = (cz -. sz) /. len
+        let bow = len *. 0.28 *. (if rnd(seed, 80 + i) < 0.5 do 1.0 else -1.0 end)
+        let run = Math.max_float(1.0, len -. rad)
+        let path_ = List.map(List.range(0, 9), fn k -> let t = int_to_float(k) /. 8.0
+          let w = bow *. 4.0 *. t *. (1.0 -. t) *. 0.5
+          (sx +. ux *. run *. t -. uz *. w, sz +. uz *. run *. t +. ux *. w))
+        let s1 = off(ss, from, st.ps_main *. 0.85, 1, path_)
+        let back = Math.atan2(0.0 -. ux, 0.0 -. uz)
+        let loop = street(List.length(ss), List.length((List.nth_opt(s1, List.length(ss)) |> Option.unwrap_or(street(-1, 0, 1.0, 1, Nil))).pr_pts) - 1, st.ps_lane, 2, round_(cx, cz, rad, back, 6.2832))
+        (List.append(s1, [loop]), Cons(spot(1, cx, cz, 0, List.length(s1)), spots))
+      end end) do (ss, spots) -> (ss, List.reverse(spots)) end
+  end
+
+  -- a broad way from plaza to plaza, two more across it, and yards off to the sides
+  pfn on_axis(st : PlStyle, seed : Int, h : Float) : (List(PlStreet), List(PlSpot)) do
+    let far = st.ps_far
+    let m = st.ps_main
+    let end_ = h +. 13.0
+    let second = end_ +. 24.0
+    let ss0 = [street(-1, 0, 20.0, 0, line([(0.0, h +. 5.0), (0.0, h +. 9.0)]))]
+    let ss1 = List.fold_left([(0, m, 0, [(0.0, h +. 9.0), (0.0, second)]), (1, 16.0, 0, [(0.0, second), (0.0, second +. 4.0)]),
+      (0, 4.5, 1, [(0.0, h +. 7.0), (far *. 0.85, h +. 7.0)]), (0, 4.5, 1, [(0.0, h +. 7.0), (0.0 -. far *. 0.85, h +. 7.0)]),
+      (3, 3.5, 1, [(h +. 4.0, h +. 7.0), (h +. 4.0, 0.0 -. far *. 0.7)]), (4, 3.5, 1, [(0.0 -. h -. 4.0, h +. 7.0), (0.0 -. h -. 4.0, 0.0 -. far *. 0.7)])], ss0, fn (ss, n) -> match n do (from, wide, rank, ps) -> off(ss, from, wide, rank, ps) end)
+    -- yards: which way each leaves, and how far along it
+    let j = fn k -> 6.0 *. (rnd(seed, k) -. 0.5)
+    let yards = [(3, (29.0 +. j(1), h +. 7.0), (0.25, -1.0)), (4, (-29.0 +. j(2), h +. 7.0), (-0.25, -1.0)), (3, (37.0 +. j(3), h +. 7.0), (-0.3, 1.0)), (4, (-37.0 +. j(4), h +. 7.0), (0.3, 1.0)),
+      (5, (h +. 4.0, -22.0 +. j(5)), (1.0, -0.2)), (6, (0.0 -. h -. 4.0, -22.0 +. j(6)), (-1.0, 0.2)), (1, (0.0, end_ +. 15.0 +. j(7) *. 0.5), (1.0, 0.25)), (1, (0.0, end_ +. 15.0 +. j(8) *. 0.5), (-1.0, 0.25)),
+      (5, (h +. 4.0, -40.0 +. j(9) *. 0.4), (-1.0, 0.1))]
+    let spots0 = [spot(0, 7.0, h +. 7.0, 0, 0), spot(0, -7.0, h +. 7.0, 0, 0), spot(0, 0.0, second +. 2.0, 0, 2)]
+    List.fold_left(List.enumerate(yards), (ss1, spots0), fn (acc, y) -> match (acc, y) do ((ss, spots), (i, (from, (sx, sz), (ux, uz)))) ->
+      let len = 11.0 +. 3.0 *. rnd(seed, 90 + i)
+      let bow = 2.5 *. (rnd(seed, 110 + i) -. 0.5)
+      let half = 4.5
+      let ex = Math.floor(sx +. ux *. len +. bow) +. 0.0
+      let ez = Math.floor(sz +. uz *. len +. bow) +. 0.0
+      let sq_x = if Math.abs(ux) > Math.abs(uz) do (if ux > 0.0 do half else 0.0 -. half end) else 0.0 end
+      let sq_z = if Math.abs(ux) > Math.abs(uz) do 0.0 else if uz > 0.0 do half else 0.0 -. half end end
+      let s1 = off(ss, from, st.ps_lane, 2, [(sx, sz), ((sx +. ex) *. 0.5 +. bow *. uz, (sz +. ez) *. 0.5 -. bow *. ux), (ex, ez)])
+      let qx = ex +. sq_x
+      let qz = ez +. sq_z
+      let corners = [(qx -. half, qz -. half), (qx +. half, qz -. half), (qx +. half, qz +. half), (qx -. half, qz +. half)]
+      let loop = if sq_z > 0.0 do [(ex, ez), pick(corners, 1), pick(corners, 2), pick(corners, 3), pick(corners, 0), (ex, ez)] else if sq_z < 0.0 do [(ex, ez), pick(corners, 3), pick(corners, 0), pick(corners, 1), pick(corners, 2), (ex, ez)]
+        else if sq_x > 0.0 do [(ex, ez), pick(corners, 0), pick(corners, 1), pick(corners, 2), pick(corners, 3), (ex, ez)] else [(ex, ez), pick(corners, 2), pick(corners, 3), pick(corners, 0), pick(corners, 1), (ex, ez)] end end end
+      (off(s1, List.length(ss), st.ps_lane, 2, loop), List.append(spots, [spot(1, qx, qz, 0, List.length(s1))]))
+    end)
+  end
+  pfn pick(ps : List((Float, Float)), i : Int) : (Float, Float) do List.nth_opt(ps, i) |> Option.unwrap_or((0.0, 0.0)) end
+
+  -- ── The plan ─────────────────────────────────────────────────────────────
+  doc "The streets of a town about (x, z), whose middle building keeps a square [heart] metres out from there, its door toward +z. [passes] says whether one can walk from the first point to the second, some two metres on: it is asked about the land, the water and what stands there."
+  fn plan(st : PlStyle, seed : Int, x : Float, z : Float, heart : Float, passes : (Float, Float) -> (Float, Float) -> Bool needs c) : PlPlan needs c do
+    match drawn(st, seed, heart) do (ss, spots) ->
+      let put = fn p -> match p do (a, b) -> (a +. x, b +. z) end
+      let moved = List.map(ss, fn s -> { s with pr_pts: List.map(s.pr_pts, put) })
+      let open_ = List.reverse(List.fold_left(moved, Nil, fn (done, s) -> Cons(opened(s, done, passes), done)))
+      { pl_style: st, pl_x: x, pl_z: z, pl_heart: heart, pl_streets: open_, pl_spots: List.map(spots, fn t -> { t with pt_x: t.pt_x +. x, pt_z: t.pt_z +. z }) }
+    end
+  end
+  -- [done] holds those before it, the last first
+  pfn opened(s : PlStreet, done : List(PlStreet), passes : (Float, Float) -> (Float, Float) -> Bool) : PlStreet do
+    let reached = if s.pr_from < 0 do true else match List.nth_opt(done, List.length(done) - 1 - s.pr_from) do
+      Some(p) -> s.pr_root < p.pr_open
+      None -> false
+    end end
+    { s with pr_open: if reached do clear_run(s.pr_pts, passes, 1) else 0 end }
+  end
+  pfn clear_run(ps : List((Float, Float)), passes : (Float, Float) -> (Float, Float) -> Bool, n : Int) : Int do
+    match ps do
+      Cons(a, Cons(b, _)) -> if passes(a, b) do clear_run(List.drop(ps, 1), passes, n + 1) else n end
+      _ -> n
+    end
+  end
+
+  doc "How far point [i] of street [s] is from the town's middle by the streets, in metres about."
+  fn way_to(p : PlPlan, s : Int, i : Int) : Float do
+    match List.nth_opt(p.pl_streets, s) do
+      None -> 0.0
+      Some(t) -> int_to_float(i) *. pace() +. (if t.pr_from < 0 do 0.0 else way_to(p, t.pr_from, t.pr_root) end)
+    end
+  end
+
+  -- ── Plots ────────────────────────────────────────────────────────────────
+  doc "Room for a building [w] metres wide and [d] deep: the nearest free frontage of at least [from] metres' walk from the middle, clear of [taken] and of every street. Streets of a higher rank than [rank] are less liked: 0 for what should stand on a main way, 2 for a house that may stand on any. [spread] over 0 spaces buildings out, as a young village does. [fits] has the last word, and is asked of the best first."
+  fn plot(p : PlPlan, seed : Int, w : Float, d : Float, rank : Int, from : Float, spread : Float, taken : List(PlBox), fits : PlPlot -> Bool needs c) : Option(PlPlot) needs c do
+    let gap = p.pl_style.ps_gap +. spread
+    let streets_ = List.enumerate(p.pl_streets)
+    let all = List.flat_map(streets_, fn e -> match e do (i, s) -> if s.pr_open <= 1 do Nil else fronts(p, seed, i, s, w, d, rank, from, spread) end end)
+    let best_ = List.sort_by(all, fn (a, b) -> Tuple.first(a) <= Tuple.first(b))
+    let heart = { bx_x: p.pl_x, bx_z: p.pl_z, bx_w: p.pl_heart *. 2.0, bx_d: p.pl_heart *. 2.0 }
+    Option.map(List.find(best_, fn c -> match c do (_, q) -> if !List.all(taken, fn b -> clear_of(q, b, gap)) do false else if !clear_of(q, heart, 1.0) do false else if on_street(p, q) do false else fits(q) end end end end), fn c -> Tuple.second(c))
+  end
+  pfn clear_of(q : PlPlot, b : PlBox, gap : Float) : Bool do Math.abs(q.pp_x -. b.bx_x) >= (q.pp_w +. b.bx_w) *. 0.5 +. gap -. 0.01 || Math.abs(q.pp_z -. b.bx_z) >= (q.pp_d +. b.bx_d) *. 0.5 +. gap -. 0.01 end
+  doc "Does the box lie over a street, or over ground the plan keeps open?"
+  fn on_street(p : PlPlan, q : PlPlot) : Bool do
+    if List.any(p.pl_streets, fn s -> let r = s.pr_wide *. 0.5 -. 0.1
+      List.any(s.pr_pts, fn a -> match a do (x, z) -> Math.abs(x -. q.pp_x) < q.pp_w *. 0.5 +. r && Math.abs(z -. q.pp_z) < q.pp_d *. 0.5 +. r end)) do true
+    else List.any(p.pl_spots, fn t -> t.pt_what != 3 && Math.abs(t.pt_x -. q.pp_x) < q.pp_w *. 0.5 +. 3.0 && Math.abs(t.pt_z -. q.pp_z) < q.pp_d *. 0.5 +. 3.0) end
+  end
+  -- every place along a street where a front could be, with what it costs to be there
+  pfn fronts(p : PlPlan, seed : Int, i : Int, s : PlStreet, w : Float, d : Float, rank : Int, from : Float, spread : Float) : List((Float, PlPlot)) do
+    let first = way_to(p, i, 0)
+    let pts = List.take(s.pr_pts, s.pr_open)
+    let nexts = List.append(List.drop(pts, 1), List.drop(pts, List.length(pts) - 1))
+    let off_rank = 9.0 *. int_to_float(Math.max_int(0, s.pr_rank - rank)) +. (if rank >= 2 do p.pl_style.ps_yard *. int_to_float(2 - s.pr_rank) else 0.0 end)
+    List.flat_map(List.enumerate(List.zip(pts, nexts)), fn e -> match e do (k, ((ax, az), (bx, bz))) ->
+      let far = first +. int_to_float(k) *. pace()
+      let len = hypot(bx -. ax, bz -. az)
+      if far < from || len < 0.1 do Nil
+      else List.map([1.0, -1.0], fn side ->
+        let nx = (az -. bz) /. len *. side
+        let nz = (bx -. ax) /. len *. side
+        let across = Math.abs(nx) > Math.abs(nz)
+        let rot = if across do (if nx > 0.0 do 3 else 1 end) else if nz > 0.0 do 2 else 0 end end
+        let bw = if across do d else w end
+        let bd = if across do w else d end
+        let h = rnd(seed, i * 977 + k * 2 + (if side > 0.0 do 1 else 0 end))
+        -- a street that runs askew needs more room before a square front
+        let skew = Math.min_float(Math.abs(nx), Math.abs(nz)) /. Math.max_float(Math.abs(nx), Math.abs(nz))
+        let out = s.pr_wide *. 0.5 +. p.pl_style.ps_set +. spread *. h +. skew *. w *. 0.5 +. d *. 0.5
+        let cx = ax +. (if across do (if nx > 0.0 do out else 0.0 -. out end) else 0.0 end)
+        let cz = az +. (if across do 0.0 else if nz > 0.0 do out else 0.0 -. out end end)
+        (far +. off_rank +. 5.0 *. h *. (1.0 +. spread), { pp_x: snapped(cx, bw), pp_z: snapped(cz, bd), pp_w: bw, pp_d: bd, pp_rot: rot, pp_street: i, pp_at: k, pp_way: far }))
+      end end)
+  end
+  -- a middle whose edges fall on whole metres, so that neighbours can share a wall
+  pfn snapped(c : Float, size : Float) : Float do Math.floor(c -. size *. 0.5 +. 0.5) +. size *. 0.5 end
+
+  -- ── What is used ─────────────────────────────────────────────────────────
+  doc "The street and the point of it nearest to (x, z), within [most] metres, of those that can be walked."
+  fn street_at(p : PlPlan, x : Float, z : Float, most : Float) : Option((Int, Int)) do
+    match List.fold_left(List.enumerate(p.pl_streets), (most, None), fn (b, e) -> match e do (i, s) ->
+      List.fold_left(List.enumerate(List.take(s.pr_pts, s.pr_open)), b, fn (c, f) -> match (c, f) do ((d, _), (k, q)) -> let v = apart(q, (x, z))
+        if v < d do (v, Some((i, k))) else c end end) end) do (_, found) -> found end
+  end
+  doc "How many points of each street lead to somewhere, given the places that people go (street, point): a street nobody uses has none."
+  fn used(p : PlPlan, goals : List((Int, Int))) : List(Int) do
+    List.fold_left(goals, List.map(p.pl_streets, fn _ -> 0), fn (us, g) -> walked(p, us, g))
+  end
+  pfn walked(p : PlPlan, us : List(Int), g : (Int, Int)) : List(Int) do
+    match g do (i, k) ->
+      if (List.nth_opt(us, i) |> Option.unwrap_or(100000)) > k do us
+      else
+        let more = List.map(List.enumerate(us), fn e -> match e do (j, n) -> if j == i do k + 1 else n end end)
+        match List.nth_opt(p.pl_streets, i) do
+          Some(s) -> if s.pr_from < 0 do more else walked(p, more, (s.pr_from, s.pr_root)) end
+          None -> more
+        end
+      end
+    end
+  end
+
+  -- ── Measures ─────────────────────────────────────────────────────────────
+  doc "How straight the streets are, 0 to 1: how far each gets for its length, the long ones counting for more, and how nearly they all run one of two ways."
+  fn straightness(p : PlPlan) : Float do
+    match List.fold_left(p.pl_streets, (0.0, 0.0), fn (a, s) -> match (a, List.head_opt(s.pr_pts), List.head_opt(List.reverse(s.pr_pts))) do
+      ((got, all), Some(f), Some(l)) -> (got +. apart(f, l), all +. Math.max_float(1.0, int_to_float(List.length(s.pr_pts) - 1) *. pace()))
+      _ -> a
+    end) do (got, all) -> Math.min_float(1.0, got /. Math.max_float(1.0, all)) end
+  end
+  doc "How much of the ground within [r] metres of the middle is built on, 0 to 1."
+  fn density(p : PlPlan, taken : List(PlBox), r : Float) : Float do
+    List.fold_left(taken, 0.0, fn (a, b) -> if apart((b.bx_x, b.bx_z), (p.pl_x, p.pl_z)) < r do a +. b.bx_w *. b.bx_d else a end) /. (3.1416 *. r *. r)
+  end
+  doc "How far each box is from its nearest neighbour, wall to wall, on average."
+  fn spacing(taken : List(PlBox)) : Float do
+    let between = fn (a, b) -> Math.max_float(0.0, Math.max_float(Math.abs(a.bx_x -. b.bx_x) -. (a.bx_w +. b.bx_w) *. 0.5, Math.abs(a.bx_z -. b.bx_z) -. (a.bx_d +. b.bx_d) *. 0.5))
+    let each_ = List.map(List.enumerate(taken), fn e -> match e do (i, a) -> List.fold_left(List.enumerate(taken), 1000.0, fn (m, f) -> match f do (j, b) -> if i == j do m else Math.min_float(m, between(a, b)) end end) end)
+    List.fold_left(each_, 0.0, fn (a, v) -> a +. v) /. Math.max_float(1.0, int_to_float(List.length(each_)))
+  end
+end
