@@ -5,6 +5,12 @@ call, and the entry says which parts moved.
 
 ## Unreleased
 
+**Seats of power.** `strata_seats` is a new plugin. It finds the peaks, river
+banks, capes, woods and hollows of a land, and keeps the strength of a holy place
+that is only as strong as its stones and the land it stands on. In Leviathan a
+god gets a seat when it is named, and can lose its gift with it.
+`StrataLand.Ground.hollow` digs a round pool. Saves from before are refused.
+
 **A camera that films the war.** `StrataCommand.Film` chooses shots of whatever
 matters most, cuts between six kinds of them, and stays above land, woods, roofs
 and heads. In Leviathan, O starts it with nothing else on the screen, J cuts, and

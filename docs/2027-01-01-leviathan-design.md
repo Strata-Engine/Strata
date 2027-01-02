@@ -29,6 +29,7 @@ others' rules, and none edits the world. The game joins them.
 | `strata_creature` | a creature's mind, and its body and clips | `strata_land` |
 | `strata_faith` | towns' faith, influence, belief | Strata |
 | `strata_hand` | a hand that lifts and throws, and thrown-body flight | `strata_command` |
+| `strata_seats` | finding peaks, banks, capes, woods and hollows, and the strength of a holy place | `strata_land` |
 | `strata_gesture` | strokes, and which shape one is | nothing |
 | `strata_works` | the pieces of walls and ditches, and how they join | nothing |
 | `strata_weather` | the sky, how wet the soil is, and fire | Strata |
@@ -474,6 +475,25 @@ seconds, at most once in fourteen.
 
 O films, J cuts, and moving the view goes back to where it was. Z hides the
 panels and leaves the player in control.
+
+## Seats of power
+
+When a god is named its power comes to rest in one place near its greatest
+village: a grove for the Forest, a river gate for Rivers, a cape for Storms, a
+cenote for Harvest. `Leviathan.Sanctum` lists them all, and what stands there.
+
+A seat is as strong as the weaker of its stones and its land. Blows, and eight
+men standing unopposed, wear down the stones. Felling the trees, filling the pool
+or sinking the hill takes the land. Both mend, the stones by themselves.
+
+While it stands it feeds faith to the nearest village, carries miracles round it,
+heartens its soldiers and strikes at enemies every four seconds. Broken, its
+god's gift stops and the price stays, its villages waver and fall sooner, and
+whoever broke it gains faith. A god with no village lives 150 seconds more if
+its seat stands.
+
+Rival gods send leviathans and miracles at seats. Their armies do not aim for
+them yet.
 
 ## What a god is the god of
 

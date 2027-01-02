@@ -28,6 +28,9 @@ mod Leviathan.Realm do
   alias Leviathan.Look as RmO
   alias StrataHand.Flight as RmH
   alias StrataTowns.Held as RmP
+  alias StrataSeats.Seat as RmE
+  alias StrataSeats.Feature as RmQ
+  alias Leviathan.Sanctum as RmZ
 
   type RmGod = { go_id : Int, go_sign : Int, go_people : Int, go_nature : Int, go_out : Bool, go_study : StrataTech.Study.TcState, go_perks : StrataTowns.TwPerks, go_deeds : List(Float), go_domain : Int }
   type RmHold = { ho_town : Int, ho_side : Int, ho_time : Float }
@@ -42,7 +45,9 @@ mod Leviathan.Realm do
                  -- what is in the air: fireballs, and what a hand has thrown
                  rm_balls : List(Leviathan.Loose.LoThing),
                  -- what is in the player's hand
-                 rm_held : Option(Leviathan.Loose.LoThing) }
+                 rm_held : Option(Leviathan.Loose.LoThing),
+                 -- where the power of each named god rests, and how long a god without a village has lived by its seat alone
+                 rm_seats : List(StrataSeats.Seat.SeSeat), rm_last : List((Int, Float)) }
   -- what there is to show
   type RmShow = RsLand(List(StrataLand.Ground.LdChange)) | RsNode(StrataLand.Nodes.LdNode, Bool) | RsPlace(StrataTowns.TwPlace, Float) | RsBurst(Int, Float, Float, Float) | RsShot(Int, Float, Float, Float, Float) | RsSay(Int, String) | RsRoar(Int)
                 -- a turning point of a battle, for a camera to look at: what, where, and how much it matters, 0 to 1. 0 a charge lands, 1 a regiment breaks, 2 a captain falls,
@@ -63,7 +68,7 @@ mod Leviathan.Realm do
     let r0 = { rm_seed: seed, rm_half: RmG.half(g0), rm_land: g0, rm_ways: RmW.make(g0), rm_nodes: ns, rm_towns: StrataTowns.start(RmR.buildings(), 1000000, seed), rm_army: RmA.field(RmR.soldiers(), seed),
       rm_faith: StrataFaith.start(gods), rm_minds: Nil, rm_gods: List.map(List.range(0, gods), fn i -> { go_id: i, go_sign: i, go_people: 0, go_nature: RmR.nature(i, seed), go_out: false, go_study: RmS.start(), go_perks: StrataTowns.plain(), go_deeds: Leviathan.Domain.start(0), go_domain: -1 }),
       rm_tree: RmR.tree(), rm_next: 200000, rm_time: 0.0, rm_tick: 0, rm_won: -2, rm_holds: Nil, rm_due: Nil,
-      rm_sky: RmY.sky(seed, 110.0), rm_soil: RmD.soil(RmG.half(g0), 0.5, fn (x, z) -> watery(g0, x, z)), rm_fires: RmF.none(seed), rm_crops: Nil, rm_shows: Nil, rm_peoples: Nil, rm_balls: Nil, rm_held: None }
+      rm_sky: RmY.sky(seed, 110.0), rm_soil: RmD.soil(RmG.half(g0), 0.5, fn (x, z) -> watery(g0, x, z)), rm_fires: RmF.none(seed), rm_crops: Nil, rm_shows: Nil, rm_peoples: Nil, rm_balls: Nil, rm_held: None, rm_seats: Nil, rm_last: Nil }
     let lived_in = far_apart(g0.gd_sites, gods + free)
     let homes = List.take(lived_in, gods)
     let others = List.drop(lived_in, gods)
@@ -143,10 +148,22 @@ mod Leviathan.Realm do
       None -> -1
     end
   end
+  doc "What god [i]'s domain does for it now: its gift and its price, or the price alone while its seat is broken."
+  fn gift(r : Realm, i : Int) : Option(Leviathan.Domain.DoDomain) do
+    let broken = match seat_of(r, i) do
+      Some(s) -> s.se_broken
+      None -> false
+    end
+    Option.map(Leviathan.Domain.of_(domain(r, i)), fn d -> if broken do Leviathan.Domain.dimmed(d) else d end)
+  end
+  doc "The seat of god [i]'s power, once it has one."
+  fn seat_of(r : Realm, i : Int) : Option(StrataSeats.Seat.SeSeat) do List.find(r.rm_seats, fn s -> s.se_side == i) end
+  doc "How strongly it stands, 0 to 1; 0 when there is none."
+  fn seated(r : Realm, i : Int) : Float do Option.unwrap_or(Option.map(seat_of(r, i), fn s -> RmE.strength(s)), 0.0) end
   doc "Miracle [m] as god [g] has it, at the price it pays."
-  fn price(r : Realm, g : Int, m : Int) : StrataFaith.FaMiracle do Leviathan.Domain.priced(domain(r, g), m, RmR.miracle(m)) end
+  fn price(r : Realm, g : Int, m : Int) : StrataFaith.FaMiracle do Leviathan.Domain.priced(gift(r, g), m, RmR.miracle(m)) end
   doc "What a soldier costs side [g] of a good, for an amount it usually costs."
-  fn fee(r : Realm, g : Int, usual : Float) : Float do Math.round(usual *. Leviathan.Domain.arms(domain(r, g))) end
+  fn fee(r : Realm, g : Int, usual : Float) : Float do Math.round(usual *. Leviathan.Domain.arms(gift(r, g))) end
   doc "Deeds of god [g] counted toward what it will be the god of; once it is one, they no longer matter."
   fn deed(r : Realm, g : Int, what : List((Int, Float))) : Realm do
     if List.is_empty(what) || domain(r, g) >= 0 do r
@@ -159,6 +176,70 @@ mod Leviathan.Realm do
     -- a gift to the leviathan is given once, now
     mind(r1, g, fn c -> if k == 9 do { c with cr_wits: c.cr_wits *. 1.25, cr_might: c.cr_might *. 1.1 } else if k == 5 do { c with cr_swim: 1.0 } else c end end)
   end
+  doc "God [g]'s seat founded, if it is the god of something and has none: at the place of its kind the land offers nearest its greatest village, and the land there shaped for it."
+  fn enthroned(r : Realm, g : Int) : Realm do
+    let home = List.fold_left(towns_of(r, g), None, fn (b, t) -> match b do
+      Some(o) -> if StrataTowns.people(t) > StrataTowns.people(o) do Some(t) else b end
+      None -> Some(t)
+    end)
+    match (home, seat_of(r, g), domain(r, g)) do
+      (Some(t), None, k) ->
+        if k < 0 do r
+        else
+          let m = RmZ.of_(k)
+          let towns = List.map(r.rm_towns.ts_towns, fn o -> (o.tw_x, o.tw_z, if o.tw_side == g || o.tw_side < 0 do 42.0 else 74.0 end))
+          let clear = List.append(towns, List.map(r.rm_seats, fn s -> (s.se_x, s.se_z, 60.0)))
+          let free = fn (x, z) -> !crowded(r, x, z, 9.0) && walked(r, t, x, z)
+          match RmQ.sure(r.rm_land, r.rm_nodes, 0, m.sm_feature, (t.tw_x, t.tw_z), 42.0, 120.0, clear, free) do
+            Some((x, z)) -> founded(r, g, k, x, z)
+            None -> r
+          end
+        end
+      _ -> r
+    end
+  end
+  -- can men walk from the village to within reach of it?
+  pfn walked(r : Realm, t : StrataTowns.TwTown, x : Float, z : Float) : Bool do
+    match (RmW.stand_near(r.rm_ways, RmW.walker(), t.tw_x, t.tw_z, 20.0), RmW.stand_near(r.rm_ways, RmW.walker(), x, z, 9.0)) do
+      (Some((ax, az)), Some((bx, bz))) -> match List.head_opt(List.reverse(RmW.route(r.rm_ways, RmW.walker(), ax, az, bx, bz, 220.0))) do
+        Some((ex, ez)) -> hypot(ex -. bx, ez -. bz) < 6.0
+        None -> false
+      end
+      _ -> false
+    end
+  end
+  doc "A seat of domain [k] for god [g] at (x, z), whatever is there: its trees cleared or planted, its ground levelled, its pool dug."
+  fn founded(r : Realm, g : Int, k : Int, x : Float, z : Float) : Realm do
+    let m = RmZ.of_(k)
+    let sea = r.rm_land.gd_sea
+    let flat = fn (a, up) ->
+      let y = Math.max_int(sea + 2, RmG.height(a.rm_land, RmG.voxel(a.rm_land, x), RmG.voxel(a.rm_land, z)) + up)
+      let vx = RmG.voxel(a.rm_land, x -. 5.0)
+      let vz = RmG.voxel(a.rm_land, z -. 5.0)
+      mould(a, RmG.level(a.rm_land, vx, vz, vx + 19, vz + 19, y, 7), x, z, 7.5)
+    let r1 = if m.sm_feature == 1 do clear_nodes(r, RmN.near(r.rm_nodes, x, z, 6.5))
+      -- a peak keeps what height it can
+      else if k == 6 do flat(r, 0)
+      else flat(if m.sm_make > 0.0 do mould(r, RmG.raise(r.rm_land, x, z, m.sm_wide, m.sm_make), x, z, 13.0) else clear_nodes(r, RmN.near(r.rm_nodes, x, z, 13.0)) end, if k == 8 do -1 else 0 end) end end
+    let y = if m.sm_feature == 1 do sea + 1 else RmG.height(r1.rm_land, RmG.voxel(r1.rm_land, x), RmG.voxel(r1.rm_land, z)) end
+    let r2 = if m.sm_skin < 0 do r1 else { r1 with rm_land: RmG.paint(r1.rm_land, x, z, 9.0, m.sm_skin) } end
+    let r3 = if m.sm_make < 0.0 do mould(r2, RmG.hollow(r2.rm_land, x, z, 3.5, sea - 2), x, z, 4.0) else r2 end
+    let r4 = if k == 6 do planted(r3, x, z) else r3 end
+    let r5 = { r4 with rm_ways: RmW.block_box(r4.rm_ways, x -. 5.0, z -. 5.0, x +. 5.0, z +. 5.0, true) }
+    let s = RmE.found(seat_id(g), g, k, x, z, y, m.sm_lives, r5.rm_land, r5.rm_nodes, 0)
+    show({ r5 with rm_seats: Cons(s, List.filter(r5.rm_seats, fn o -> o.se_side != g)) }, RsBurst(21, x, z, 12.0))
+  end
+  -- a grove has at least two dozen trees about its great one
+  pfn planted(r : Realm, x : Float, z : Float) : Realm do
+    let has = List.length(RmQ.trees(r.rm_nodes, 0, x, z, 16.0))
+    List.fold_left(List.range(0, Math.max_int(0, 26 - has)), r, fn (a, i) ->
+      let h = Strata.Seed.cell(a.rm_seed, 877, i, 0, 0)
+      let q = 7.5 +. 7.5 *. Strata.Seed.unit(h)
+      let tx = x +. q *. Math.cos(int_to_float(i) *. 2.4)
+      let tz = z +. q *. Math.sin(int_to_float(i) *. 2.4)
+      if !RmG.dry(a.rm_land, tx, tz) || crowded(a, tx, tz, 1.0) do a else match RmN.add(a.rm_nodes, 0, tx, tz, h / 64 % 6, 28.0) do (ns, n) -> show({ a with rm_nodes: ns }, RsNode(n, true)) end end)
+  end
+  pfn seat_id(g : Int) : Int do 950000 + g end
   doc "God [g] named for what it has done, if its people are in the Bronze age and have not named it yet. A rival never takes another's name."
   fn named(r : Realm, g : Int) : Realm do
     match god(r, g) do
@@ -166,7 +247,7 @@ mod Leviathan.Realm do
         else
           let taken_ = if g == 0 do Nil else List.filter_map(r.rm_gods, fn q -> if q.go_domain >= 0 do Some(q.go_domain) else None end) end
           let k = Leviathan.Domain.chosen(o.go_deeds, taken_)
-          let r2 = known_as(r, g, k)
+          let r2 = enthroned(known_as(r, g, k), g)
           let r3 = List.fold_left(towns_of(r2, g), r2, fn (a, t) -> show(a, RsBurst(21, t.tw_x, t.tw_z, 12.0)))
           show(show(r3, RsRoar(g)), RsSay(g, (if g == 0 do "Your people name you " else RmR.god_name(g) ++ "'s people name their god " end) ++ Leviathan.Domain.title(k) ++ "."))
         end
@@ -309,7 +390,7 @@ mod Leviathan.Realm do
     let why = bars(r, g, m, x, z)
     if why != "" do (r, why)
     else match StrataFaith.work(r.rm_faith, g, preached(r, g, price(r, g, m)), x, z) do
-      (f, evs) -> (faith_events(show(effect({ deed(r, g, of_work(r, m, x, z)) with rm_faith: f }, g, m, x, z), RsBurst(if m == 14 do 9 else if m < 8 do 10 + m else 12 + m end end, x, z, (RmR.miracle(m)).mi_r)), evs), "")
+      (f, evs) -> (faith_events(show(effect({ blamed(deed(r, g, of_work(r, m, x, z)), g, x, z, (RmR.miracle(m)).mi_r) with rm_faith: f }, g, m, x, z), RsBurst(if m == 14 do 9 else if m < 8 do 10 + m else 12 + m end end, x, z, (RmR.miracle(m)).mi_r)), evs), "")
     end end
   end
   doc "What miracle [m] does at (x, z), for god [g]: not asked whether it may, nor paid for. `cast` is the way to work one."
@@ -461,7 +542,8 @@ mod Leviathan.Realm do
     let r2 = List.fold_left(folk, r1b, fn (a, id) -> match StrataTowns.hurt(a.rm_towns, id, harm) do (ts, evs) -> town_events({ a with rm_towns: ts }, evs) end)
     let homes = List.filter(r2.rm_towns.ts_places, fn p -> side_of_town(r2, p.tp_town) != g && Math.abs(p.tp_x -. x) < rad +. p.tp_w *. 0.4 && Math.abs(p.tp_z -. z) < rad +. p.tp_d *. 0.4)
     let r3 = List.fold_left(homes, r2, fn (a, p) -> wreck(a, p.tp_id, harm *. walls))
-    let r4 = List.fold_left(List.filter(r3.rm_minds, fn c -> c.cr_side != g && hypot(c.cr_x -. x, c.cr_z -. z) < rad +. RmC.reach(c)), r3, fn (a, c) -> wound(a, c.cr_side, harm))
+    let r3b = List.fold_left(r3.rm_seats, r3, fn (a, s) -> if s.se_side != g && hypot(s.se_x -. x, s.se_z -. z) < rad +. 5.0 do chipped(a, s.se_side, harm *. walls, g) else a end)
+    let r4 = List.fold_left(List.filter(r3b.rm_minds, fn c -> c.cr_side != g && hypot(c.cr_x -. x, c.cr_z -. z) < rad +. RmC.reach(c)), r3b, fn (a, c) -> wound(a, c.cr_side, harm))
     { r4 with rm_towns: StrataTowns.scare(r4.rm_towns, x, z, rad +. 14.0) }
   end
   pfn side_of_town(r : Realm, id : Int) : Int do
@@ -479,6 +561,14 @@ mod Leviathan.Realm do
         None -> r1
       end
     end
+  end
+  -- the stones of god [g]'s seat struck by side [by_]: they bear what two or three large buildings would
+  pfn chipped(r : Realm, g : Int, harm : Float, by_ : Int) : Realm do
+    { r with rm_seats: List.map(r.rm_seats, fn s -> if s.se_side == g do RmE.hurt(s, harm /. 2200.0, by_) else s end) }
+  end
+  -- what god [g] does to the land near another's seat is its doing if the seat fails
+  pfn blamed(r : Realm, g : Int, x : Float, z : Float, rad : Float) : Realm do
+    { r with rm_seats: List.map(r.rm_seats, fn s -> if s.se_side != g && !s.se_broken && hypot(s.se_x -. x, s.se_z -. z) < rad +. 16.0 do { s with se_by: g } else s end) }
   end
   -- god [g]'s leviathan caught by the line of one of this kind, if it has one
   pfn snared(r : Realm, g : Int, kind : Int) : Realm do
@@ -506,7 +596,7 @@ mod Leviathan.Realm do
     let r3 = List.fold_left(List.map(r2b.rm_minds, fn c -> c.cr_side), r2b, fn (a, g) -> step_beast(a, g, dt))
     let r4 = step_balls(step_due(r3, dt), dt)
     -- the weather has its second half way between the others'
-    if r.rm_tick % 10 == 5 do step_weather(r4, 1.0) else if r.rm_tick % 10 == 0 do judge(holds(step_faith(trade(hazards(towers(r4))), 1.0), 1.0)) else r4 end end
+    if r.rm_tick % 10 == 5 do step_weather(r4, 1.0) else if r.rm_tick % 10 == 0 do judge(holds(step_faith(step_seats(trade(hazards(towers(r4))), 1.0), 1.0), 1.0), 1.0) else r4 end end
   end
 
   -- a leviathan with a crowd of spears and shields all round it cannot get away as it likes
@@ -525,7 +615,7 @@ mod Leviathan.Realm do
   doc "What a village is better at: what its people know, what its fields give in this weather, and how much worship it wants."
   fn perks(r : Realm, t : StrataTowns.TwTown) : StrataTowns.TwPerks do
     let p = match god(r, t.tw_side) do
-      Some(g) -> Leviathan.Domain.gifted(RmU.gifted(g.go_perks, g.go_people), g.go_domain)
+      Some(g) -> Leviathan.Domain.gifted(RmU.gifted(g.go_perks, g.go_people), gift(r, g.go_id))
       None -> StrataTowns.plain()
     end
     { p with px_farm: p.px_farm *. crops(r, t.tw_id), px_pray: wanted(r, t.tw_id), px_grow: p.px_grow *. hearts(r, t), px_keep: laid_by(r, t) }
@@ -561,7 +651,7 @@ mod Leviathan.Realm do
     (80.0 +. 120.0 *. int_to_float(List.length(List.filter(StrataTowns.places(r.rm_towns, t.tw_id), fn p -> p.tp_born && p.tp_kind == 4)))) *. (1.0 +. knack(r, t.tw_side, "hold"))
   end
   doc "How much more faith than usual a side's villages make, for what it knows."
-  fn fervour(r : Realm, side : Int) : Float do (1.0 +. knack(r, side, "pray")) *. Leviathan.Domain.fervour(domain(r, side)) end
+  fn fervour(r : Realm, side : Int) : Float do (1.0 +. knack(r, side, "pray")) *. Leviathan.Domain.fervour(gift(r, side)) end
   doc "The sum of one effect (Leviathan.Rules.effects) over what a side knows."
   fn knack(r : Realm, side : Int, key : String) : Float do
     match god(r, side) do
@@ -590,8 +680,8 @@ mod Leviathan.Realm do
   doc "What an army is among: what it may fight, what gives it heart or dread (shrines and leviathans; leaders are the army's own matter), and the villages its broken regiments run home to."
   fn scene(r : Realm) : StrataArmy.Field.ArScene do
     { sn_marks: marks(r), sn_havens: List.map(r.rm_towns.ts_towns, fn t -> (t.tw_side, t.tw_x, t.tw_z)),
-      sn_auras: List.append(List.filter_map(r.rm_minds, fn c -> if RmC.down(c) do None else Some(aura(c.cr_side, c.cr_x, c.cr_z, 26.0 +. 10.0 *. c.cr_size, 10.0, 8.0 +. 12.0 *. c.cr_size, "giant")) end),
-        List.filter_map(r.rm_towns.ts_places, fn p -> if p.tp_kind == 4 && p.tp_born do Some(aura(side_of_town(r, p.tp_town), p.tp_x, p.tp_z, 28.0, 10.0, 0.0, "")) else None end)) }
+      sn_auras: List.append(List.filter_map(r.rm_seats, fn s -> if s.se_broken do None else Some(aura(s.se_side, s.se_x, s.se_z, 34.0, 16.0 *. RmE.strength(s), 6.0, "")) end), List.append(List.filter_map(r.rm_minds, fn c -> if RmC.down(c) do None else Some(aura(c.cr_side, c.cr_x, c.cr_z, 26.0 +. 10.0 *. c.cr_size, 10.0, 8.0 +. 12.0 *. c.cr_size, "giant")) end),
+        List.filter_map(r.rm_towns.ts_places, fn p -> if p.tp_kind == 4 && p.tp_born do Some(aura(side_of_town(r, p.tp_town), p.tp_x, p.tp_z, 28.0, 10.0, 0.0, "")) else None end))) }
   end
   pfn aura(side : Int, x : Float, z : Float, far : Float, heart : Float, dread : Float, tag_ : String) : StrataArmy.Field.ArAura do { aa_side: side, aa_x: x, aa_z: z, aa_r: far, aa_heart: heart, aa_dread: dread, aa_tag: tag_ } end
   doc "What soldiers may fight besides each other: buildings, people and leviathans, as the army plugin's marks."
@@ -599,7 +689,8 @@ mod Leviathan.Realm do
     let places = List.map(r.rm_towns.ts_places, fn p -> { am_id: p.tp_id, am_side: side_of_town(r, p.tp_town), am_x: p.tp_x, am_z: p.tp_z, am_r: (if is_wall(p.tp_kind) do 2.0 else Math.max_float(p.tp_w, p.tp_d) *. 0.5 end), am_armour: 2.0, am_tags: ["building"], am_worth: (if p.tp_kind >= 8 do 0.0 else 0.15 end) })
     let folk = List.flat_map(r.rm_towns.ts_towns, fn t -> List.map(List.filter(t.tw_people, fn p -> !RmP.held(p)), fn p -> { am_id: p.pe_id, am_side: t.tw_side, am_x: p.pe_x, am_z: p.pe_z, am_r: 0.4, am_armour: 0.0, am_tags: ["folk"], am_worth: 0.4 }))
     let beasts = List.filter_map(r.rm_minds, fn c -> if RmC.down(c) do None else Some({ am_id: c.cr_id, am_side: c.cr_side, am_x: c.cr_x, am_z: c.cr_z, am_r: RmC.reach(c), am_armour: (if c.cr_body == 2 do 4.0 else 2.0 end), am_tags: ["giant"], am_worth: 0.8 }) end)
-    List.append(beasts, List.append(folk, places))
+    let holy = List.filter_map(r.rm_seats, fn s -> if s.se_broken do None else Some({ am_id: s.se_id, am_side: s.se_side, am_x: s.se_x, am_z: s.se_z, am_r: 5.0, am_armour: 3.0, am_tags: ["building"], am_worth: 0.3 }) end)
+    List.append(holy, List.append(beasts, List.append(folk, places)))
   end
   -- who did it may be told apart by id alone
   pfn army_events(r : Realm, evs : List(StrataArmy.Field.ArEvent)) : Realm do
@@ -639,8 +730,9 @@ mod Leviathan.Realm do
         end
         let harm = harm0 *. RmR.share(kind)
         if id >= 1000000 do (if Option.is_some(StrataTowns.place(r.rm_towns, id)) do wreck(r, id, harm) else match StrataTowns.hurt(r.rm_towns, id, harm) do (ts, v) -> town_events({ r with rm_towns: ts }, v) end end)
+        else if id >= 950000 do chipped(r, id - 950000, harm, Option.unwrap_or(Option.map(RmA.unit(r.rm_army, from), fn u -> u.au_side), side))
         else if id >= 900000 do snared(wound(r, id - 900000, harm), id - 900000, kind)
-        else r end end
+        else r end end end
       (1, _, _, x, z, 16, side) ->
         let left = List.any(r.rm_army.af_units, fn u -> u.au_kind == 16 && u.au_side == side && hypot(u.au_x -. x, u.au_z -. z) < 30.0)
         let r1 = show(r, RsBurst(1, x, z, 1.0))
@@ -842,11 +934,93 @@ mod Leviathan.Realm do
     match StrataFaith.wonder(r.rm_faith, g, what, x, z, rad, if worth > 0.0 do worth *. (1.0 +. knack(r, g, "preach")) else worth end) do (f, evs) -> faith_events({ r with rm_faith: f }, evs) end
   end
 
+  -- ── Seats of power ───────────────────────────────────────────────────────
+  -- once a second: how each stands, what it gives, and what it does to those who come against it
+  pfn step_seats(r : Realm, dt : Float) : Realm do List.fold_left(r.rm_seats, r, fn (a, s) -> match seat_of(a, s.se_side) do
+    Some(q) -> tended(a, q, dt)
+    None -> a
+  end) end
+  pfn tended(r : Realm, s : StrataSeats.Seat.SeSeat, dt : Float) : Realm do
+    let flown = List.filter_map(r.rm_army.af_bands, fn b -> if RmA.broken(b) do Some(b.ab_id) else None end)
+    let men = List.filter(r.rm_army.af_units, fn u -> Math.abs(u.au_x -. s.se_x) < 16.0 && hypot(u.au_x -. s.se_x, u.au_z -. s.se_z) < 16.0 && !List.member(flown, u.au_band))
+    let of_side = fn g -> List.length(List.filter(men, fn u -> u.au_side == g))
+    let foe = List.fold_left(r.rm_gods, (-1, 0), fn (b, g) -> match b do (_, n) -> if g.go_id == s.se_side do b else match of_side(g.go_id) do k -> if k > n do (g.go_id, k) else b end end end end)
+    match foe do
+      (who, many) ->
+        let land = RmE.wholeness(s, r.rm_land, r.rm_nodes, 0) *. under_sky(r, s)
+        match RmE.step(s, land, of_side(s.se_side), many, who, dt) do
+          (s2, evs) ->
+            let r1 = { r with rm_seats: List.map(r.rm_seats, fn o -> if o.se_id == s.se_id do s2 else o end) }
+            let r2 = List.fold_left(evs, r1, fn (a, e) -> seat_event(a, s2, RmE.event_parts(e)))
+            if s2.se_broken do r2 else wrath(fed(r2, s2, dt), s2) end
+        end
+    end
+  end
+  -- rain on the Undying Fire, and mist or storm over the Ring of the Sky, take up to half their strength
+  pfn under_sky(r : Realm, s : StrataSeats.Seat.SeSeat) : Float do
+    let a = RmY.at(r.rm_sky, s.se_x, s.se_z)
+    if s.se_kind == 4 do 1.0 -. 0.5 *. Math.min_float(1.0, a.ai_rain) else if s.se_kind == 7 do 1.0 -. 0.5 *. Math.min_float(1.0, Math.max_float(a.ai_fog, a.ai_storm)) else 1.0 end end
+  end
+  -- faith wells up in it for the nearest village of its god
+  pfn fed(r : Realm, s : StrataSeats.Seat.SeSeat, dt : Float) : Realm do
+    match nearest_own(r, s.se_side, s.se_x, s.se_z) do
+      Some(t) -> { r with rm_faith: StrataFaith.give(r.rm_faith, t, 0.5 *. RmE.strength(s) *. dt) }
+      None -> r
+    end
+  end
+  -- every four seconds it strikes at the nearest enemy within 26 metres, in the manner of its kind
+  pfn wrath(r : Realm, s : StrataSeats.Seat.SeSeat) : Realm do
+    if (r.rm_tick / 10 + s.se_side) % 4 != 0 do r
+    else
+      let men = List.filter_map(r.rm_army.af_units, fn u -> if foes(s.se_side, u.au_side) && Math.abs(u.au_x -. s.se_x) < 26.0 do Some((u.au_x, u.au_z)) else None end)
+      let giants = List.filter_map(r.rm_minds, fn c -> if c.cr_side != s.se_side && !RmC.down(c) do Some((c.cr_x, c.cr_z)) else None end)
+      match List.fold_left(List.append(men, giants), (26.0, None), fn (b, p) -> match (b, p) do ((d, _), (x, z)) -> match hypot(x -. s.se_x, z -. s.se_z) do e -> if e < d do (e, Some(p)) else b end end end) do
+        (_, Some((x, z))) ->
+          let v = RmE.strength(s)
+          let r1 = strike(r, s.se_side, x, z, 3.2, (if s.se_kind == 1 do 8.0 else 26.0 end) *. v, 2.5, 0.0)
+          let r2 = if s.se_kind == 1 do { r1 with rm_army: RmA.stir(r1.rm_army, x, z, 14.0, -14.0 *. v, fn b -> foes(s.se_side, b.ab_side)) } else r1 end
+          show(r2, RsBurst((RmZ.of_(s.se_kind)).sm_burst, x, z, 3.2))
+        _ -> r
+      end
+    end
+  end
+  pfn seat_event(r : Realm, s : StrataSeats.Seat.SeSeat, e : (Int, Int, Int)) : Realm do
+    let g = s.se_side
+    let name = RmZ.name(s.se_kind)
+    let whose = if g == 0 do "your " else RmR.god_name(g) ++ "'s " end
+    match e do
+      -- its god's people lose faith in it, and those who did it are wondered at
+      (0, _, by_) ->
+        let r1 = show(show(show(r, RsBurst(5, s.se_x, s.se_z, 9.0)), RsBurst(21, s.se_x, s.se_z, 16.0)), RsMoment(6, s.se_x, s.se_z, 1.0))
+        let r2 = wonder(r1, g, "fallen", s.se_x, s.se_z, 220.0, -22.0)
+        let r3 = if by_ < 0 || by_ == g do r2 else match nearest_own(r2, by_, s.se_x, s.se_z) do
+          Some(t) -> wonder({ r2 with rm_faith: StrataFaith.give(r2.rm_faith, t, 90.0) }, by_, "breaking", s.se_x, s.se_z, 220.0, 20.0)
+          None -> r2
+        end end
+        show(r3, RsSay(if g == 0 do 0 else by_ end, (if by_ < 0 || by_ == g do "The " ++ name ++ " is broken, and " ++ (if g == 0 do "your" else RmR.god_name(g) ++ "'s" end) ++ " gift with it."
+          else (if by_ == 0 do "You have" else RmR.god_name(by_) ++ " has" end) ++ " broken " ++ whose ++ name ++ "." end)))
+      (1, _, _) -> say(show(r, RsBurst(21, s.se_x, s.se_z, 12.0)), g, "Your " ++ name ++ " is whole enough to hold your power again.")
+      (_, _, n) -> say(r, g, if n == 2 do "Your " ++ name ++ " is under attack." else "Your " ++ name ++ " is close to breaking." end)
+    end
+  end
+  doc "How hard a side's leviathan hits for the state of its god's seat: a quarter less while it is broken."
+  fn vigour(r : Realm, g : Int) : Float do
+    match seat_of(r, g) do
+      Some(s) -> if s.se_broken do 0.75 else 1.0 end
+      None -> 1.0
+    end
+  end
+
   -- once a second: worship, study, influence
   pfn step_faith(r : Realm, dt : Float) : Realm do
     let counts = List.map(r.rm_towns.ts_towns, fn t -> (t.tw_id, StrataTowns.people(t), StrataTowns.praying(t), holds_faith(r, t), fervour(r, t.tw_side)))
     let f1 = List.fold_left(r.rm_minds, r.rm_faith, fn (f, c) -> StrataFaith.spheres(f, c.cr_side, if RmC.down(c) do Nil else [(c.cr_x, c.cr_z, 24.0 +. 14.0 *. c.cr_size)] end))
-    let r1 = { r with rm_faith: StrataFaith.step(f1, counts, dt) }
+    -- and its power reaches about its seat, leviathan or none
+    let f2 = List.fold_left(r.rm_seats, f1, fn (f, s) -> StrataFaith.spheres(f, s.se_side, List.append(match beast(r, s.se_side) do
+      Some(c) -> if RmC.down(c) do Nil else [(c.cr_x, c.cr_z, 24.0 +. 14.0 *. c.cr_size)] end
+      None -> Nil
+    end, if s.se_broken do Nil else [(s.se_x, s.se_z, 24.0 +. 26.0 *. RmE.strength(s))] end)))
+    let r1 = { r with rm_faith: StrataFaith.step(f2, counts, dt) }
     List.fold_left(List.map(r1.rm_gods, fn g -> g.go_id), r1, fn (a, g) -> named(study(a, g), g))
   end
   pfn study(r : Realm, g : Int) : Realm do
@@ -1104,16 +1278,40 @@ mod Leviathan.Realm do
   doc "How long a village must be held to be taken, in seconds: more for more people, and twice as long for its god's last one."
   fn need(r : Realm, t : StrataTowns.TwTown) : Float do
     (24.0 +. int_to_float(StrataTowns.people(t)) *. 0.8) *. (if t.tw_side >= 0 && List.length(towns_of(r, t.tw_side)) == 1 do 2.0 else 1.0 end) *. (1.0 +. knack(r, t.tw_side, "guard"))
+      -- those whose god's seat is broken have less to hold out for
+      *. (if vigour(r, t.tw_side) < 1.0 do 0.6 else 1.0 end)
   end
   pfn taken(r : Realm, t : StrataTowns.TwTown, side : Int) : Realm do
     let words = (if side == 0 do "You have" else RmR.god_name(side) ++ " has" end) ++ " taken " ++ t.tw_name ++ "."
     quip(quip(show(remark({ deed(r, side, [(0, 4.0)]) with rm_towns: StrataTowns.pass(r.rm_towns, t.tw_id, side), rm_faith: StrataFaith.seize(r.rm_faith, t.tw_id, side) }, t.tw_id), RsSay(side, words)), side, 0), if side == 0 do t.tw_side else 0 end, 1)
   end
 
+  doc "How long a god lives by its seat alone, in seconds."
+  fn last_stand() : Float do 150.0 end
+  doc "How long god [g] has been without a village, kept in the war by its seat; 0 when it has one."
+  fn waning(r : Realm, g : Int) : Float do Option.unwrap_or(Option.map(List.find(r.rm_last, fn p -> Tuple.first(p) == g), fn p -> Tuple.second(p)), 0.0) end
+  -- a god whose seat stands lives on without a village for a while: time for its soldiers or its leviathan to win one
+  pfn lingered(r : Realm, dt : Float) : Realm do
+    let bare = List.filter(r.rm_gods, fn g -> !g.go_out && List.is_empty(towns_of(r, g.go_id)) && seated(r, g.go_id) > 0.0)
+    let r1 = { r with rm_last: List.map(bare, fn g -> (g.go_id, waning(r, g.go_id) +. dt)) }
+    List.fold_left(bare, r1, fn (a, g) -> if waning(r, g.go_id) > 0.0 do a else match seat_of(a, g.go_id) do
+      Some(s) -> show(a, RsSay(g.go_id, (if g.go_id == 0 do "You have no village left. Your power holds out in the " else RmR.god_name(g.go_id) ++ " has no village left. Its power holds out in the " end) ++ RmZ.name(s.se_kind) ++ "."))
+      None -> a
+    end end)
+  end
+  -- the seat of a god that is gone goes with it
+  pfn unseated(r : Realm, g : Int) : Realm do
+    match seat_of(r, g) do
+      Some(s) -> show({ r with rm_seats: List.filter(r.rm_seats, fn o -> o.se_side != g), rm_ways: RmW.block_box(r.rm_ways, s.se_x -. 5.0, s.se_z -. 5.0, s.se_x +. 5.0, s.se_z +. 5.0, false) }, RsBurst(4, s.se_x, s.se_z, 5.0))
+      None -> r
+    end
+  end
   -- a god with no village is out of it, its soldiers and leviathan gone; the last one left has won
-  pfn judge(r : Realm) : Realm do
-    let out = List.filter(r.rm_gods, fn g -> !g.go_out && List.is_empty(towns_of(r, g.go_id)))
-    let r1 = List.fold_left(out, r, fn (a, g) -> show({ a with rm_gods: List.map(a.rm_gods, fn o -> if o.go_id == g.go_id do { o with go_out: true } else o end), rm_minds: List.filter(a.rm_minds, fn c -> c.cr_side != g.go_id),
+  pfn judge(r0 : Realm, dt : Float) : Realm do
+    let r = lingered(r0, dt)
+    let out = List.filter(r.rm_gods, fn g -> !g.go_out && List.is_empty(towns_of(r, g.go_id)) && (seated(r, g.go_id) <= 0.0 || waning(r, g.go_id) >= last_stand()))
+    let r1 = List.fold_left(out, r, fn (a0, g) -> let a = unseated(a0, g.go_id)
+      show({ a with rm_gods: List.map(a.rm_gods, fn o -> if o.go_id == g.go_id do { o with go_out: true } else o end), rm_minds: List.filter(a.rm_minds, fn c -> c.cr_side != g.go_id),
       rm_army: { a.rm_army with af_units: List.filter(a.rm_army.af_units, fn u -> u.au_side != g.go_id), af_bands: List.filter(a.rm_army.af_bands, fn b -> b.ab_side != g.go_id) } }, RsSay(g.go_id, (if g.go_id == 0 do "No one believes in you any more." else "No one believes in " ++ RmR.god_name(g.go_id) ++ " any more." end))))
     let left = List.filter(r1.rm_gods, fn g -> !g.go_out)
     if r1.rm_won > -2 do r1
@@ -1258,12 +1456,13 @@ mod Leviathan.Realm do
     let near_ = fn (x, z, d) -> hypot(x -. c.cr_x, z -. c.cr_z) < d
     let trees = List.filter_map(List.append(RmN.near(r.rm_nodes, c.cr_x, c.cr_z, 30.0), Nil), fn n -> if n.nd_kind == 0 do Some({ cs_id: n.nd_id, cs_kind: 0, cs_side: -1, cs_x: n.nd_x, cs_z: n.nd_z, cs_r: 0.8 }) else None end)
     let places = List.filter_map(r.rm_towns.ts_places, fn p -> if p.tp_id == c.cr_at || p.tp_kind < 8 && near_(p.tp_x, p.tp_z, 170.0) do Some({ cs_id: p.tp_id, cs_kind: (if p.tp_kind == 0 do 1 else 3 end), cs_side: side_of_town(r, p.tp_town), cs_x: p.tp_x, cs_z: p.tp_z, cs_r: p.tp_w *. 0.5 }) else None end)
+    let holy = List.filter_map(r.rm_seats, fn s -> if s.se_id == c.cr_at || !s.se_broken && near_(s.se_x, s.se_z, 130.0) do Some({ cs_id: s.se_id, cs_kind: 3, cs_side: s.se_side, cs_x: s.se_x, cs_z: s.se_z, cs_r: 5.0 }) else None end)
     -- an enemy's store is a building to it
     let stores = List.filter_map(places, fn s -> if s.cs_kind == 1 && s.cs_side != c.cr_side do Some({ s with cs_kind: 3 }) else Some(s) end)
     let folk = List.flat_map(r.rm_towns.ts_towns, fn t -> if !near_(t.tw_x, t.tw_z, 190.0) do Nil else List.map(List.filter(t.tw_people, fn p -> !RmP.held(p)), fn p -> { cs_id: p.pe_id, cs_kind: 2, cs_side: t.tw_side, cs_x: p.pe_x, cs_z: p.pe_z, cs_r: 0.4 }) end)
     let units = List.filter_map(r.rm_army.af_units, fn u -> if foes(c.cr_side, u.au_side) && near_(u.au_x, u.au_z, 90.0) do Some({ cs_id: u.au_id, cs_kind: 4, cs_side: u.au_side, cs_x: u.au_x, cs_z: u.au_z, cs_r: 0.5 }) else None end)
     let beasts = List.filter_map(r.rm_minds, fn o -> if o.cr_id != c.cr_id && !RmC.down(o) do Some({ cs_id: o.cr_id, cs_kind: 5, cs_side: o.cr_side, cs_x: o.cr_x, cs_z: o.cr_z, cs_r: RmC.reach(o) }) else None end)
-    List.append(trees, List.append(stores, List.append(folk, List.append(units, beasts))))
+    List.append(trees, List.append(stores, List.append(folk, List.append(units, List.append(beasts, holy)))))
   end
   pfn step_beast(r : Realm, g : Int, dt : Float) : Realm do
     match beast(r, g) do
@@ -1280,7 +1479,8 @@ mod Leviathan.Realm do
   pfn beast_event(r : Realm, c : StrataCreature.Mind.CrMind, e : (Int, Int, Float, Float, Int)) : Realm do
     let g = c.cr_side
     match e do
-      (0, id, harm, _, d) ->
+      (0, id, harm0, _, d) ->
+        let harm = harm0 *. vigour(r, g)
         if d == 9 do show(wound(r, id - 900000, harm), RsBurst(7, c.cr_x, c.cr_z, 2.0))
         else if d == 8 do match RmA.unit(r.rm_army, id) do
           -- a blow sweeps all who stand near
@@ -1289,7 +1489,10 @@ mod Leviathan.Realm do
         end
         else match StrataTowns.place(r.rm_towns, id) do
           Some(p) -> show(wreck(r, id, harm), RsBurst(4, p.tp_x, p.tp_z, 2.0))
-          None -> r
+          None -> match List.find(r.rm_seats, fn s -> s.se_id == id) do
+            Some(s) -> show(chipped(r, s.se_side, harm *. 1.5, g), RsBurst(4, s.se_x, s.se_z, 3.0))
+            None -> r
+          end
         end end end
       (1, id, _, _, d) -> ate(r, c, id, d)
       (2, _, x, z, _) -> show(wonder(r, g, "dance", x, z, 40.0, 11.0 +. 9.0 *. c.cr_size), RsBurst(8, c.cr_x, c.cr_z, 5.0))
@@ -1527,7 +1730,9 @@ mod Leviathan.Realm do
   -- harm from a thing god [g] threw, that spares no one; a god who kills its own is thought the worse of
   pfn crushed(r : Realm, g : Int, x : Float, z : Float, rad : Float, harm : Float, walls : Float) : Realm do
     let own = fn a -> List.fold_left(towns_of(a, g), 0, fn (n, t) -> n + StrataTowns.people(t))
-    let r1 = strike(r, -9, x, z, rad, harm, 3.0, walls)
+    let r0 = strike(r, -9, x, z, rad, harm, 3.0, walls)
+    -- no one's harm to a seat is the thrower's
+    let r1 = { r0 with rm_seats: List.map(r0.rm_seats, fn s -> if s.se_by == -9 && s.se_side != g do { s with se_by: g } else s end) }
     if own(r1) < own(r) do wonder(r1, g, "cruelty", x, z, 60.0, -12.0) else r1 end
   end
   -- it touches the ground and goes on

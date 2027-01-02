@@ -19,6 +19,7 @@ mod Leviathan.Test.Game do
 
   pfn view0() : Leviathan.Hud.HdView do { hv_pick: Leviathan.Hud.HdNone, hv_armed: -1, hv_techs: false, hv_help: false, hv_form: 0, hv_speed: 1, hv_news: Nil, hv_menu: false, hv_saves: Nil, hv_work: -1, hv_draw: false, hv_tray: 0, hv_guess: "", hv_named: false, hv_plans: Nil, hv_naming: -1, hv_name: "" } end
   pfn small() : Leviathan.Realm.Realm do GtM.make(7, 256.0, 1, 0) end
+  pfn enthroned(k : Int) : Leviathan.Realm.Realm do GtM.enthroned(GtM.known_as(small(), 0, k), 0) end
   pfn run(r : Leviathan.Realm.Realm, n : Int) : Leviathan.Realm.Realm do if n <= 0 do r else run(Tuple.first(GtM.take_shows(GtM.step(r))), n - 1) end end
   pfn first(r : Leviathan.Realm.Realm, side : Int) : StrataTowns.TwTown do
     match GtM.towns_of(r, side) do
@@ -764,6 +765,71 @@ mod Leviathan.Test.Game do
         Some(c) -> Test.assert_true(StrataCreature.Mind.swims(c), "swims")
         None -> Test.assert_true(true, "no leviathan yet")
       end
+    end
+  end
+  describe "seats of power" do
+    test "every kind of god finds a place for its seat, whole, clear of the villages and open to walkers" do
+      let bad = List.filter_map(List.range(0, Leviathan.Domain.count()), fn k ->
+        let r = enthroned(k)
+        match GtM.seat_of(r, 0) do
+          None -> Some(int_to_string(k) ++ " none")
+          Some(s) ->
+            let near_ = List.any(r.rm_towns.ts_towns, fn t -> Math.abs(t.tw_x -. s.se_x) +. Math.abs(t.tw_z -. s.se_z) < 30.0)
+            let whole = StrataSeats.Seat.wholeness(s, r.rm_land, r.rm_nodes, 0)
+            if near_ do Some(int_to_string(k) ++ " crowded") else if whole < 0.99 do Some(int_to_string(k) ++ " not whole") else if s.se_lives > 0 && s.se_was < 8.0 do Some(int_to_string(k) ++ " bare") else None end end end
+        end)
+      Test.assert_eq("", String.join(bad, ", "), "seats")
+    end
+    test "a broken seat takes the gift and leaves the price, and whoever broke it is known" do
+      let r = enthroned(0)
+      match GtM.seat_of(r, 0) do
+        None -> Test.assert_true(false, "seat")
+        Some(s) ->
+          let was = first(r, 0)
+          let hit = run(GtM.strike(r, 1, s.se_x, s.se_z, 4.0, 9000.0, 0.0, 1.0), 11)
+          Test.assert_eq(Some((true, 1)), Option.map(GtM.seat_of(hit, 0), fn q -> (q.se_broken, q.se_by)), "broken by 1")
+          Test.assert_eq((30.0, 40.0), (GtM.fee(r, 0, 40.0), GtM.fee(hit, 0, 40.0)), "soldiers cost the usual again")
+          Test.assert_true((GtM.perks(hit, was)).px_grow <= (GtM.perks(r, was)).px_grow, "the price stays")
+          Test.assert_true(GtM.vigour(hit, 0) < 1.0, "its leviathan is weaker")
+          Test.assert_eq(0.0, GtM.seated(hit, 0), "no strength")
+      end
+    end
+    test "its own god's blows spare it, and land sunk under it breaks it" do
+      let r = enthroned(3)
+      match GtM.seat_of(r, 0) do
+        None -> Test.assert_true(false, "seat")
+        Some(s) ->
+          let own = run(GtM.strike(r, 0, s.se_x, s.se_z, 4.0, 9000.0, 0.0, 1.0), 11)
+          Test.assert_true(GtM.seated(own, 0) > 0.99, "spared")
+          match StrataLand.Ground.raise(r.rm_land, s.se_x, s.se_z, 14.0, -6.0) do (g, _) ->
+            Test.assert_true(GtM.seated(run({ r with rm_land: g }, 11), 0) < 0.7, "sinking") end
+      end
+    end
+    test "a god without a village lives on while its seat stands, and not after" do
+      let r = enthroned(8)
+      let bare = { r with rm_towns: List.fold_left(GtM.towns_of(r, 0), r.rm_towns, fn (ts, t) -> StrataTowns.pass(ts, t.tw_id, 1)) }
+      let a = run(bare, 20)
+      Test.assert_eq((Some(false), true), (Option.map(GtM.god(a, 0), fn g -> g.go_out), GtM.waning(a, 0) > 0.5), "a last stand")
+      match GtM.seat_of(a, 0) do
+        None -> Test.assert_true(false, "seat")
+        Some(s) ->
+          let b = run(GtM.strike(a, 1, s.se_x, s.se_z, 4.0, 9000.0, 0.0, 1.0), 21)
+          Test.assert_eq((Some(true), 0), (Option.map(GtM.god(b, 0), fn g -> g.go_out), List.length(List.filter(b.rm_seats, fn q -> q.se_side == 0))), "gone, and its seat with it")
+      end
+    end
+    test "a seat is saved with the war" do
+      let r = enthroned(5)
+      match Leviathan.Saves.to_realm(Leviathan.Saves.of_realm(r)) do
+        Some(q) -> Test.assert_eq(Option.map(GtM.seat_of(r, 0), fn s -> (s.se_x, s.se_was, s.se_hp)), Option.map(GtM.seat_of(q, 0), fn s -> (s.se_x, s.se_was, s.se_hp)), "the same")
+        None -> Test.assert_true(false, "read")
+      end
+    end
+    test "what stands at a seat stays in its box, and every kind is its own" do
+      let count = fn k -> List.length(List.filter(List.range(0, 8000), fn i -> Leviathan.Sanctum.cell(k, 0, i % 20, i / 400, i / 20 % 20) > 0))
+      let counts = List.map(List.range(0, Leviathan.Domain.count()), fn k -> count(k))
+      Test.assert_true(List.all(counts, fn n -> n > 250), "each has blocks: " ++ String.join(List.map(counts, fn n -> int_to_string(n)), " "))
+      let edge = List.filter(List.range(0, 11 * 400), fn i -> Leviathan.Sanctum.cell(i / 400, 0, i % 20, 19, i / 20 % 20) > 0)
+      Test.assert_eq(0, List.length(edge), "nothing cut off at the top")
     end
   end
   describe "the film" do
