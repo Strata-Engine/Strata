@@ -1,0 +1,105 @@
+-- Buildings and streets through the ages.
+mod Leviathan.GrowthTest do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  import Test
+  alias Leviathan.Realm as GwM
+  alias Leviathan.Look as GwL
+  alias Leviathan.Grand as GwG
+  alias Leviathan.Build as GwB
+  alias StrataLand.Ways as GwW
+  alias StrataLand.Ground as GwE
+
+  pfn small() : Leviathan.Realm.Realm do GwM.make(5, 256.0, 1, 0) end
+  pfn place_of(r : Leviathan.Realm.Realm, kind : Int, age : Int, look : Int, rot : Int) : StrataTowns.TwPlace do
+    match (r.rm_towns.ts_places, GwG.size(kind, age)) do
+      (Cons(p, _), (w, d)) -> { p with tp_id: look, tp_kind: kind, tp_w: (if rot % 2 == 1 do d else w end), tp_d: (if rot % 2 == 1 do w else d end), tp_rot: rot, tp_grade: age }
+      _ -> panic("no building")
+    end
+  end
+  pfn built(r : Leviathan.Realm.Realm, kind : Int, people : Int, age : Int, look : Int) : List((Int, Int, Int, Int)) do
+    let s = GwB.style(people, age)
+    GwL.place_cells(place_of(r, kind, age, look, 0), r.rm_land, (0, 0, 0), (s, 0, GwL.tall(kind, s)))
+  end
+  pfn top(cs : List((Int, Int, Int, Int))) : Int do List.fold_left(cs, 0, fn (m, c) -> match c do (_, y, _, _) -> Math.max_int(m, y) end) end
+  -- the blocks one can see: those with air beside them
+  pfn seen(cs : List((Int, Int, Int, Int))) : Int do
+    let at = fn (x, y, z) -> (x + 4000) * 100000000 + (z + 4000) * 10000 + y
+    let lt = fn p -> fn q -> p < q
+    let m = List.fold_left(cs, Map.empty(), fn (a, c) -> match c do (x, y, z, _) -> Map.insert(a, at(x, y, z), true, lt) end)
+    List.length(List.filter(cs, fn c -> match c do (x, y, z, _) -> List.any([at(x + 1, y, z), at(x - 1, y, z), at(x, y + 1, z), at(x, y, z + 1), at(x, y, z - 1)], fn k -> !Map.contains_key(m, k, lt)) end))
+  end
+  pfn words(ks : List(Int)) : String do String.join(List.map(ks, int_to_string), " ") end
+  pfn town(r : Leviathan.Realm.Realm) : StrataTowns.TwTown do
+    match StrataTowns.town(r.rm_towns, 0) do
+      Some(t) -> t
+      None -> panic("no village")
+    end
+  end
+
+  describe "Growth" do
+    test "every building of every people shows more blocks with each age, and the great ones height" do
+      let r = small()
+      let bad = List.filter(List.range(0, 4 * 3 * 7), fn i ->
+        let a = built(r, i % 7, i / 21, i / 7 % 3, 0)
+        let b = built(r, i % 7, i / 21, i / 7 % 3 + 1, 0)
+        let great = i % 7 == 0 || i % 7 == 3 || i % 7 == 4
+        seen(b) <= seen(a) || great && top(b) <= top(a))
+      let told = List.map(bad, fn i -> "people " ++ int_to_string(i / 21) ++ " age " ++ int_to_string(i / 7 % 3) ++ " kind " ++ int_to_string(i % 7) ++ ": " ++ String.join(List.map([0, 1], fn k -> match built(r, i % 7, i / 21, i / 7 % 3 + k, 0) do b -> int_to_string(seen(b)) ++ " blocks, top " ++ int_to_string(top(b)) end), " then "))
+      Test.assert_eq("", String.join(told, "; "), "no growth")
+    end
+    test "nothing grows out of scale with the people beside it" do
+      let over = fn (k, side, high) -> match (GwG.size(k, 0), GwG.size(k, 3)) do ((w0, d0), (w1, d1)) -> w1 > w0 *. side +. 0.01 || d1 > d0 *. side +. 0.01 || int_to_float(GwG.tall(k, 3)) > int_to_float(GwG.tall(k, 0)) *. high +. 0.6 end
+      Test.assert_eq("", words(List.filter([0, 3, 4], fn k -> over(k, 1.5, 1.55))), "landmarks")
+      Test.assert_true(!over(1, 1.35, 1.35), "houses")
+      Test.assert_eq("", words(List.filter([5, 6], fn k -> over(k, 1.15, 1.5))), "yard and tower")
+    end
+    test "a building rebuilt comes to the same blocks as one put up new, whichever way it faces" do
+      let r = small()
+      let put = fn (m, cs) -> List.fold_left(cs, m, fn (a, c) -> match c do (x, y, z, b) -> let at = (x + 4000) * 100000000 + (z + 4000) * 10000 + y
+        if b == 0 do Map.remove(a, at, fn p -> fn q -> p < q) else Map.insert(a, at, b, fn p -> fn q -> p < q) end end)
+      let bad = List.filter(List.range(0, 16), fn i ->
+        let p = place_of(r, 1, 2, i, i % 4)
+        let s1 = GwB.style(i / 4, 1)
+        let s2 = GwB.style(i / 4, 2)
+        let whole = (s2, 0, GwL.tall(1, s2))
+        let fresh = put(Map.empty(), GwL.place_cells(p, r.rm_land, (0, 0, 0), whole))
+        let half = (s2, 0, GwL.courses(1, s2, 0.4))
+        let steps = [((0, 0, 0), (s1, 0, GwL.tall(1, s1))), ((s1, 0, GwL.tall(1, s1)), half), (half, whole)]
+        let after = List.fold_left(steps, Map.empty(), fn (m, e) -> match e do (a, b) -> put(m, GwL.place_cells(p, r.rm_land, a, b)) end)
+        Map.to_list(after) != Map.to_list(fresh))
+      Test.assert_eq("", words(bad), "people * 4 + turn")
+    end
+    test "each people's village follows its own plan, and a captured one keeps it" do
+      let r = small()
+      Test.assert_true(List.all(r.rm_towns.ts_towns, fn t -> t.tw_style == GwM.people_of(r, t.tw_id)), "as they live")
+      let ts = StrataTowns.pass(r.rm_towns, 0, 1)
+      Test.assert_eq(Some((town(r)).tw_style), Option.map(StrataTowns.town(ts, 0), fn t -> t.tw_style), "taken")
+    end
+    test "a grown town of any people has its streets laid, nothing on them, and every door in reach of the middle" do
+      List.each([0, 1, 2, 3], fn people ->
+        let r = Leviathan.Tableau.town(small(), people, 2, 18)
+        let t = town(r)
+        let said = "people " ++ int_to_string(people) ++ ": "
+        let mine = List.filter(StrataTowns.places(r.rm_towns, 0), fn p -> p.tp_kind < 8)
+        Test.assert_true(List.length(mine) >= 15, said ++ int_to_string(List.length(mine)) ++ " buildings")
+        let n = r.rm_land.gd_n
+        let skins = List.filter(List.range(0, n * n), fn i -> NativeArray.get_int(r.rm_land.gd_skin, i) >= Leviathan.Streets.first_skin())
+        Test.assert_true(List.length(skins) > 500, said ++ int_to_string(List.length(skins)) ++ " columns of street")
+        -- the middle is the centre's own door
+        let k = GwW.sided(GwW.walker(), 0)
+        let f = GwW.field(r.rm_ways, k, t.tw_x, t.tw_z +. 9.0)
+        let shut = List.filter(mine, fn p -> p.tp_kind != 2 && (match Leviathan.Streets.door(p) do (x, z) -> match GwW.stand_near(r.rm_ways, k, x, z, 3.0) do
+          Some((a, b)) -> GwW.distance(r.rm_ways, f, a, b) < 0.0
+          None -> true
+        end end))
+        Test.assert_eq("", words(List.map(shut, fn p -> p.tp_kind)), said ++ "doors")
+        let over = List.filter(mine, fn p -> GwE.skin(r.rm_land, GwE.voxel(r.rm_land, p.tp_x), GwE.voxel(r.rm_land, p.tp_z)) >= Leviathan.Streets.first_skin())
+        Test.assert_eq(0, List.length(over), said ++ "built over")
+        Test.assert_true(!Tuple.second(GwM.paved(r, t, 4000)), said ++ "the work comes to an end"))
+    end
+  end
+end

@@ -33,7 +33,8 @@ others' rules, and none edits the world. The game joins them.
 | `strata_gesture` | strokes, and which shape one is | nothing |
 | `strata_works` | the pieces of walls and ditches, and how they join | nothing |
 | `strata_weather` | the sky, how wet the soil is, and fire | Strata |
-| `strata_towns` | people, goods, buildings | `strata_land` |
+| `strata_plans` | street plans: a grid, a warren, rings, plazas on an axis, and plots along them | none |
+| `strata_towns` | people, goods, buildings | `strata_land`, `strata_plans` |
 
 The names of things live in the game: `lib/rules.march` holds the techs, the
 soldiers, the buildings and the miracles. To change the balance, start there.
@@ -226,20 +227,66 @@ among the people of the nearest such village.
 | Sumari | richer fields | net thrower: holds leviathans, brings riders down |
 | Oruk | has more children, sends settlers from a smaller village | horse archer: shoots from the saddle, weak when caught |
 
-`lib/build.march` paints what each people builds: a table says what it builds
-with in each age and which shapes it takes, and the painters share their parts.
-A people keeps its outline from Stone to Powder and grows richer: Ashkar from
-mud brick to columns and turquoise domes, Ixim from thatch to white vaults with
-pierced combs, Sumari from reed halls to brick barrels ribbed in blue, Oruk from
-plain felt tents to painted ones about a gilded log hall. `STRATA_PEOPLE` and
-`STRATA_AGE` give your own village to any people in any age.
-`STRATA_SHOW=8` stands one of every building out to look at, and `=9` the
-soldiers.
+`lib/build.march` says what each people builds with in each age and paints its
+Stone Age. `lib/grand.march` has the ages after that, a new form for each:
+Ashkar go from flat roofs to a turquoise dome and then to slender towers, Ixim
+from thatch on steps to white vaults and then red stone with jade, Sumari from
+reed arches to brick barrels on terraces with trees and then blue glaze, Oruk
+from one roof to roof over roof with gold horns. A building there is a list of
+parts (`lib/parts.march`), drawn once into a box of blocks. `STRATA_SHOW=8` with
+`STRATA_ERA` stands one of every building out to look at, and `=9` the soldiers.
+
+Buildings grow in what there is to see more than in size. The sides, in metres,
+by age (`Leviathan.Grand.size`), and the height of the box:
+
+| Building | Stone | Bronze | Iron | Powder |
+|---|---|---|---|---|
+| Centre | 9 x 9 x 11 | 10 x 10 x 13 | 12 x 12 x 15 | 13 x 13 x 16.5 |
+| House | 6 x 5 x 9 | 7 x 5 x 9 | 7 x 6 x 10 | 8 x 6 x 11 |
+| Hall of study | 9 x 7 x 9 | 10 x 8 x 10 | 11 x 9 x 12 | 13 x 10 x 13.5 |
+| Shrine | 6 x 6 x 7.5 | 7 x 7 x 9 | 8 x 8 x 10.5 | 9 x 9 x 11.5 |
+| War yard | 10 x 8 x 6 | 10 x 8 x 7 | 11 x 9 x 8 | 11 x 9 x 8.5 |
+| Tower | 4 x 4 x 12.5 | 4 x 4 x 12.5 | 4 x 4 x 13.5 | 4 x 4 x 14 |
+
+Each people lays out its towns in its own way (`Leviathan.Streets.styles`), and
+a village keeps its plan, like its people, whoever rules it:
+
+- **Sumari:** a grid, with a wide way to the temple and basins beside it.
+- **Ashkar:** a warren. Lanes bend every few steps, houses lean on each other,
+  and rooms are thrown over the lanes.
+- **Oruk:** rings of tents about cairns, with open ground and winding paths.
+- **Ixim:** plazas on a broad straight causeway, and clusters of houses about
+  yards and gardens on either side.
+
+`STRATA_PEOPLE` and `STRATA_AGE` give your own village to any people in any age,
+and `STRATA_GROWN=26` puts up that many buildings more, with their streets
+(`lib/tableau.march`).
 
 A village keeps its people whoever rules it, and only they can train their own
 soldier, from the Bronze age on. So which village to take is a choice, and a
 god with many peoples has a richer army. The gift goes by the god's own
 people, not the village's, so it does not change as villages change hands.
+
+## Streets, and rebuilding
+
+`StrataPlans` makes a plan from a seed, a style, the town's middle and the land.
+Nothing of it is saved, for the same four give the same plan. A building asks it
+for a plot: the nearest free frontage that fits the size it will have in the
+last age, so it can grow where it stands. Its floor is level with the street at
+its door, and the town checks that one can walk from there to the middle. In the
+Stone Age plots are spread out, so the pattern shows only later.
+
+When a village's god enters an age, the village rebuilds: one building at a time
+(more at once for each 16 people), the nearest to the middle first, from a third
+of its height, with the builders it has. People live in it meanwhile. Walls are
+faced anew a few pieces at a time. Then the squares and lanes are dressed. In
+Iron and Powder homes and the centre hold one more, each age makes a building 15
+in 100 tougher, and a shrine stores 20 more faith for each age.
+
+`Leviathan.Streets` paints the streets that lead to a door, a few columns a
+second, as skins of the land. The land is all that is remembered, so a street
+that is burnt or dug up is mended. In the Stone Age they are trodden paths. A
+street lets one walk a fifth faster, and the ways prefer it.
 
 ## How villages grow
 

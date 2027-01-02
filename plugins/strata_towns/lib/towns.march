@@ -245,10 +245,12 @@ mod StrataTowns do
       None -> None
       Some(st) ->
         let high = fn (x, z) -> TwG.top(g, TwG.voxel(g, x), TwG.voxel(g, z))
-        let free = fn (x, z) -> match w do
+        -- fields can be walked over, but no street is led across one
+        let fields = List.filter(s.ts_places, fn p -> p.tp_town == t.tw_id && use_of(s, p.tp_kind) == 2)
+        let free = fn (x, z) -> if List.any(fields, fn p -> Math.abs(p.tp_x -. x) < p.tp_w *. 0.5 && Math.abs(p.tp_z -. z) < p.tp_d *. 0.5) do false else match w do
           Some(ws) -> TwW.open_at(ws, TwW.sided(TwW.walker(), t.tw_side), x, z)
           None -> true
-        end
+        end end
         Some(TwS.plan(st, s.ts_seed * 13 + t.tw_id * 101, t.tw_x, t.tw_z, heart(s, t), fn (a, b) -> match (a, b) do ((ax, az), (bx, bz)) ->
           let to = high(bx, bz)
           let by = to - high(ax, az)
@@ -277,11 +279,20 @@ mod StrataTowns do
     if k == 0 do Some(standing(s, g, t, d, k, t.tw_x, t.tw_z, 0))
     else
       let plan_ = streets(s, g, w, t)
+      let made_ = Option.map(plan_, fn p -> made(s, t, p))
       let taken = if Option.is_some(plan_) do kept_ground(s, t) else Nil end
       -- nothing flat: a slope will do, for the ground is levelled; or a town among hills and rivers would never build again
-      first_of([fn _ -> on_plan(s, g, w, t, d, k, plan_, taken, 5), fn _ -> on_plan(s, g, w, t, d, k, plan_, taken, 11),
-        fn _ -> site_go(s, g, t, d, k, h, 0, 5, None, plan_), fn _ -> site_go(s, g, t, d, k, h, 0, 13, None, plan_)])
+      -- and near by on a slope is better than an hour's walk away on the flat
+      let on_ = fn (most, reach) -> on_plan(s, g, w, t, d, k, plan_, taken, most, reach)
+      first_of([fn _ -> on_(5, 28.0), fn _ -> on_(9, 30.0),
+        -- on broken land: off the streets there are, over ones not made yet, and last with no room to grow
+        fn _ -> site_go(s, g, w, t, d, k, h, 0, 64, 9, None, made_, true), fn _ -> site_go(s, g, w, t, d, k, h, 0, 64, 11, None, made_, false), fn _ -> on_(5, 42.0), fn _ -> on_(11, 46.0), fn _ -> on_(11, 1000.0),
+        fn _ -> site_go(s, g, w, t, d, k, h, 0, 160, 5, None, made_, true), fn _ -> site_go(s, g, None, t, d, k, h, 0, 160, 13, None, made_, true)])
     end
+  end
+  -- the plan with the streets in use and the main ways alone
+  pfn made(s : TwState, t : TwTown, p : StrataPlans.PlPlan) : StrataPlans.PlPlan do
+    TwS.made(p, List.filter_map(places(s, t.tw_id), fn o -> match facing(o.tp_rot) do (fx, fz) -> if o.tp_kind == 0 do None else TwS.street_at(p, o.tp_x +. fx *. o.tp_w *. 0.5, o.tp_z +. fz *. o.tp_d *. 0.5, 12.0) end end))
   end
   pfn first_of(ways : List(Int -> Option(TwPlace))) : Option(TwPlace) do
     match ways do
@@ -293,16 +304,17 @@ mod StrataTowns do
     end
   end
   -- a plot on a street: what all come to on the main ways, homes on the lanes, farms and towers further out; young villages stand loose
-  pfn on_plan(s : TwState, g : StrataLand.Ground.LdGround, w : Option(StrataLand.Ways.LdWays), t : TwTown, d : TwKind, k : Int, plan_ : Option(StrataPlans.PlPlan), taken : List(StrataPlans.PlBox), most : Int) : Option(TwPlace) do
+  pfn on_plan(s : TwState, g : StrataLand.Ground.LdGround, w : Option(StrataLand.Ways.LdWays), t : TwTown, d : TwKind, k : Int, plan_ : Option(StrataPlans.PlPlan), taken : List(StrataPlans.PlBox), most : Int, reach : Float) : Option(TwPlace) do
     match (plan_, last_size(s, k, t.tw_style)) do
       (None, _) -> None
-      (Some(p), (wide, deep)) ->
+      (Some(whole_), (wide, deep)) ->
         let u = d.tk_use
+        let p = if u != 2 do whole_ else made(s, t, whole_) end
         let rank = if u == 3 || u == 4 do 0 else if u == 1 do 2 else 1 end end
-        let from = if u == 2 do 24.0 else if u == 6 do 22.0 else 0.0 end end
+        let from = if u == 2 do (if t.tw_grade == 0 do 15.0 else 22.0 end) else if u == 6 do 22.0 else 0.0 end end
         let good = fn q ->
           let lv = TwG.relief(g, q.pp_x, q.pp_z, Math.max_float(q.pp_w, q.pp_d) *. 0.5)
-          if Tuple.second(lv) - Tuple.first(lv) > most || Tuple.first(lv) <= g.gd_sea do false else reached(w, t, heart(s, t), q) end
+          if hypot(q.pp_x -. t.tw_x, q.pp_z -. t.tw_z) > (if from > 0.0 do reach +. 6.0 else reach end) do false else if Tuple.second(lv) - Tuple.first(lv) > most || Tuple.first(lv) <= g.gd_sea do false else if !reached(w, t, heart(s, t), q) do false else spares(s, w, t, q.pp_x, q.pp_z, q.pp_w, q.pp_d) end end end
         Option.map(TwS.plot(p, Strata.Seed.cell(s.ts_seed, 89, t.tw_id, k, s.ts_next) % 1000000, wide, deep, rank, from, if t.tw_grade == 0 do 2.5 else 0.0 end, taken, good), fn q ->
           let b = standing(s, g, t, d, k, q.pp_x, q.pp_z, q.pp_rot)
           -- its floor is level with the street at its door
@@ -323,6 +335,17 @@ mod StrataTowns do
       (Some(ws), (fx, fz)) -> !List.is_empty(TwW.route(ws, TwW.sided(TwW.walker(), t.tw_side), q.pp_x +. fx *. (q.pp_w *. 0.5 +. 1.5), q.pp_z +. fz *. (q.pp_d *. 0.5 +. 1.5), t.tw_x, t.tw_z +. h +. 2.0, 130.0))
     end
   end
+  -- with a building there, can the neighbours still walk from their doors to the middle?
+  pfn spares(s : TwState, w : Option(StrataLand.Ways.LdWays), t : TwTown, x : Float, z : Float, wide : Float, deep : Float) : Bool do
+    match w do
+      None -> true
+      Some(ws) ->
+        let shut = TwW.block_box(ws, x -. wide *. 0.5, z -. deep *. 0.5, x +. wide *. 0.5, z +. deep *. 0.5, true)
+        let k = TwW.sided(TwW.walker(), t.tw_side)
+        let near_ = List.filter(s.ts_places, fn o -> o.tp_town == t.tw_id && o.tp_kind != 0 && !is_work(s, o) && (kind_of(s, o.tp_kind)).tk_use < 10 && Math.abs(o.tp_x -. x) < (o.tp_w +. wide) *. 0.5 +. 5.0 && Math.abs(o.tp_z -. z) < (o.tp_d +. deep) *. 0.5 +. 5.0)
+        List.all(near_, fn o -> match facing(o.tp_rot) do (fx, fz) -> !List.is_empty(TwW.route(shut, k, o.tp_x +. fx *. (o.tp_w *. 0.5 +. 1.5), o.tp_z +. fz *. (o.tp_d *. 0.5 +. 1.5), t.tw_x, t.tw_z +. heart(s, t) +. 2.0, 130.0)) end)
+    end
+  end
   doc "Which way a building's door looks, by its turn."
   fn facing(rot : Int) : (Float, Float) do List.nth_opt([(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)], rot % 4) |> Option.unwrap_or((0.0, 1.0)) end
   pfn standing(s : TwState, g : StrataLand.Ground.LdGround, t : TwTown, d : TwKind, k : Int, x : Float, z : Float, rot : Int) : TwPlace do
@@ -331,8 +354,8 @@ mod StrataTowns do
     end
   end
   -- rings about the centre, 16 tries each, widening; the flattest good place of the first ring with one
-  pfn site_go(s : TwState, g : StrataLand.Ground.LdGround, t : TwTown, d : TwKind, k : Int, h : Int, i : Int, most : Int, best : Option((Int, TwPlace)), plan_ : Option(StrataPlans.PlPlan)) : Option(TwPlace) do
-    if i >= 160 do Option.map(best, fn b -> Tuple.second(b))
+  pfn site_go(s : TwState, g : StrataLand.Ground.LdGround, w : Option(StrataLand.Ways.LdWays), t : TwTown, d : TwKind, k : Int, h : Int, i : Int, last : Int, most : Int, best : Option((Int, TwPlace)), plan_ : Option(StrataPlans.PlPlan), grows : Bool) : Option(TwPlace) do
+    if i >= last do Option.map(best, fn b -> Tuple.second(b))
     else if i % 16 == 0 && Option.is_some(best) do Option.map(best, fn b -> Tuple.second(b))
     else
       let ring = int_to_float(i / 16)
@@ -343,18 +366,24 @@ mod StrataTowns do
       let z = Math.floor(t.tw_z +. r *. Math.sin(a)) +. 0.0
       let p = standing(s, g, t, d, k, x, z, rot_toward(t, x, z))
       let b = grown_box(s, t.tw_style, p)
-      let full = { p with tp_w: b.bx_w, tp_d: b.bx_d }
+      let full = if grows do { p with tp_w: b.bx_w, tp_d: b.bx_d } else p end
       let lv = TwG.relief(g, x, z, Math.max_float(full.tp_w, full.tp_d) *. 0.5)
       let rough = Tuple.second(lv) - Tuple.first(lv)
       let good = rough <= most && Tuple.first(lv) > g.gd_sea
       let b2 = if !good do best else if List.any(s.ts_places, fn o -> touching(s, t, o, full)) || List.any(s.ts_towns, fn o -> List.any(o.tw_plots, fn q -> touching(s, t, q, full))) do best
         else if in_street(plan_, full) do best
+        else if !fair(s, w, t, full) do best
         else match best do
           Some((v, _)) -> if rough < v do Some((rough, p)) else best end
           None -> Some((rough, p))
-        end end end end
-      site_go(s, g, t, d, k, Strata.Seed.next(Strata.Seed.next(h)), i + 1, most, b2, plan_)
+        end end end end end
+      site_go(s, g, w, t, d, k, Strata.Seed.next(Strata.Seed.next(h)), i + 1, last, most, b2, plan_, grows)
     end end
+  end
+  -- a way to its door, and its neighbours' doors left free
+  pfn fair(s : TwState, w : Option(StrataLand.Ways.LdWays), t : TwTown, p : TwPlace) : Bool do
+    let q = { pp_x: p.tp_x, pp_z: p.tp_z, pp_w: p.tp_w, pp_d: p.tp_d, pp_rot: p.tp_rot, pp_street: 0, pp_at: 0, pp_way: 0.0 }
+    if !reached(w, t, heart(s, t), q) do false else spares(s, w, t, p.tp_x, p.tp_z, p.tp_w, p.tp_d) end
   end
   pfn in_street(plan_ : Option(StrataPlans.PlPlan), p : TwPlace) : Bool do
     match plan_ do
@@ -787,7 +816,7 @@ mod StrataTowns do
           else if q.pt_rot == 1 do (if by(q.pt_x, q.pt_z -. 3.6, 0.0) do by(q.pt_x, q.pt_z +. 3.6, 0.0) else false end)
           else if by(q.pt_x -. 3.6, q.pt_z, 0.0) do by(q.pt_x +. 3.6, q.pt_z, 0.0) else false end end end end
         let wanted_ = List.filter(p.pl_spots, fn q -> (q.pt_what == 3) == (d.tk_use == 11))
-        List.fold_left(wanted_, None, fn (found_, q) -> if Option.is_some(found_) || !doors do found_ else match standing(s, g, t, d, k, Math.floor(q.pt_x) +. 0.5, Math.floor(q.pt_z) +. 0.5, q.pt_rot) do b -> if fits(b, q) do Some(b) else None end end end)
+        List.fold_left(wanted_, None, fn (found_, q) -> if Option.is_some(found_) || !doors do found_ else match standing(s, g, t, d, k, Math.floor(q.pt_x) +. 0.5, Math.floor(q.pt_z) +. 0.5, q.pt_rot) do b -> if !fits(b, q) do None else if d.tk_use == 11 || spares(s, Some(w), t, b.tp_x, b.tp_z, b.tp_w, b.tp_d) do Some(b) else None end end end end)
     end
   end
 
