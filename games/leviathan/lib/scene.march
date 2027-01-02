@@ -128,7 +128,7 @@ mod Leviathan.Scene do
       if t.tw_side < 0 || (r.rm_tick + t.tw_id * 5) % 12 != 0 do a
       else
         let f = a.sc_fx
-        let y = ScG.y_at(a.sc_land, t.tw_x, t.tw_z) +. 13.6
+        let y = ScG.y_at(a.sc_land, t.tw_x, t.tw_z) +. crest(r, t)
         { a with sc_fx: puffs(f, if t.tw_side == 1 do f.fx_fire else if t.tw_side == 2 do f.fx_petal else f.fx_light end end, t.tw_x, y, t.tw_z, 2.2, if t.tw_side == 2 do 0.2 else -0.6 end, 0.5, 3, 2.4) }
       end)
   end
@@ -169,18 +169,23 @@ mod Leviathan.Scene do
   end
 
   -- the look each building should have; at most [most] are brought up to date, the rest next time
-  pfn wanted(r : Leviathan.Realm.Realm, eras : List((Int, Int)), sides : Map(Int, Int), p : StrataTowns.TwPlace) : (Int, Int, Int) do
+  pfn wanted(r : Leviathan.Realm.Realm, sides : Map(Int, Int), p : StrataTowns.TwPlace) : (Int, Int, Int) do
     if p.tp_kind >= 30 do (0, p.tp_town, Leviathan.Sanctum.courses(Option.unwrap_or(Option.map(ScM.seat_of(r, p.tp_town), fn s -> if s.se_broken do Math.min_float(0.3, StrataSeats.Seat.left(s) *. 0.5) else s.se_hp end), 0.0)))
     else
-    let side = Map.get_or(sides, p.tp_town, -1, lt)
-    let age = List.head_opt(List.filter_map(eras, fn e -> match e do (g, v) -> if g == side do Some(v) else None end end)) |> Option.unwrap_or(0)
-    (Leviathan.Build.style(ScM.people_of(r, p.tp_town), age), side, ScL.courses(p.tp_kind, StrataTowns.whole(r.rm_towns, p)))
+    let style = Leviathan.Build.style(ScM.people_of(r, p.tp_town), p.tp_grade)
+    (style, Map.get_or(sides, p.tp_town, -1, lt), ScL.courses(p.tp_kind, style, StrataTowns.whole(r.rm_towns, p)))
     end
   end
   pfn same(a : (Int, Int, Int), b : (Int, Int, Int)) : Bool do match (a, b) do ((x, y, z), (u, v, w)) -> x == u && y == v && z == w end end
+  -- what is taken down is not dug out of ground that has been levelled meanwhile
+  pfn above(g : StrataLand.Ground.LdGround, cs : List((Int, Int, Int, Int))) : List((Int, Int, Int, Int)) do List.filter(cs, fn c -> match c do (x, y, z, _) -> y >= ScG.height(g, x, z) end) end
+  doc "How high over the ground a village's sign stands, in metres: clear of the roof of its middle."
+  fn crest(r : Leviathan.Realm.Realm, t : StrataTowns.TwTown) : Float do
+    let grade = Option.unwrap_or(Option.map(List.find(r.rm_towns.ts_places, fn p -> p.tp_town == t.tw_id && p.tp_kind == 0), fn p -> p.tp_grade), 0)
+    int_to_float(ScL.tall(0, Leviathan.Build.style(0, grade))) *. 0.5 +. 2.6
+  end
   doc "Bring at most [most] buildings' blocks up to date with the realm."
   fn buildings(s : Scene, r : Leviathan.Realm.Realm, most : Int) : Scene do
-    let eras = List.map(r.rm_gods, fn g -> (g.go_id, ScM.era(r, g.go_id)))
     let sides = List.fold_left(r.rm_towns.ts_towns, Map.empty(), fn (m, t) -> Map.insert(m, t.tw_id, t.tw_side, lt))
     let all_ = List.append(List.map(r.rm_seats, fn s -> Leviathan.Sanctum.place(s)), r.rm_towns.ts_places)
     let there = List.fold_left(all_, Map.empty(), fn (m, p) -> Map.insert(m, p.tp_id, true, lt))
@@ -189,19 +194,19 @@ mod Leviathan.Scene do
     match List.fold_left(all_, (s1, most), fn (acc, p) -> match acc do (a, left) ->
       if left <= 0 do acc
       else
-        let now_ = wanted(r, eras, sides, p)
+        let now_ = wanted(r, sides, p)
         let held = Map.get(a.sc_looks, p.tp_id, lt)
         let was = match held do
           Some(l) -> l.lk_as
           None -> (0, -9, 0)
         end
-        -- linked another way: the old shape goes and the new one comes
+        -- linked another way, or grown: the old shape goes and the new one comes
         let turned = match held do
-          Some(l) -> l.lk_place.tp_rot != p.tp_rot
+          Some(l) -> l.lk_place.tp_rot != p.tp_rot || l.lk_place.tp_y != p.tp_y || Math.abs(l.lk_place.tp_w -. p.tp_w) +. Math.abs(l.lk_place.tp_d -. p.tp_d) > 0.1
           None -> false
         end
         if turned do match held do
-          Some(l) -> ({ a with sc_edits: List.append(a.sc_edits, List.append(ScL.place_cells(l.lk_place, a.sc_land, was, (0, 0, 0)), ScL.place_cells(p, a.sc_land, (0, 0, 0), now_))), sc_looks: Map.insert(a.sc_looks, p.tp_id, { lk_place: p, lk_as: now_ }, lt) }, left - 1)
+          Some(l) -> ({ a with sc_edits: List.append(a.sc_edits, List.append(above(a.sc_land, ScL.place_cells(l.lk_place, a.sc_land, was, (0, 0, 0))), ScL.place_cells(p, a.sc_land, (0, 0, 0), now_))), sc_looks: Map.insert(a.sc_looks, p.tp_id, { lk_place: p, lk_as: now_ }, lt) }, left - 1)
           None -> acc
         end
         else if same(was, now_) do acc else ({ a with sc_edits: List.append(a.sc_edits, ScL.place_cells(p, a.sc_land, was, now_)), sc_looks: Map.insert(a.sc_looks, p.tp_id, { lk_place: p, lk_as: now_ }, lt) }, left - 1) end end end end) do
