@@ -1,0 +1,91 @@
+-- Leagues — alliances grown into one body.
+--
+-- When enough sides are each allied with every other, and have been for long
+-- enough, they make a league. It goes on while enough of them keep to it; an
+-- ally of them all joins it in time. The game says how many and which are
+-- enough, how long is long enough, and what a league is good for.
+mod StrataAccord.Leagues do
+
+  alias StrataAccord.Bonds as KgB
+
+  -- its members, a number to name it by, and how many seconds it has stood
+  type KnLeague = { kl_sides : List(Int), kl_name : Int, kl_time : Float }
+  -- it was made; a side joined; a side left or was lost; it is over
+  type KnLeagueEvent = KnFormed | KnJoined(Int) | KnLeft(Int) | KnEnded
+
+  -- how long ago the two became allies; less than nothing if they are not
+  pfn old(s : StrataAccord.Bonds.KnBonds, a : Int, b : Int) : Float do
+    match List.find(s.kn_pacts, fn p -> match p do (x, y, _) -> x == Math.min_int(a, b) && y == Math.max_int(a, b) end) do
+      Some((_, _, t)) -> t
+      None -> -1.0
+    end
+  end
+  doc "For how long all of these have been allied with each other, in seconds: as long as the youngest of their alliances. Less than nothing if two of them are not."
+  fn together(s : StrataAccord.Bonds.KnBonds, sides : List(Int)) : Float do
+    List.fold_left(sides, 1000000.0, fn (m, a) -> List.fold_left(sides, m, fn (n, b) -> if b <= a do n else Math.min_float(n, old(s, a, b)) end))
+  end
+  -- every group of these sides, all allied with each other
+  pfn circles(s : StrataAccord.Bonds.KnBonds, sides : List(Int)) : List(List(Int)) do
+    List.fold_left(sides, [Nil], fn (all_, a) -> List.append(all_, List.filter_map(all_, fn c -> if List.all(c, fn b -> KgB.allied(s, a, b)) do Some(List.append(c, [a])) else None end)))
+  end
+  doc "The group of [sides] that [enough] says is enough and that have been allied with each other the longest, and for how long; of two as old the larger. So one more ally never makes those who wait begin again."
+  fn growing(s : StrataAccord.Bonds.KnBonds, sides : List(Int), enough : List(Int) -> Bool needs c) : Option((List(Int), Float)) needs c do
+    picked(s, sides, enough, false)
+  end
+  -- of all that are enough, the largest, or else the oldest
+  pfn picked(s : StrataAccord.Bonds.KnBonds, sides : List(Int), enough : List(Int) -> Bool, largest : Bool) : Option((List(Int), Float)) do
+    -- only those with an ally can be in one
+    let some_ = List.filter(sides, fn a -> !List.is_empty(KgB.allies(s, a)))
+    if List.length(some_) < 2 do None
+    else List.fold_left(circles(s, some_), None, fn (best, c) ->
+      if List.length(c) < 2 || !enough(c) do best
+      else
+        let t = together(s, c)
+        match best do
+          None -> Some((c, t))
+          Some((b, u)) -> if (if largest do List.length(c) > List.length(b) || List.length(c) == List.length(b) && t > u else t > u || t == u && List.length(c) > List.length(b) end) do Some((c, t)) else best end
+        end
+      end) end
+  end
+  doc "Is the side in it?"
+  fn member(l : Option(KnLeague), side : Int) : Bool do
+    match l do
+      Some(q) -> List.member(q.kl_sides, side)
+      None -> false
+    end
+  end
+  doc "The league [dt] seconds on, where [sides] are all there are, [enough] says which of them make one, [hold] is how long they must have been allied, and [name] is the number a new one gets."
+  fn step(l : Option(KnLeague), s : StrataAccord.Bonds.KnBonds, sides : List(Int), enough : List(Int) -> Bool needs c, hold : Float, name : Int, dt : Float) : (Option(KnLeague), List(KnLeagueEvent)) needs c do
+    match l do
+      None -> match growing(s, sides, enough) do
+        Some((c, t)) -> if t >= hold do (Some({ kl_sides: c, kl_name: name, kl_time: 0.0 }), [KnFormed]) else (None, Nil) end
+        None -> (None, Nil)
+      end
+      Some(q) ->
+        let here = List.filter(q.kl_sides, fn a -> List.member(sides, a))
+        let kept = match picked(s, here, enough, true) do
+          Some((c, _)) -> c
+          None -> Nil
+        end
+        let left = List.map(List.filter(q.kl_sides, fn a -> !List.member(kept, a)), fn a -> KnLeft(a))
+        if List.is_empty(kept) do (None, List.append(List.filter_map(q.kl_sides, fn a -> if List.member(here, a) && !List.is_empty(KgB.allies(s, a)) do None else Some(KnLeft(a)) end), [KnEnded]))
+        else
+          let new_ = List.filter(sides, fn a -> !List.member(kept, a) && together(s, Cons(a, kept)) >= hold)
+          match new_ do
+            -- one at a time, as two newcomers need not be allies
+            Cons(a, _) -> (Some({ q with kl_sides: List.append(kept, [a]), kl_time: q.kl_time +. dt }), List.append(left, [KnJoined(a)]))
+            Nil -> (Some({ q with kl_sides: kept, kl_time: q.kl_time +. dt }), left)
+          end
+        end
+    end
+  end
+  doc "An event as plain values, for a game that cannot match another package's constructors (GAPS S33): what happened (0 made, 1 joined, 2 left, 3 over), and who."
+  fn event_parts(e : KnLeagueEvent) : (Int, Int) do
+    match e do
+      KnFormed -> (0, -1)
+      KnJoined(a) -> (1, a)
+      KnLeft(a) -> (2, a)
+      KnEnded -> (3, -1)
+    end
+  end
+end

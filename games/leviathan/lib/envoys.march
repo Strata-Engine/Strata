@@ -1,0 +1,495 @@
+-- Envoys — what goes on between villages and gods without an army.
+--
+-- Trade routes, whose traders walk between two villages with what one has
+-- too much of; missionaries, sent to preach their god in another's village;
+-- gifts, and alliances offered, taken and broken. The same commands serve
+-- the player and the rivals (Leviathan.Diplomat plays for those).
+--
+-- Belief goes both ways along a trade route: each village hears of the
+-- other's god, the more the more it is believed in there. A missionary's
+-- talk goes one way.
+--
+-- The numbers are Leviathan.Pacts'. `step` is called after each step of the
+-- realm (Leviathan.Bench.played does).
+mod Leviathan.Envoys do
+
+  alias StrataLand.Ways as EvW
+  alias StrataAccord.Bonds as EvB
+  alias StrataAccord.Roads as EvR
+  alias Leviathan.Rules as EvU
+  alias Leviathan.Pacts as EvP
+  alias Leviathan.Realm as EvM
+  alias Leviathan.Natures as EvN
+  alias StrataAccord.Leagues as EvL
+  alias StrataAccord.Tempers as EvT
+
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+  doc "How far a village is from another, in metres."
+  fn apart(a : StrataTowns.TwTown, b : StrataTowns.TwTown) : Float do hypot(a.tw_x -. b.tw_x, a.tw_z -. b.tw_z) end
+  pfn town(r : Leviathan.Realm.Realm, id : Int) : Option(StrataTowns.TwTown) do StrataTowns.town(r.rm_towns, id) end
+  -- a god as the player reads of it
+  pfn who(g : Int) : String do if g == 0 do "you" else EvU.god_name(g) end end
+  pfn whose(t : StrataTowns.TwTown) : String do if t.tw_side < 0 do t.tw_name else t.tw_name ++ " (" ++ (if t.tw_side == 0 do "yours" else EvU.god_name(t.tw_side) end) ++ ")" end end
+  -- news for the player when it is about them: [g] or [h]
+  pfn news(r : Leviathan.Realm.Realm, g : Int, h : Int, words : String) : Leviathan.Realm.Realm do if g == 0 || h == 0 do EvM.say(r, 0, words) else r end end
+  pfn bonds(r : Leviathan.Realm.Realm, f : StrataAccord.Bonds.KnBonds -> StrataAccord.Bonds.KnBonds) : Leviathan.Realm.Realm do { r with rm_bonds: f(r.rm_bonds) } end
+
+  -- ── Ways ─────────────────────────────────────────────────────────────────
+  -- A way from one village to another for people of the first: through its own gates, or, where those do not serve, the other's.
+  -- At a village shut in by walls they stop outside. None when it cannot be walked, or is too long.
+  pfn way(r : Leviathan.Realm.Realm, a : StrataTowns.TwTown, b : StrataTowns.TwTown) : Option(List((Float, Float))) do
+    let foot = EvW.walker()
+    let out = List.sort_by(List.map(List.range(0, 8), fn i -> (b.tw_x +. 40.0 *. Math.cos(int_to_float(i) *. 0.7854), b.tw_z +. 40.0 *. Math.sin(int_to_float(i) *. 0.7854))),
+      fn (p, q) -> match (p, q) do ((px, pz), (qx, qz)) -> hypot(px -. a.tw_x, pz -. a.tw_z) <= hypot(qx -. a.tw_x, qz -. a.tw_z) end)
+    let goals = Cons(((b.tw_x, b.tw_z), 20.0), List.map(List.take(out, 3), fn p -> (p, 12.0)))
+    match EvW.stand_near(r.rm_ways, foot, a.tw_x, a.tw_z, 20.0) do
+      None -> None
+      Some((sx, sz)) -> first(List.flat_map(goals, fn g -> if a.tw_side == b.tw_side do [(g, a.tw_side)] else [(g, a.tw_side), (g, b.tw_side)] end), fn t -> match t do
+        (((gx, gz), near_), side) -> match EvW.stand_near(r.rm_ways, foot, gx, gz, near_) do
+          None -> None
+          Some((ex, ez)) ->
+            let road = EvW.route(r.rm_ways, EvW.sided(foot, side), sx, sz, ex, ez, EvP.longest())
+            match List.head_opt(List.reverse(road)) do
+              Some((lx, lz)) -> if hypot(lx -. ex, lz -. ez) < 8.0 && EvR.length(Cons((sx, sz), road)) <= EvP.longest() do Some(Cons((sx, sz), road)) else None end
+              None -> None
+            end
+        end
+      end)
+    end
+  end
+  -- the first answer [f] has among these
+  pfn first(xs : List(a), f : a -> Option(b)) : Option(b) do
+    match xs do
+      Nil -> None
+      Cons(x, more) -> match f(x) do
+        None -> first(more, f)
+        got -> got
+      end
+    end
+  end
+
+  -- ── Trade ────────────────────────────────────────────────────────────────
+  pfn trading(r : Leviathan.Realm.Realm, a : StrataTowns.TwTown, b : StrataTowns.TwTown, has_ : Bool) : Bool do EvP.trades(r.rm_bonds, b.tw_id, b.tw_side, a.tw_side, has_) && EvP.trades(r.rm_bonds, a.tw_id, a.tw_side, b.tw_side, has_) end
+  pfn full(r : Leviathan.Realm.Realm, t : Int) : Bool do List.length(EvR.routes_of(r.rm_roads, t)) >= EvP.routes() end
+  doc "Why no trade route can be opened from a village to another, whether a way there has been looked for or not: \"\" when nothing is known against it. Cheap, unlike opening one."
+  fn trade_bars(r : Leviathan.Realm.Realm, from : Int, to : Int) : String do
+    match (town(r, from), town(r, to)) do
+      (Some(a), Some(b)) ->
+        if from == to || a.tw_side < 0 do "it takes two villages"
+        else if Option.is_some(EvR.route_between(r.rm_roads, from, to)) do "they trade already"
+        else if full(r, from) do a.tw_name ++ " keeps " ++ int_to_string(EvP.routes()) ++ " routes already"
+        else if full(r, to) do b.tw_name ++ " keeps " ++ int_to_string(EvP.routes()) ++ " routes already"
+        else if StrataTowns.grown(a) < 5 do a.tw_name ++ " has nobody to spare"
+        else if apart(a, b) > EvP.longest() do "it is too far to walk"
+        else if !trading(r, a, b, false) do b.tw_name ++ " will not trade with your people"
+        else "" end end end end end end end
+      _ -> "no such village"
+    end
+  end
+  doc "A trade route opened from a village to another; and \"\", or why not. To a village of the player's it is only offered, for the player to take or leave."
+  fn trade(r : Leviathan.Realm.Realm, from : Int, to : Int) : (Leviathan.Realm.Realm, String) do
+    let why = trade_bars(r, from, to)
+    match (town(r, from), town(r, to)) do
+      (Some(a), Some(b)) -> if why != "" do (r, why)
+        else match way(r, a, b) do
+          None -> (r, "there is no way there on foot")
+          Some(road) ->
+            if b.tw_side == 0 && a.tw_side != 0 do
+              (EvM.say(bonds(r, fn s -> EvB.propose(s, a.tw_side, 0, 1, from, to, 60.0)), 0, EvU.god_name(a.tw_side) ++ " offers trade between " ++ a.tw_name ++ " and " ++ b.tw_name ++ "."), "")
+            else (opened(r, a, b, road), "") end
+        end end
+      _ -> (r, why)
+    end
+  end
+  pfn opened(r : Leviathan.Realm.Realm, a : StrataTowns.TwTown, b : StrataTowns.TwTown, road : List((Float, Float))) : Leviathan.Realm.Realm do
+    news({ r with rm_aims: if a.tw_side < 1 || a.tw_side == b.tw_side do r.rm_aims else EvT.saw(r.rm_aims, a.tw_side, 5, -1, 0.8) end, rm_roads: EvR.open_(r.rm_roads, a.tw_id, b.tw_id, a.tw_side, road, 2.0) }, a.tw_side, b.tw_side, whose(a) ++ " and " ++ whose(b) ++ " open a trade route.")
+  end
+  doc "A route closed by god [g], whose village is at one end of it."
+  fn close(r : Leviathan.Realm.Realm, g : Int, route : Int) : (Leviathan.Realm.Realm, String) do
+    match List.find(r.rm_roads.ky_routes, fn q -> q.kr_id == route) do
+      None -> (r, "it is closed")
+      Some(q) ->
+        if EvM.side_of_town(r, q.kr_a) != g && EvM.side_of_town(r, q.kr_b) != g do (r, "it is not yours to close")
+        else ({ r with rm_roads: EvR.close(r.rm_roads, route) }, "") end
+    end
+  end
+  -- what [a] should send to [b]: (good, how much), of what it has most more of to a head; nothing worth carrying is 0
+  pfn surplus(r : Leviathan.Realm.Realm, a : StrataTowns.TwTown, b : StrataTowns.TwTown) : (Int, Float) do
+    let heads = fn t -> int_to_float(Math.max_int(1, StrataTowns.people(t)))
+    let most = EvP.load(EvM.knack(r, a.tw_side, "haul"), EvB.allied(r.rm_bonds, a.tw_side, b.tw_side))
+    List.fold_left([0, 1, 2], (0, 0.0), fn (best, k) ->
+      let over = EvM.stock(a, EvP.good(k)) /. heads(a) -. EvM.stock(b, EvP.good(k)) /. heads(b)
+      let n = Math.min_float(most, over *. 0.5 *. Math.min_float(heads(a), heads(b)))
+      if n > Tuple.second(best) do (k, n) else best end)
+  end
+  pfn loaded(r : Leviathan.Realm.Realm, a : StrataTowns.TwTown, b : StrataTowns.TwTown) : (Leviathan.Realm.Realm, (Int, Float)) do
+    match surplus(r, a, b) do (k, n) -> if n < 2.0 do (r, (0, 0.0)) else ({ r with rm_towns: EvM.gives(r.rm_towns, a.tw_id, EvP.good(k), 0.0 -. n) }, (k, n)) end end
+  end
+  pfn unloaded(r : Leviathan.Realm.Realm, t : Int, load : (Int, Float)) : Leviathan.Realm.Realm do match load do (k, n) -> if n <= 0.0 do r else { r with rm_towns: EvM.gives(r.rm_towns, t, EvP.good(k), n) } end end end
+  -- the next trader of a route sets out, if there is anything to carry one way or the other
+  pfn trader(r : Leviathan.Realm.Realm, q : StrataAccord.Roads.KnRoute) : Leviathan.Realm.Realm do
+    let wait = fn s -> { r with rm_roads: EvR.with_route(r.rm_roads, q.kr_id, fn o -> { o with kr_wait: s }) }
+    match (town(r, q.kr_a), town(r, q.kr_b)) do
+      (Some(a), Some(b)) ->
+        if StrataTowns.grown(a) < 4 || (Tuple.second(surplus(r, a, b)) < 2.0 && Tuple.second(surplus(r, b, a)) < 2.0) do wait(10.0)
+        else match way(r, a, b) do
+          -- a wall, a flood or a fallen bridge: looked for again in a while
+          None -> news(wait(30.0), a.tw_side, b.tw_side, "The way between " ++ a.tw_name ++ " and " ++ b.tw_name ++ " is shut. Their traders wait.")
+          Some(road) -> match StrataTowns.send_off(r.rm_towns, a.tw_id) do
+            None -> wait(5.0)
+            Some((ts, p)) -> match loaded({ r with rm_towns: ts }, a, b) do (r1, load) ->
+              match EvR.set_out(EvR.with_route(r1.rm_roads, q.kr_id, fn o -> { o with kr_way: road, kr_side: a.tw_side }), 0, a.tw_side, a.tw_id, b.tw_id, q.kr_id, road, load, p.pe_look, p.pe_age, 40.0) do (roads, _) -> { r1 with rm_roads: roads } end end
+          end
+        end end
+      _ -> r
+    end
+  end
+  -- what one village's people tell another's of their god: a village of the same god is only told up to what is believed by the teller
+  pfn talked(r : Leviathan.Realm.Realm, from : Int, to : Int) : Leviathan.Realm.Realm do
+    let g = EvM.side_of_town(r, from)
+    match (StrataFaith.town_of(r.rm_faith, from), StrataFaith.town_of(r.rm_faith, to)) do
+      (Some(f), Some(t)) -> if g < 0 do r
+        else
+          let own = EvM.side_of_town(r, to)
+          let worth = EvP.talk(StrataFaith.belief(f, g), EvP.ear(r.rm_bonds, to, own, g))
+          let by_ = if own == g do Math.max_float(0.0, Math.min_float(worth, StrataFaith.belief(f, g) -. StrataFaith.belief(t, g))) else worth end
+          if by_ <= 0.0 do r else match StrataFaith.tell(r.rm_faith, to, g, by_) do (f2, evs) -> EvM.faith_events({ r with rm_faith: f2 }, evs) end end
+        end
+      _ -> r
+    end
+  end
+
+  -- ── Missionaries ─────────────────────────────────────────────────────────
+  doc "Why god [g] cannot send a missionary from a village of its to another's: \"\" when nothing is known against it but the way."
+  fn mission_bars(r : Leviathan.Realm.Realm, g : Int, from : Int, to : Int) : String do
+    match (town(r, from), town(r, to)) do
+      (Some(a), Some(b)) ->
+        if a.tw_side != g do "it is not your village"
+        else if b.tw_side == g do "they follow " ++ who(g) ++ " already"
+        else if List.any(r.rm_roads.ky_walkers, fn w -> w.kw_what == 1 && w.kw_side == g && w.kw_to == to && w.kw_leg != 1) do "a missionary of yours is there, or on the way"
+        else if StrataTowns.grown(a) < 5 do a.tw_name ++ " has nobody to spare"
+        else if EvM.purse(r, g, "faith") < EvP.mission_cost() do "it takes " ++ int_to_string(float_to_int(EvP.mission_cost())) ++ " faith"
+        else if apart(a, b) > EvP.longest() do "it is too far to walk"
+        else "" end end end end end end
+      _ -> "no such village"
+    end
+  end
+  doc "God [g] sends one of a village's people to preach in another; and \"\", or why not."
+  fn mission(r : Leviathan.Realm.Realm, g : Int, from : Int, to : Int) : (Leviathan.Realm.Realm, String) do
+    let why = mission_bars(r, g, from, to)
+    match (town(r, from), town(r, to)) do
+      (Some(a), Some(b)) -> if why != "" do (r, why)
+        else match (way(r, a, b), StrataTowns.send_off(r.rm_towns, from)) do
+          (Some(road), Some((ts, p))) ->
+            let r1 = EvM.deed(EvM.pay({ r with rm_towns: ts }, g, "faith", EvP.mission_cost()), g, [(1, 1.0)])
+            match EvR.set_out(r1.rm_roads, 1, g, from, to, -1, road, (0, 0.0), p.pe_look, p.pe_age, 40.0) do (roads, _) ->
+              (news({ r1 with rm_roads: roads }, g, b.tw_side, "A missionary" ++ (if g == 0 do "" else " of " ++ EvU.god_name(g) ++ "'s" end) ++ " leaves " ++ a.tw_name ++ " for " ++ b.tw_name ++ "."), "") end
+          (None, _) -> (r, "there is no way there on foot")
+          _ -> (r, a.tw_name ++ " has nobody to spare")
+        end end
+      _ -> (r, why)
+    end
+  end
+  -- at the village: heard, turned away, or killed
+  pfn received(r : Leviathan.Realm.Realm, w : StrataAccord.Roads.KnWalker, t : StrataTowns.TwTown) : Leviathan.Realm.Realm do
+    let g = w.kw_side
+    let roll = Strata.Seed.unit(Strata.Seed.cell(r.rm_seed, 2203, w.kw_id, t.tw_id, 0))
+    let how = EvP.reception(EvB.regard(r.rm_bonds, t.tw_id, t.tw_side, g), if EvM.spares(r, g, t.tw_side) do 1.0 else roll end)
+    let one = if g == 0 do "Your missionary" else "A missionary of " ++ EvU.god_name(g) ++ "'s" end
+    let r1 = welcome(EvM.felt(r, 12, g, t.tw_id), g, t.tw_side, 9.0)
+    if how == 0 do news({ r1 with rm_roads: EvR.stay(r1.rm_roads, w.kw_id, Tuple.first(EvP.preaching())) }, g, t.tw_side, one ++ " preaches in " ++ whose(t) ++ ".")
+    else if how == 1 do news({ r1 with rm_roads: EvR.turn_back(r1.rm_roads, w.kw_id) }, g, t.tw_side, one ++ " is driven out of " ++ whose(t) ++ ".")
+    else news(EvM.show({ r1 with rm_roads: EvR.leave(r1.rm_roads, w.kw_id), rm_bonds: EvP.done(r1.rm_bonds, 11, t.tw_side, w.kw_from, g) }, RsBurst(1, w.kw_x, w.kw_z, 1.0)), g, t.tw_side, one ++ " is killed by the people of " ++ whose(t) ++ ".") end end
+  end
+  -- a junior god takes it well that another's people come to trade and to talk
+  pfn welcome(r : Leviathan.Realm.Realm, g : Int, side : Int, by_ : Float) : Leviathan.Realm.Realm do if EvM.junior(r, side) do bonds(r, fn s -> EvB.stir(s, g, side, by_)) else r end end
+  pfn preached(r : Leviathan.Realm.Realm, w : StrataAccord.Roads.KnWalker) : Leviathan.Realm.Realm do
+    let side = EvM.side_of_town(r, w.kw_to)
+    match StrataFaith.tell(r.rm_faith, w.kw_to, w.kw_side, Tuple.second(EvP.preaching()) *. EvP.ear(r.rm_bonds, w.kw_to, side, w.kw_side) *. (1.0 +. EvM.knack(r, w.kw_side, "preach"))) do
+      (f, evs) -> EvM.faith_events(EvM.show(welcome(EvM.felt({ r with rm_faith: f }, 13, w.kw_side, w.kw_to), w.kw_side, side, 2.0), RsBurst(8, w.kw_x, w.kw_z, 2.0)), evs)
+    end
+  end
+
+  -- ── Gods ─────────────────────────────────────────────────────────────────
+  doc "Is the god still in the war?"
+  fn living(r : Leviathan.Realm.Realm, g : Int) : Bool do
+    match EvM.god(r, g) do
+      Some(o) -> !o.go_out
+      None -> false
+    end
+  end
+  -- the full gods besides these two that are still in it and are not allied with both
+  pfn others(r : Leviathan.Realm.Realm, g : Int, h : Int) : List(Int) do List.filter_map(r.rm_gods, fn o -> if o.go_out || o.go_small || o.go_id == g || o.go_id == h || (EvB.allied(r.rm_bonds, g, o.go_id) && EvB.allied(r.rm_bonds, h, o.go_id)) do None else Some(o.go_id) end) end
+  doc "The allies of god [g] that are not junior gods."
+  fn peers(r : Leviathan.Realm.Realm, g : Int) : List(Int) do List.filter(EvB.allies(r.rm_bonds, g), fn a -> !EvM.junior(r, a)) end
+  doc "Does the village of junior god [j] lie in god [g]'s land: near a village of [g] or of an ally, or where [g]'s influence reaches?"
+  fn inside(r : Leviathan.Realm.Realm, g : Int, j : Int) : Bool do
+    match List.head_opt(EvM.towns_of(r, j)) do
+      None -> false
+      Some(t) -> if StrataFaith.reaches(r.rm_faith, g, t.tw_x, t.tw_z) do true else List.any(r.rm_towns.ts_towns, fn o -> (o.tw_side == g || o.tw_side >= 0 && !EvM.junior(r, o.tw_side) && EvB.allied(r.rm_bonds, g, o.tw_side)) && apart(o, t) < EvP.land()) end
+    end
+  end
+  doc "Why god [g] cannot give a gift to god [to]: \"\" when it can."
+  fn gift_bars(r : Leviathan.Realm.Realm, g : Int, to : Int) : String do
+    let wait = EvB.wait_for(r.rm_bonds, g, to, 9)
+    if !living(r, to) || List.is_empty(EvM.towns_of(r, to)) do "there is no one to take it"
+    else if wait > 0.0 do "they have had one. Wait " ++ int_to_string(Math.ceil(wait) |> float_to_int()) ++ " s"
+    else if EvM.purse(r, g, "food") < EvP.gift() *. 2.0 || EvM.purse(r, g, "wood") < EvP.gift() do "it takes " ++ int_to_string(float_to_int(EvP.gift())) ++ " wood and as much food, with food left for your own" else "" end end end
+  end
+  doc "God [g] gives another food and wood, to its greatest village; and \"\", or why not."
+  fn gift(r : Leviathan.Realm.Realm, g : Int, to : Int) : (Leviathan.Realm.Realm, String) do
+    let why = gift_bars(r, g, to)
+    let best = List.head_opt(List.sort_by(EvM.towns_of(r, to), fn (a, b) -> StrataTowns.people(a) >= StrataTowns.people(b)))
+    match best do
+      None -> (r, why)
+      Some(t) -> if why != "" do (r, why)
+        else
+          let n = EvP.gift()
+          let r1 = EvM.pay(EvM.pay(r, g, "food", n), g, "wood", n)
+          let r2 = EvM.felt({ r1 with rm_towns: StrataTowns.give(r1.rm_towns, t.tw_id, n, n, 0.0) }, 9, g, t.tw_id)
+          (news(EvM.show(bonds(r2, fn s -> EvB.waiting(s, g, to, 9, 60.0)), RsBurst(8, t.tw_x, t.tw_z, 4.0)), g, to, (if g == 0 do "You send" else EvU.god_name(g) ++ " sends" end) ++ " food and wood to " ++ who(to) ++ "."), "")
+        end
+    end
+  end
+
+  doc "How much god [g] wants god [to] for an ally, 30 being enough: how they get on; 25 more for an enemy they have both fallen out with, and 10 if that one is stronger than [g]; 10 for a trade route between them; 15 for an ally they have both; and what its character and its aim say (Leviathan.Natures.leaning)."
+  fn interest(r : Leviathan.Realm.Realm, g : Int, to : Int) : Float do
+    let might = fn o -> List.length(EvM.towns_of(r, o)) * 12 + List.length(StrataArmy.Field.of_side(r.rm_army, o))
+    let cross = List.filter(others(r, g, to), fn o -> EvB.between(r.rm_bonds, g, o) < -20.0 && EvB.between(r.rm_bonds, to, o) < -20.0)
+    let roads = List.any(r.rm_roads.ky_routes, fn q -> match (EvM.side_of_town(r, q.kr_a), EvM.side_of_town(r, q.kr_b)) do (a, b) -> a == g && b == to || a == to && b == g end)
+    let friend = List.any(peers(r, g), fn o -> EvB.allied(r.rm_bonds, o, to))
+    EvB.between(r.rm_bonds, g, to) +. (if List.is_empty(cross) do 0.0 else 25.0 end) +. (if List.any(cross, fn o -> might(o) > might(g)) do 10.0 else 0.0 end) +. (if roads do 10.0 else 0.0 end) +. (if friend do 15.0 else 0.0 end) +. EvN.leaning(r, g, to)
+  end
+  doc "Would god [g] take god [to] for an ally now? A junior god asks only that it likes the other well enough, and lies in its land."
+  fn willing(r : Leviathan.Realm.Realm, g : Int, to : Int) : Bool do
+    if EvM.junior(r, g) do EvB.between(r.rm_bonds, g, to) >= Tuple.first(EvP.trust()) && inside(r, to, g)
+    else match EvP.alliance() do (least, last) -> if List.is_empty(others(r, g, to)) && !EvM.junior(r, to) do EvB.between(r.rm_bonds, g, to) >= last else interest(r, g, to) >= least end end end
+  end
+  -- does a junior god stand with someone it likes too well to leave for god [g]?
+  pfn bound(r : Leviathan.Realm.Realm, j : Int, g : Int) : Bool do List.any(EvB.allies(r.rm_bonds, j), fn a -> EvB.between(r.rm_bonds, j, g) < EvB.between(r.rm_bonds, j, a) +. Tuple.second(EvP.trust())) end
+  -- has a god as many full allies as it may have?
+  pfn taken_up(r : Leviathan.Realm.Realm, g : Int, to : Int) : Bool do !EvM.junior(r, to) && List.length(peers(r, g)) >= EvP.company(EvM.grand(r)) end
+  doc "Why god [g] cannot offer god [to] an alliance: \"\" when it can. A god has one ally at most that is no junior god, or two on a map where a pantheon can form."
+  fn ally_bars(r : Leviathan.Realm.Realm, g : Int, to : Int) : String do
+    let wait = EvB.wait_for(r.rm_bonds, g, to, 0)
+    let most = if EvM.grand(r) do "two allies" else "one ally" end
+    if g == to || !living(r, g) || !living(r, to) || EvM.junior(r, g) do "there is no one to ask"
+    else if EvB.allied(r.rm_bonds, g, to) do "you are allies"
+    else if taken_up(r, g, to) do "a god keeps " ++ most ++ " at most"
+    else if EvM.junior(r, to) && !inside(r, g, to) do "its village does not lie in your land"
+    else if EvM.junior(r, to) && bound(r, to, g) do "it stands with another god"
+    else if !EvM.junior(r, to) && taken_up(r, to, g) do "that god has " ++ most ++ " already"
+    else if List.any(EvB.offers_to(r.rm_bonds, to), fn o -> o.ko_from == g && o.ko_what == 0) do "you have asked, and wait for an answer"
+    else if wait > 0.0 do "no more talk of it for " ++ int_to_string(float_to_int(Math.ceil(wait))) ++ " s"
+    else "" end end end end end end end end
+  end
+  doc "God [g] offers god [to] an alliance; and \"\", or why not. A rival answers at its next turn."
+  fn offer_pact(r : Leviathan.Realm.Realm, g : Int, to : Int) : (Leviathan.Realm.Realm, String) do
+    let why = ally_bars(r, g, to)
+    if why != "" do (r, why)
+    else
+      let r1 = { bonds(r, fn s -> EvB.propose(s, g, to, 0, -1, -1, 60.0)) with rm_aims: if g > 0 && EvM.grand(r) do EvT.saw(r.rm_aims, g, 2, -1, if EvM.junior(r, to) do 1.5 else 1.0 end) else r.rm_aims end }
+      (if g == 0 do EvM.say(r1, 0, "You offer " ++ EvU.god_name(to) ++ " an alliance.") else if to == 0 do EvM.say(speaks(r1, g, 2), 0, EvU.god_name(g) ++ " offers you an alliance.") else r1 end end, "")
+    end
+  end
+  pfn speaks(r : Leviathan.Realm.Realm, g : Int, what : Int) : Leviathan.Realm.Realm do if g < 1 do r else EvM.show(r, RsSay(g, EvU.god_name(g) ++ ": \"" ++ EvP.words(g, what) ++ "\"")) end end
+  doc "An offer answered by the god it was made to; and \"\", or why yes could not be said."
+  fn answer(r : Leviathan.Realm.Realm, o : StrataAccord.Bonds.KnOffer, yes : Bool) : (Leviathan.Realm.Realm, String) do
+    let r1 = bonds(r, fn s -> EvB.answered(s, o, if yes do 0.0 else 120.0 end))
+    if o.ko_what == 1 do
+      if !yes do (r1, "")
+      else match (trade_bars(r1, o.ko_a, o.ko_b), town(r1, o.ko_a), town(r1, o.ko_b)) do
+        ("", Some(a), Some(b)) -> match way(r1, a, b) do
+          Some(road) -> (opened(r1, a, b, road), "")
+          None -> (r1, "there is no way there on foot")
+        end
+        (why, _, _) -> (r1, why)
+      end end
+    else
+      let why = ally_bars(r1, o.ko_from, o.ko_to)
+      if !yes do (if o.ko_from == 0 do speaks(r1, o.ko_to, 1) else r1 end, "")
+      else if why != "" do (r1, why)
+      else
+        let r2 = allied(r1, o.ko_from, o.ko_to)
+        (if o.ko_from == 0 do speaks(r2, o.ko_to, 0) else r2 end, "")
+      end end
+    end
+  end
+  doc "The two gods made allies, and everyone told. A junior god that leaves another for this one does so in good faith."
+  fn allied(r0 : Leviathan.Realm.Realm, a : Int, b : Int) : Leviathan.Realm.Realm do
+    let r = List.fold_left([(a, b), (b, a)], r0, fn (s, p) -> match p do (j, g) -> if !EvM.junior(s, j) do s else List.fold_left(EvB.allies(s.rm_bonds, j), s, fn (v, o) -> if o == g || EvB.allied(v.rm_bonds, o, g) do v else parted(v, j, o) end) end end)
+    let r1 = bonds(r, fn s -> EvB.join(s, a, b, 15.0))
+    let words = if a == 0 || b == 0 do "You and " ++ EvU.god_name(a + b) ++ " are allies." else EvU.god_name(a) ++ " and " ++ EvU.god_name(b) ++ " are allies now." end
+    gathered(EvM.show({ r1 with rm_holds: List.filter(r1.rm_holds, fn h -> !EvM.spares(r1, h.ho_side, EvM.side_of_town(r1, h.ho_town))) }, RsSay(if a == 0 || b == 0 do 0 else a end, words)))
+  end
+  pfn parted(r : Leviathan.Realm.Realm, j : Int, from : Int) : Leviathan.Realm.Realm do news(bonds(r, fn s -> EvB.part(s, j, from, 120.0)), from, j, EvU.god_name(j) ++ " no longer stands with " ++ who(from) ++ ".") end
+  -- a junior god stands with all the gods of an alliance or with none: it joins the allies of whom it has joined, and when they fall out it stays with the one it likes best
+  pfn gathered(r : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do
+    List.fold_left(List.filter(r.rm_gods, fn o -> o.go_small && !o.go_out), r, fn (a, o) ->
+      let j = o.go_id
+      match List.sort_by(EvB.allies(a.rm_bonds, j), fn (p, q) -> EvB.between(a.rm_bonds, j, p) >= EvB.between(a.rm_bonds, j, q)) do
+        Nil -> a
+        Cons(best, more) ->
+          let a1 = List.fold_left(List.filter(more, fn p -> !EvB.allied(a.rm_bonds, p, best)), a, fn (b, p) -> parted(b, j, p))
+          List.fold_left(List.filter(peers(a1, best), fn p -> !EvB.allied(a1.rm_bonds, p, j)), a1, fn (b, p) -> bonds(b, fn s -> EvB.join(s, p, j, 5.0)))
+      end)
+  end
+  doc "God [g] breaks its alliance with [with_]; everyone hears of it, and nobody thinks the better of it. Between gods of a pantheon it is a break with them all, and the dearer for it. And \"\", or why not."
+  fn break_pact(r : Leviathan.Realm.Realm, g : Int, with_ : Int) : (Leviathan.Realm.Realm, String) do
+    if !EvB.allied(r.rm_bonds, g, with_) do (r, "you are no allies")
+    else match (EvP.treachery(), EvP.apostasy()) do ((price, told, truce, wait), (told_all, lost_)) ->
+      let whole = EvL.member(r.rm_league, g) && EvL.member(r.rm_league, with_)
+      let from = if whole do List.filter(EvB.allies(r.rm_bonds, g), fn a -> EvL.member(r.rm_league, a)) else [with_] end
+      let places = List.map(r.rm_towns.ts_towns, fn t -> t.tw_id)
+      let sides = List.map(r.rm_gods, fn o -> o.go_id)
+      let r1 = List.fold_left(from, r, fn (a, w) -> bonds(a, fn s -> EvB.betray(s, g, w, sides, places, price, if w != with_ do 0.0 else if whole do told_all else told end end, truce, wait)))
+      let r2 = if whole do { r1 with rm_faith: List.fold_left(EvM.towns_of(r1, g), r1.rm_faith, fn (f, t) -> match StrataFaith.town_of(f, t.tw_id) do
+        Some(q) -> StrataFaith.give(f, t.tw_id, 0.0 -. lost_ *. q.ft_faith)
+        None -> f
+      end) } else r1 end
+      let words = (if g == 0 do "You break" else EvU.god_name(g) ++ " breaks" end) ++ (if whole do " with the pantheon." else " the alliance with " ++ who(with_) ++ "." end) ++ " The truce holds for " ++ int_to_string(float_to_int(truce)) ++ " seconds."
+      (gathered(speaks(EvM.show(r2, RsSay(g, words)), with_, 3)), "") end
+    end
+  end
+
+  -- ── Pantheons ────────────────────────────────────────────────────────────
+  pfn enough(r : Leviathan.Realm.Realm) : (List(Int) -> Bool) do fn c -> EvP.enough(List.length(c), List.length(List.filter(c, fn g -> EvM.junior(r, g)))) end
+  doc "The gods that are on the way to a pantheon and how many seconds they still have to keep together; None when nobody is, or there is one."
+  fn rising(r : Leviathan.Realm.Realm) : Option((List(Int), Float)) do
+    if Option.is_some(r.rm_league) || !EvM.grand(r) do None
+    else Option.map(EvL.growing(r.rm_bonds, still_in(r), enough(r)), fn p -> match p do (c, t) -> (c, Math.max_float(0.0, EvP.rising() -. t)) end) end
+  end
+  pfn still_in(r : Leviathan.Realm.Realm) : List(Int) do List.filter_map(r.rm_gods, fn o -> if o.go_out do None else Some(o.go_id) end) end
+  -- once a second: does one form, and do its gods hold together?
+  pfn pantheon(r : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do
+    if !EvM.grand(r) || (Option.is_none(r.rm_league) && List.length(r.rm_bonds.kn_pacts) < 2) do r
+    else match EvL.step(r.rm_league, r.rm_bonds, still_in(r), enough(r), EvP.rising(), Strata.Seed.cell(r.rm_seed, 2217, r.rm_tick, 0, 0) / 64 % 6, 1.0) do
+      (l, evs) ->
+        let r1 = blessed({ r with rm_league: l }, r)
+        let r2 = List.fold_left(evs, r1, fn (a, e) -> match EvL.event_parts(e) do (k, g) -> turned(a, r.rm_league, k, g) end)
+        -- a light over the villages of its gods, one each second
+        match (l, r2.rm_towns.ts_towns) do
+          (Some(q), ts) -> match List.nth_opt(ts, r2.rm_tick / 10 % Math.max_int(1, List.length(ts))) do
+            Some(t) -> if List.member(q.kl_sides, t.tw_side) do EvM.show(r2, RsBurst(8, t.tw_x, t.tw_z, 5.0)) else r2 end
+            None -> r2
+          end
+          _ -> r2
+        end
+    end end
+  end
+  -- leviathans made as strong as their god's place in it makes them, from what they were
+  pfn blessed(r : Leviathan.Realm.Realm, was : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do
+    { r with rm_minds: List.map(r.rm_minds, fn c -> match (EvM.blessing(was, c.cr_side), EvM.blessing(r, c.cr_side)) do (a, b) -> if a == b do c else { c with cr_might: c.cr_might *. (1.0 +. b) /. (1.0 +. a), cr_hp: c.cr_hp *. (1.0 +. b) /. (1.0 +. a) } end end) }
+  end
+  pfn turned(r : Leviathan.Realm.Realm, was : Option(StrataAccord.Leagues.KnLeague), k : Int, g : Int) : Leviathan.Realm.Realm do
+    let now_ = match r.rm_league do
+      Some(_) -> r.rm_league
+      None -> was
+    end
+    match now_ do
+      None -> r
+      Some(l) ->
+        let name = EvP.pantheon(l.kl_name)
+        let told = fn (a, words) -> EvM.show(a, RsSay(if List.member(l.kl_sides, 0) || g == 0 do 0 else Option.unwrap_or(List.head_opt(l.kl_sides), 1) end, words))
+        if k == 0 do
+          let out = List.filter(still_in(r), fn o -> !List.member(l.kl_sides, o) && !EvM.junior(r, o))
+          let full = List.filter(l.kl_sides, fn o -> !EvM.junior(r, o))
+          let r1 = match EvP.stirred() do (dread, kin) ->
+            bonds(r, fn s -> List.fold_left(out, s, fn (b, o) -> List.fold_left(List.filter(out, fn q -> q > o), List.fold_left(full, b, fn (c, m) -> EvB.stir(c, o, m, dread)), fn (c, q) -> EvB.stir(c, o, q, kin)))) end
+          let r2 = List.fold_left(r1.rm_towns.ts_towns, r1, fn (a, t) -> if List.member(l.kl_sides, t.tw_side) do EvM.show(a, RsBurst(21, t.tw_x, t.tw_z, 14.0)) else a end)
+          let r3 = List.fold_left(full, r2, fn (a, o) -> EvM.show(a, RsRoar(o)))
+          told(r3, String.join(List.map(l.kl_sides, fn o -> if o == 0 do "You" else EvU.god_name(o) end), ", ") ++ " are a pantheon: " ++ name ++ ".")
+        else if k == 1 do told(r, (if g == 0 do "You join " else EvU.god_name(g) ++ " joins " end) ++ name ++ ".")
+        else if k == 2 do told(r, (if g == 0 do "You are" else EvU.god_name(g) ++ " is" end) ++ " no longer of " ++ name ++ ".")
+        else told(r, name ++ " is no more.") end end end
+    end
+  end
+  -- a junior god's village besieged: those whose men or leviathan stand against it are liked for it, and an ally who does not come is not
+  pfn guarded(r : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do
+    List.fold_left(r.rm_holds, r, fn (a, h) ->
+      let j = EvM.side_of_town(a, h.ho_town)
+      match (town(a, h.ho_town), EvP.guarding()) do
+        (Some(t), (thanks, blame)) -> if !EvM.junior(a, j) || h.ho_side == j do a
+          else List.fold_left(others(a, j, h.ho_side), a, fn (b, g) ->
+            let here = !EvB.at_peace(b.rm_bonds, g, h.ho_side) && (List.any(b.rm_army.af_bands, fn q -> q.ab_side == g && hypot(q.ab_mx -. t.tw_x, q.ab_mz -. t.tw_z) < 80.0) || List.any(b.rm_minds, fn c -> c.cr_side == g && hypot(c.cr_x -. t.tw_x, c.cr_z -. t.tw_z) < 80.0))
+            if here do bonds(b, fn s -> EvB.stir(s, j, g, thanks)) else if EvB.allied(b.rm_bonds, j, g) do bonds(b, fn s -> EvB.stir(s, j, g, blame)) else b end end) end
+        _ -> a
+      end)
+  end
+  -- two gods with an ally in common get to know each other
+  pfn introduced(r : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do
+    List.fold_left(r.rm_gods, r, fn (a, o) -> if o.go_small || o.go_out do a else match peers(a, o.go_id) do
+      [p, q] -> if EvB.allied(a.rm_bonds, p, q) || EvB.between(a.rm_bonds, p, q) >= Tuple.second(EvP.in_common()) do a else bonds(a, fn s -> EvB.stir(s, p, q, Tuple.first(EvP.in_common()))) end
+      _ -> a
+    end end)
+  end
+  -- a junior god that thinks ill of one of its allies leaves them all
+  pfn strayed(r : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do
+    List.fold_left(List.filter(r.rm_gods, fn o -> o.go_small && !o.go_out), r, fn (a, o) ->
+      let with_ = EvB.allies(a.rm_bonds, o.go_id)
+      if List.any(with_, fn p -> EvB.between(a.rm_bonds, o.go_id, p) < 0.0) do List.fold_left(with_, a, fn (b, p) -> parted(b, o.go_id, p)) else a end)
+  end
+
+  -- ── Time ─────────────────────────────────────────────────────────────────
+  doc "A step of everything on the road, after the realm's own: travellers walk every other tick, as villagers do, and once a second traders set out, routes that can no longer be are closed, and feelings cool."
+  fn step(r0 : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do
+    let r = if r0.rm_tick % 10 == 7 do daily(r0) else r0 end
+    if r.rm_tick % 2 != 0 || (List.is_empty(r.rm_roads.ky_walkers) && List.is_empty(r.rm_roads.ky_routes)) do r
+    else match EvR.step(r.rm_roads, EvP.pace(), fn p -> match p do (x, z) -> EvW.ease(r.rm_ways, x, z) end, EvM.tick() *. 2.0) do
+      (roads, evs) -> List.fold_left(evs, { r with rm_roads: roads }, fn (a, e) -> match EvR.event_parts(e) do (k, w, _) -> happened(a, k, w) end)
+    end end
+  end
+  pfn happened(r : Leviathan.Realm.Realm, k : Int, w : StrataAccord.Roads.KnWalker) : Leviathan.Realm.Realm do
+    if k == 1 do home(r, w)
+    else match town(r, w.kw_to) do
+      -- the village is gone: nothing to do there
+      None -> { r with rm_roads: EvR.turn_back(r.rm_roads, w.kw_id) }
+      Some(t) ->
+        if k == 0 do (if w.kw_what == 0 do sold(r, w, t) else if t.tw_side == w.kw_side do stays(r, w) else received(r, w, t) end end)
+        else if k == 2 do (if t.tw_side == w.kw_side do stays(r, w) else if float_to_int(w.kw_left) % 10 == 0 do preached(r, w) else r end end)
+        else if k == 3 do stays(preached(r, w), w) else r end end end
+    end end
+  end
+  -- a missionary whose work is done lives on among those they taught
+  pfn stays(r : Leviathan.Realm.Realm, w : StrataAccord.Roads.KnWalker) : Leviathan.Realm.Realm do { r with rm_roads: EvR.leave(r.rm_roads, w.kw_id), rm_towns: StrataTowns.arrival(r.rm_towns, w.kw_to, w.kw_age) } end
+  -- a trader at the far end: the goods change hands, and the talk begins
+  pfn sold(r : Leviathan.Realm.Realm, w : StrataAccord.Roads.KnWalker, t : StrataTowns.TwTown) : Leviathan.Realm.Realm do
+    let r1 = talked(welcome(EvM.felt(unloaded(r, t.tw_id, w.kw_load), 8, w.kw_side, t.tw_id), w.kw_side, t.tw_side, 3.0), w.kw_from, t.tw_id)
+    match (town(r1, w.kw_from), town(r1, t.tw_id)) do
+      (Some(a), Some(b)) -> match loaded(r1, b, a) do (r2, load) -> { r2 with rm_roads: EvR.turn_back(EvR.with_walker(r2.rm_roads, w.kw_id, fn o -> { o with kw_load: load }), w.kw_id) } end
+      _ -> { r1 with rm_roads: EvR.turn_back(EvR.with_walker(r1.rm_roads, w.kw_id, fn o -> { o with kw_load: (0, 0.0) }), w.kw_id) }
+    end
+  end
+  -- home again, with goods and with talk of the other god
+  pfn home(r : Leviathan.Realm.Realm, w : StrataAccord.Roads.KnWalker) : Leviathan.Realm.Realm do
+    let r1 = { r with rm_roads: EvR.leave(r.rm_roads, w.kw_id) }
+    match town(r1, w.kw_from) do
+      None -> r1
+      Some(t) ->
+        let r2 = unloaded({ r1 with rm_towns: StrataTowns.arrival(r1.rm_towns, t.tw_id, w.kw_age) }, t.tw_id, w.kw_load)
+        -- one turned back on the way out has been nowhere
+        if w.kw_what != 0 || Option.is_none(EvR.route_between(r2.rm_roads, w.kw_from, w.kw_to)) do r2
+        else
+          let r3 = { r2 with rm_roads: EvR.with_route(r2.rm_roads, w.kw_route, fn q -> { q with kr_trips: q.kr_trips + 1, kr_wait: 12.0 }), rm_bonds: EvB.touch(r2.rm_bonds, t.tw_id, EvM.side_of_town(r2, w.kw_to), Tuple.first(EvP.deed(8))) }
+          talked(r3, w.kw_to, w.kw_from)
+        end
+    end
+  end
+  -- once a second
+  pfn daily(r : Leviathan.Realm.Realm) : Leviathan.Realm.Realm do
+    match EvB.step(r.rm_bonds, EvP.drift(), EvP.fond(), 1.0) do (bs, lapsed) ->
+      let r1 = List.fold_left(lapsed, { r with rm_bonds: bs }, fn (a, e) -> match EvB.event_parts(e) do (from, to, what) -> bonds(a, fn s -> EvB.waiting(s, from, to, what, 120.0)) end)
+      let bad = List.filter(r1.rm_roads.ky_routes, fn q -> match (town(r1, q.kr_a), town(r1, q.kr_b)) do
+        (Some(a), Some(b)) -> a.tw_side < 0 || !trading(r1, a, b, true)
+        _ -> true
+      end)
+      let r2 = List.fold_left(bad, r1, fn (a, q) -> news({ a with rm_roads: EvR.close(a.rm_roads, q.kr_id) }, EvM.side_of_town(a, q.kr_a), EvM.side_of_town(a, q.kr_b), "The trade between " ++ EvM.town_name(a, q.kr_a) ++ " and " ++ EvM.town_name(a, q.kr_b) ++ " is over."))
+      -- at most one sets out in a second: to look for a way is the dear part
+      let r3 = pantheon(if EvM.grand(r2) do gathered(strayed(guarded(introduced(EvN.step(r2))))) else EvN.step(r2) end)
+      match EvR.due(r3.rm_roads) do
+        Cons(q, _) -> trader(r3, q)
+        Nil -> r3
+      end
+    end
+  end
+end
