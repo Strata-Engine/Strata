@@ -21,6 +21,7 @@ mod Leviathan.Scene do
   alias Leviathan.Arms as ScW
   alias Leviathan.Rules as ScR
   alias Leviathan.Realm as ScM
+  alias Leviathan.Fray as ScY
 
   -- a rig held: its id and its clips
   type ScRig = { sr_id : Int, sr_clips : List(Int) }
@@ -30,13 +31,13 @@ mod Leviathan.Scene do
   type ScLook = { lk_place : StrataTowns.TwPlace, lk_as : (Int, Int, Int) }
   type ScFx = { fx_p : Strata.Particles.Particles, fx_dust : Int, fx_earth : Int, fx_fire : Int, fx_smoke : Int, fx_light : Int, fx_chips : Int, fx_blood : Int, fx_water : Int, fx_petal : Int, fx_rain : Int, fx_mist : Int, fx_snow : Int, fx_mote : Int }
   type Scene = { sc_anim : Strata.Anim.Anim, sc_rigs : Map(Int, ScRig), sc_figs : Map(Int, ScFig), sc_actors : List(ScActor), sc_looks : Map(Int, ScLook), sc_land : StrataLand.Ground.LdGround,
-                 sc_shapes : List(Strata.Template.Template), sc_fx : ScFx, sc_edits : List((Int, Int, Int, Int)), sc_falls : List((Float, Float, Float)), sc_leaps : List((Float, Float, Float, Float, Float)), sc_shake : Float }
+                 sc_shapes : List(Strata.Template.Template), sc_fx : ScFx, sc_edits : List((Int, Int, Int, Int)), sc_falls : List((Float, Float, Float)), sc_leaps : List((Float, Float, Float, Float, Float)), sc_shake : Float, sc_fray : Leviathan.Fray.FrFray }
 
   pfn lt(a : Int) do fn b -> a < b end
 
   doc "A scene with nothing in it yet, for a land and the shapes of what grows on it."
   fn scene(land : StrataLand.Ground.LdGround, shapes_ : List(Strata.Template.Template), seed : Int) : Scene do
-    { sc_anim: ScA.open(3000), sc_rigs: Map.empty(), sc_figs: Map.empty(), sc_actors: Nil, sc_looks: Map.empty(), sc_land: land, sc_shapes: shapes_, sc_fx: effects(seed), sc_edits: Nil, sc_falls: Nil, sc_leaps: Nil, sc_shake: 0.0 }
+    { sc_anim: ScA.open(3000), sc_rigs: Map.empty(), sc_figs: Map.empty(), sc_actors: Nil, sc_looks: Map.empty(), sc_land: land, sc_shapes: shapes_, sc_fx: effects(seed), sc_edits: Nil, sc_falls: Nil, sc_leaps: Nil, sc_shake: 0.0, sc_fray: ScY.quiet() }
   end
 
   -- ── Effects ──────────────────────────────────────────────────────────────
@@ -150,9 +151,10 @@ mod Leviathan.Scene do
       Some((n, true)) -> ScL.node_cells(s.sc_shapes, r.rm_land, n, true)
       _ -> Nil
     end)
-    let s1 = List.fold_left(shows, { s with sc_land: r.rm_land }, fn (a, w) -> match ScM.shown(w) do (what, k, x, z, rad, sc_to, _) -> if what == 2 do burst(a, k, x, z, rad) else if what == 3 && k == 120 do { a with sc_leaps: Cons((x, z, rad, sc_to, 0.45), a.sc_leaps) } else a end end end)
-    let s2 = { s1 with sc_edits: List.append(s1.sc_edits, List.append(gone, List.append(land, come))), sc_actors: actors(r) }
-    weathered(motes(buildings(s2, r, 5), r), r)
+    let s1 = List.fold_left(shows, { s with sc_land: r.rm_land }, fn (a, w) -> match ScM.shown(w) do (what, k, x, z, rad, sc_to, _) -> if what == 2 do burst(a, k, x, z, rad) else if what == 6 do turned(a, k, x, z, rad) else if what == 3 && k == 120 do { a with sc_leaps: Cons((x, z, rad, sc_to, 0.45), a.sc_leaps) } else a end end end end)
+    let now_ = actors(r)
+    let s2 = { s1 with sc_fray: ScY.stepped(s1.sc_fray, r, shows, fallen(s1.sc_actors, r)), sc_edits: List.append(s1.sc_edits, List.append(gone, List.append(land, come))), sc_actors: now_ }
+    weathered(motes(buildings(dusty(s2, r, shows), r, 5), r), r)
   end
 
   -- the look each building should have; at most [most] are brought up to date, the rest next time
@@ -194,12 +196,54 @@ mod Leviathan.Scene do
   doc "The block edits waiting, and the scene without them."
   fn take_edits(s : Scene) : (Scene, List((Int, Int, Int, Int))) do ({ s with sc_edits: Nil }, s.sc_edits) end
 
+  -- soldiers drawn a step ago who are there no more, with the side their rig is of
+  pfn fallen(was : List(ScActor), r : Leviathan.Realm.Realm) : List((Int, Int, Float, Float, Float, Int)) do
+    let men = fn t -> t.ac_id >= 200000 && t.ac_id < 500000
+    let here = List.fold_left(r.rm_army.af_units, Map.empty(), fn (m, u) -> Map.insert(m, u.au_id, true, lt))
+    List.filter_map(was, fn t -> if !men(t) || Map.contains_key(here, t.ac_id, lt) do None else Some((t.ac_id, t.ac_rig, t.ac_x, t.ac_z, t.ac_yaw, (t.ac_rig - 10000) / 4 % 6 - 1)) end)
+  end
+  -- a turning point, as dust, earth and a shock
+  pfn turned(s : Scene, kind : Int, x : Float, z : Float, weight : Float) : Scene do
+    let y = ScG.y_at(s.sc_land, x, z) +. 0.4
+    let f = s.sc_fx
+    let n = fn k -> float_to_int(int_to_float(k) *. (0.5 +. weight))
+    if kind == 0 do shaken({ s with sc_fx: puffs(puffs(puffs(f, f.fx_dust, x, y, z, 3.5, 1.6, 3.4, n(34), 1.8), f.fx_earth, x, y, z, 2.6, 5.0, 3.5, n(34), 1.2), f.fx_chips, x, y +. 1.0, z, 2.2, 4.5, 3.5, n(24), 1.3) }, 0.3 *. weight)
+    else if kind == 4 do shaken({ s with sc_fx: puffs(puffs(f, f.fx_dust, x, y, z, 4.0, 2.0, 4.0, n(44), 2.0), f.fx_earth, x, y, z, 3.0, 8.0, 5.0, n(60), 1.5) }, 0.45 *. weight)
+    else if kind == 3 do shaken({ s with sc_fx: puffs(f, f.fx_dust, x, y, z, 7.0, 2.0, 5.0, 130, 3.0) }, 0.8)
+    else if kind == 1 || kind == 2 do { s with sc_fx: puffs(f, f.fx_dust, x, y, z, 3.0, 0.8, 1.6, n(16), 1.6) }
+    else s end end end end
+  end
+  -- blows that strike a spark, dust behind those who run, and the smoke of guns: a part of them each step, no more than so many
+  pfn dusty(s : Scene, r : Leviathan.Realm.Realm, shows : List(Leviathan.Realm.RmShow)) : Scene do
+    let picked = List.take(List.filter(r.rm_army.af_units, fn u -> match (u.au_id * 7 + r.rm_tick * 13) % 29 do q ->
+      q == 0 && moved(u.au_x, u.au_z, u.au_was_x, u.au_was_z) > 3.4 || q < 4 && u.au_act == 2 && u.au_foe >= 0 && (ScF.kind_of(r.rm_army, u.au_kind)).ak_shot <= 0.0 end), 40)
+    let f1 = List.fold_left(picked, s.sc_fx, fn (f, u) ->
+      let y = ScG.y_at(s.sc_land, u.au_x, u.au_z)
+      if u.au_act == 2 do
+        let x = u.au_x +. 0.8 *. Math.sin(u.au_yaw)
+        let z = u.au_z +. 0.8 *. Math.cos(u.au_yaw)
+        if u.au_id % 3 == 0 do puffs(f, f.fx_mote, x, y +. 1.3, z, 0.1, 1.5, 2.6, 4, 0.35) else puffs(f, f.fx_dust, x, y +. 0.3, z, 0.4, 0.4, 0.7, 2, 0.9) end
+      else if ScR.mounted(u.au_kind) do puffs(f, f.fx_dust, u.au_x, y +. 0.3, u.au_z, 0.6, 0.8, 0.9, 5, 1.7) else puffs(f, f.fx_dust, u.au_x, y +. 0.2, u.au_z, 0.3, 0.4, 0.5, 2, 1.1) end end)
+    let f2 = List.fold_left(List.take(List.filter_map(shows, fn w -> match ScM.shown(w) do
+      (3, k, x, z, tx, tz, _) -> if List.member([6, 7, 23, 29], k) do Some((k, x, z, Math.atan2(tx -. x, tz -. z))) else None end
+      _ -> None
+    end), 24), f1, fn (f, e) -> match e do (k, x, z, yaw) ->
+      let out = if k == 7 do 2.4 else 1.2 end
+      let y = ScG.y_at(s.sc_land, x, z) +. 1.4
+      let px = x +. out *. Math.sin(yaw)
+      let pz = z +. out *. Math.cos(yaw)
+      puffs(puffs(f, f.fx_dust, px, y, pz, 0.35, 0.5, 0.9, if k == 7 do 16 else 5 end, 2.8), f.fx_fire, px, y, pz, 0.15, 0.4, 1.0, if k == 7 do 12 else 3 end, 0.2) end)
+    { s with sc_fx: f2 }
+  end
+
   -- ── Figures ──────────────────────────────────────────────────────────────
   pfn moved(x : Float, z : Float, a : Float, b : Float) : Float do Math.sqrt((x -. a) *. (x -. a) +. (z -. b) *. (z -. b)) /. ScM.tick() end
   doc "Everyone there is to draw."
   fn actors(r : Leviathan.Realm.Realm) : List(ScActor) do
     let people = List.flat_map(r.rm_towns.ts_towns, fn t -> List.map(List.filter(t.tw_people, fn p -> !StrataTowns.Held.held(p)), fn p -> person(ScM.people_of(r, t.tw_id), t.tw_side, p)))
-    let soldiers = List.map(r.rm_army.af_units, fn u -> soldier(r, u))
+    -- an enemy's regiment in hiding is not drawn until it shows itself
+    let hid = List.filter_map(r.rm_army.af_bands, fn b -> if ScF.unseen(r.rm_army, b, 0) do Some(b.ab_id) else None end)
+    let soldiers = List.map(if List.is_empty(hid) do r.rm_army.af_units else List.filter(r.rm_army.af_units, fn u -> !List.member(hid, u.au_band)) end, fn u -> soldier(r, u))
     let signs = List.filter_map(r.rm_towns.ts_towns, fn t -> if t.tw_side < 0 do None else Some({ ac_id: 5000000 + t.tw_id, ac_rig: 2000 + ScM.sign_of(r, t.tw_side) * 8 + t.tw_side, ac_x: t.tw_x, ac_z: t.tw_z, ac_was_x: t.tw_x, ac_was_z: t.tw_z, ac_yaw: 0.0, ac_clip: 0, ac_rate: 1.0 }) end)
     List.append(signs, List.append(List.map(r.rm_minds, fn c -> beast(c)), List.append(soldiers, people)))
   end
@@ -213,8 +257,10 @@ mod Leviathan.Scene do
   end
   pfn soldier(r : Leviathan.Realm.Realm, u : StrataArmy.Field.ArUnit) : ScActor do
     let v = moved(u.au_x, u.au_z, u.au_was_x, u.au_was_z)
-    let clip = if v > 0.15 do 1 else if u.au_act == 2 do 2 else 0 end end
-    let rate = if clip == 1 do v /. ScW.stride(u.au_kind) else if clip == 2 do (if ScR.wheeled(u.au_kind) do 5.0 else 1.2 end) /. (ScF.kind_of(r.rm_army, u.au_kind) |> every()) else 1.0 end end
+    let k = ScF.kind_of(r.rm_army, u.au_kind)
+    -- men hand to hand are jostled, and still strike; they strike more often than they hit
+    let clip = if v > (if u.au_act == 2 do 1.6 else 0.15 end) do 1 else if u.au_act == 2 do 2 else 0 end end
+    let rate = if clip == 1 do v /. ScW.stride(u.au_kind) else if clip == 2 do (if ScR.wheeled(u.au_kind) do 5.0 /. every(k) else if k.ak_shot > 0.0 do 1.2 /. every(k) else 1.15 +. 0.1 *. int_to_float(u.au_id % 5) end end) else 1.0 end end
     { ac_id: u.au_id, ac_rig: folk_rig(ScM.people_of(r, u.au_home), u.au_kind, u.au_side, u.au_id), ac_x: u.au_x, ac_z: u.au_z, ac_was_x: u.au_was_x, ac_was_z: u.au_was_z, ac_yaw: u.au_yaw, ac_clip: clip, ac_rate: rate }
   end
   pfn every(k : StrataArmy.Kind.ArKind) : Float do Math.max_float(0.2, k.ak_every) end
@@ -269,27 +315,41 @@ mod Leviathan.Scene do
 
   doc "Move every figure to where it is [part] (0 to 1) of the way through the step, and let [dt] seconds pass for the figures, the sparks and the shaking."
   fn frame(s0 : Scene, r0 : Strata.Render.Render needs c, part : Float, dt : Float) : ((Scene, Strata.Render.Render) needs c) do
-    match List.fold_left(s0.sc_actors, (s0, r0, Map.empty()), fn (acc, t) -> match acc do (s, r, out) -> one(s, r, out, t, part, dt) end) do
+    let down = List.map(s0.sc_fray.fr_falls, fn b -> resting(b))
+    let everyone = List.append(down, s0.sc_actors)
+    match List.fold_left(everyone, (s0, r0, Map.empty()), fn (acc, t) -> match acc do (s, r, out) -> one(s, r, out, t, part, dt) end) do
       (s, r, figs) ->
-        let a = if Map.size(figs) == Map.size(s.sc_figs) && Map.size(figs) == List.length(s.sc_actors) && !changed(s, figs) do s.sc_anim
+        let a = if Map.size(figs) == Map.size(s.sc_figs) && Map.size(figs) == List.length(everyone) && !changed(s, figs) do s.sc_anim
           else Map.fold(s.sc_figs, s.sc_anim, fn (w, k, f) -> if Map.contains_key(figs, k, lt) do w else ScA.remove(w, f.fg_f) end) end
         let f = s.sc_fx
-        ({ s with sc_anim: ScA.update(a, dt), sc_figs: figs, sc_fx: { f with fx_p: Strata.Render.particles(ScP.step(f.fx_p, dt)) }, sc_shake: Math.max_float(0.0, s.sc_shake -. dt *. 1.5),
+        ({ s with sc_anim: ScA.update(a, dt), sc_figs: figs, sc_fray: ScY.passed(s.sc_fray, dt), sc_fx: { f with fx_p: Strata.Render.particles(ScP.step(f.fx_p, dt)) }, sc_shake: Math.max_float(0.0, s.sc_shake -. dt *. 1.5),
             sc_leaps: List.filter_map(s.sc_leaps, fn w -> match w do (a, b, c, d, left) -> if left -. dt <= 0.0 do None else Some((a, b, c, d, left -. dt)) end end),
             sc_falls: List.filter_map(s.sc_falls, fn w -> match w do (x, z, left) -> if left -. dt <= 0.0 || (left > 9.0 && left -. dt <= 10.0) do None else Some((x, z, left -. dt)) end end) }, r)
     end
   end
+  -- one who has fallen is a figure still, under another id; where he lies is told by the fray when he is put there
+  pfn resting(b : Leviathan.Fray.FrFall) : ScActor do { ac_id: 6000000 + b.fl_id, ac_rig: b.fl_rig, ac_x: b.fl_x, ac_z: b.fl_z, ac_was_x: b.fl_x, ac_was_z: b.fl_z, ac_yaw: b.fl_yaw, ac_clip: 0, ac_rate: 1.0 } end
+  -- where a figure is, off the ground and leaning, if it was thrown or has fallen: (x, y, z, lean)
+  pfn leant(s : Scene, t : ScActor, x : Float, y : Float, z : Float) : (Float, Float, Float, Float) do
+    if t.ac_id >= 6000000 do match List.find(s.sc_fray.fr_falls, fn b -> b.fl_id + 6000000 == t.ac_id) do
+      Some(b) -> match ScY.lying(b) do (fx, h, fz, lean) -> (fx, ScG.y_at(s.sc_land, fx, fz) +. h, fz, lean) end
+      None -> (x, y, z, 1.5)
+    end
+    else if t.ac_id >= 200000 && t.ac_id < 500000 && Map.size(s.sc_fray.fr_hops) > 0 do match ScY.thrown(s.sc_fray, t.ac_id) do (h, lean) -> (x, y +. h, z, lean) end
+    else (x, y, z, 0.0) end end
+  end
   pfn changed(s : Scene, figs : Map(Int, ScFig)) : Bool do Map.fold(s.sc_figs, false, fn (b, k, _) -> if b do true else !Map.contains_key(figs, k, lt) end) end
   pfn one(s : Scene, r : Strata.Render.Render, out : Map(Int, ScFig), t : ScActor, part : Float, dt : Float) : (Scene, Strata.Render.Render, Map(Int, ScFig)) do
-    let x = t.ac_was_x +. (t.ac_x -. t.ac_was_x) *. part
-    let z = t.ac_was_z +. (t.ac_z -. t.ac_was_z) *. part
+    let x0 = t.ac_was_x +. (t.ac_x -. t.ac_was_x) *. part
+    let z0 = t.ac_was_z +. (t.ac_z -. t.ac_was_z) *. part
     -- a leviathan out of its depth floats
-    let y = if t.ac_id >= 900000 && t.ac_id < 1000000 do Math.max_float(ScG.y_at(s.sc_land, x, z), ScG.sea_y(s.sc_land) -. 3.0) else ScG.y_at(s.sc_land, x, z) end
+    let y0 = if t.ac_id >= 900000 && t.ac_id < 1000000 do Math.max_float(ScG.y_at(s.sc_land, x0, z0), ScG.sea_y(s.sc_land) -. 3.0) else ScG.y_at(s.sc_land, x0, z0) end
+    let (x, y, z, lean) = leant(s, t, x0, y0, z0)
     match Map.get(s.sc_figs, t.ac_id, lt) do
       Some(f) ->
         if f.fg_rig == t.ac_rig do
           let yaw = f.fg_yaw +. wrap(t.ac_yaw -. f.fg_yaw) *. Math.min_float(1.0, dt *. 9.0)
-          let a1 = ScA.place(s.sc_anim, f.fg_f, x, y, z, turn(yaw))
+          let a1 = ScA.place(s.sc_anim, f.fg_f, x, y, z, if lean > 0.0 do ScQ.mul(turn(yaw), ScQ.from_axis_angle(1.0, 0.0, 0.0, 0.0 -. lean)) else turn(yaw) end)
           let again = f.fg_clip != t.ac_clip || Math.abs(f.fg_rate -. t.ac_rate) > 0.03 *. f.fg_rate +. 0.01
           let a2 = if !again do a1
             else if f.fg_clip == t.ac_clip do ScA.set_rate(a1, f.fg_f, 0, t.ac_rate, 0.2)
@@ -403,8 +463,8 @@ mod Leviathan.Scene do
   pfn shot(s : Scene, h : StrataArmy.Field.ArShot, part : Float) : List(Strata.Overlay.Item) do
     let k = h.as_kind
     -- stones, balls and bombs
-    let big = k == 5 || k == 7 || k == 21
-    let arc = if k == 5 || k == 21 do 0.35 else if k == 1 || k == 14 || k == 15 do 0.16 else 0.02 end end
+    let big = k == 5 || k == 7 || k == 21 || k == 27
+    let arc = if k == 5 || k == 21 || k == 27 do 0.35 else if k == 1 || k == 14 || k == 15 || k == 22 do 0.2 else 0.02 end end
     let far = Math.sqrt((h.as_x1 -. h.as_x0) *. (h.as_x1 -. h.as_x0) +. (h.as_z1 -. h.as_z0) *. (h.as_z1 -. h.as_z0))
     let y0 = ScG.y_at(s.sc_land, h.as_x0, h.as_z0) +. 1.5
     let y1 = ScG.y_at(s.sc_land, h.as_x1, h.as_z1) +. 1.0

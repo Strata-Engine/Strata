@@ -1,0 +1,193 @@
+-- Fray — what a battle leaves to be seen: men thrown back by a charge or
+-- falling, arrows, shields and banners lying where they fell, earth that is
+-- trampled and scorched, and the standards carried in the ranks.
+--
+-- Nothing here changes the war. All of it is kept by the scene, goes away in
+-- time, and has a fixed most, so that a long battle costs no more to draw
+-- than a short one.
+mod Leviathan.Fray do
+
+  alias Strata.Overlay as FrO
+  alias StrataArmy.Field as FrA
+  alias StrataLand.Ground as FrG
+  alias Leviathan.Realm as FrM
+  alias Leviathan.Rules as FrR
+
+  -- one who has fallen: his figure, where it stood and which way, how far it is thrown, how high, and how long ago
+  type FrFall = { fl_id : Int, fl_rig : Int, fl_x : Float, fl_z : Float, fl_yaw : Float, fl_dx : Float, fl_dz : Float, fl_up : Float, fl_t : Float }
+  -- a thing on the ground: 0 an arrow or a javelin, 1 a shield, 2 a fallen banner, 3 trampled earth, 4 scorched earth, 5 a spear; how wide it is, and the seconds left
+  type FrThing = { fi_what : Int, fi_x : Float, fi_z : Float, fi_yaw : Float, fi_side : Int, fi_wide : Float, fi_left : Float }
+  -- a fight of the player's: whether one is on, his fallen and theirs, regiments broken on each side, seconds since the last blow, and how long it has lasted
+  type FrToll = { to_on : Bool, to_ours : Int, to_theirs : Int, to_broke : Int, to_beat : Int, to_still : Float, to_long : Float }
+  type FrFray = { fr_falls : List(FrFall), fr_things : List(FrThing), fr_hops : Map(Int, Float), fr_toll : FrToll }
+
+  pfn lt(a : Int) do fn b -> a < b end
+  doc "Nothing yet."
+  fn quiet() : FrFray do { fr_falls: Nil, fr_things: Nil, fr_hops: Map.empty(), fr_toll: no_toll() } end
+  pfn no_toll() : FrToll do { to_on: false, to_ours: 0, to_theirs: 0, to_broke: 0, to_beat: 0, to_still: 99.0, to_long: 0.0 } end
+  doc "The most of each that is kept: the fallen, and things on the ground."
+  fn most() : (Int, Int) do (90, 320) end
+  doc "How long one who falls is there to be seen, in seconds."
+  fn lies() : Float do 9.0 end
+
+  pfn roll(a : Int, b : Int) : Float do Strata.Seed.unit(Strata.Seed.cell(7919, a, b, 3, 0)) end
+  pfn thing(what : Int, x : Float, z : Float, yaw : Float, side : Int, wide : Float, left : Float) : FrThing do
+    { fi_what: what, fi_x: x, fi_z: z, fi_yaw: yaw, fi_side: side, fi_wide: wide, fi_left: left }
+  end
+  pfn fall(id : Int, rig : Int, x : Float, z : Float, yaw : Float, hard : Float) : FrFall do
+    let a = yaw +. 3.1415927 +. (roll(id, 1) -. 0.5) *. 1.2
+    let far = (0.5 +. 0.7 *. roll(id, 2)) *. (1.0 +. hard *. 3.5)
+    { fl_id: id, fl_rig: rig, fl_x: x, fl_z: z, fl_yaw: yaw, fl_dx: Math.sin(a) *. far, fl_dz: Math.cos(a) *. far, fl_up: 0.15 +. hard *. 2.2, fl_t: 0.0 }
+  end
+  pfn hypot(a : Float, b : Float) : Float do Math.sqrt(a *. a +. b *. b) end
+
+  doc "After a step: [gone] are the soldiers' figures no longer there, as (id, rig, x, z, yaw, side). Those near something great are flung."
+  fn stepped(f : FrFray, r : Leviathan.Realm.Realm, shows : List(Leviathan.Realm.RmShow), gone : List((Int, Int, Float, Float, Float, Int))) : FrFray do
+    -- what throws men about: bursts, a charge going home, a leviathan among them
+    let blows = List.filter_map(shows, fn s -> match FrM.shown(s) do
+      (2, k, x, z, rad, _, _) -> if k == 3 do Some((x, z, 4.0, 1.0)) else if k == 5 || k == 27 do Some((x, z, 9.0, 1.6)) else if k == 7 do Some((x, z, 5.0, 1.2)) else None end end end
+      (6, k, x, z, w, _, _) -> if k == 0 do Some((x, z, 5.0, 0.5 +. 0.5 *. w)) else if k == 4 do Some((x, z, 7.0, 1.5)) else None end end
+      _ -> None
+    end)
+    let hard = fn (x, z) -> List.fold_left(blows, 0.0, fn (m, b) -> match b do (bx, bz, rad, h) -> if hypot(bx -. x, bz -. z) < rad do Math.max_float(m, h) else m end end)
+    let falls = List.map(gone, fn g -> match g do (id, rig, x, z, yaw, _) -> fall(id, rig, x, z, yaw, hard(x, z)) end)
+    let dropped = List.flat_map(gone, fn g -> match g do (id, _, x, z, yaw, side) ->
+      let q = roll(id, 5)
+      if q < 0.45 do [thing(1, x +. roll(id, 6) -. 0.5, z +. roll(id, 7) -. 0.5, yaw +. q *. 9.0, side, 0.42, 150.0)] else if q < 0.75 do [thing(5, x, z, yaw +. q *. 11.0, side, 1.0, 150.0)] else Nil end end end)
+    let dt = FrM.tick()
+    -- arrows that come down now
+    let arrows = List.filter_map(r.rm_army.af_shots, fn h -> if h.as_t +. dt < h.as_time || !List.member([1, 8, 12, 14, 15, 19, 24], h.as_kind) || roll(h.as_from, r.rm_tick) > 0.5 do None
+      else Some(thing(0, h.as_x1 +. 2.4 *. (roll(h.as_from, 11 + r.rm_tick) -. 0.5), h.as_z1 +. 2.4 *. (roll(h.as_from, 12 + r.rm_tick) -. 0.5), Math.atan2(h.as_x1 -. h.as_x0, h.as_z1 -. h.as_z0), h.as_side, 1.0, 110.0)) end)
+    let marks = List.filter_map(shows, fn s -> match FrM.shown(s) do
+      (2, k, x, z, _, _, _) -> if k == 3 || k == 5 || k == 27 do Some(thing(4, x, z, roll(r.rm_tick, 31) *. 6.0, -1, if k == 3 do 1.6 else 3.4 end, 240.0)) else None end
+      -- a regiment's banner falls where it breaks
+      (6, 1, x, z, _, _, _) -> Some(thing(2, x, z, roll(r.rm_tick, 33) *. 6.0, broke_at(r, x, z), 1.0, 200.0))
+      (6, 0, x, z, _, _, _) -> Some(thing(3, x, z, roll(r.rm_tick, 35) *. 6.0, -1, 2.6, 240.0))
+      _ -> None
+    end)
+    -- the ground where regiments are locked together is trampled, a patch each few seconds
+    let trod = if r.rm_tick % 30 != 0 do Nil else List.filter_map(r.rm_army.af_bands, fn b -> if b.ab_busy * 3 < b.ab_men || (FrA.kind_of(r.rm_army, b.ab_kind)).ak_shot > 0.0 do None
+      else Some(thing(3, b.ab_mx +. 5.0 *. (roll(b.ab_id, r.rm_tick) -. 0.5), b.ab_mz +. 5.0 *. (roll(b.ab_id, r.rm_tick + 1) -. 0.5), roll(b.ab_id, r.rm_tick + 2) *. 6.0, -1, 1.4 +. roll(b.ab_id, r.rm_tick + 3) *. 1.4, 200.0)) end) end
+    -- men knocked back go up in the air a little
+    let hops = List.fold_left(r.rm_army.af_units, f.fr_hops, fn (m, u) ->
+      if (u.au_x -. u.au_was_x) *. Math.sin(u.au_yaw) +. (u.au_z -. u.au_was_z) *. Math.cos(u.au_yaw) < -0.55 && !Map.contains_key(m, u.au_id, lt) do Map.insert(m, u.au_id, 0.0, lt) else m end)
+    let (bodies, things) = most()
+    { fr_falls: List.take(List.append(falls, f.fr_falls), bodies), fr_things: List.take(List.append(marks, List.append(dropped, List.append(arrows, List.append(trod, f.fr_things)))), things), fr_hops: hops, fr_toll: counted(f.fr_toll, r, shows, gone) }
+  end
+  -- what the step did to the player's fight: it is over when nobody of his has struck for ten seconds
+  pfn counted(t0 : FrToll, r : Leviathan.Realm.Realm, shows : List(Leviathan.Realm.RmShow), gone : List((Int, Int, Float, Float, Float, Int))) : FrToll do
+    let busy = List.any(r.rm_army.af_bands, fn b -> b.ab_side == 0 && b.ab_busy > 1)
+    let t = if busy && t0.to_still > 10.0 do { no_toll() with to_on: true } else t0 end
+    if !t.to_on do t
+    else
+      let mine = List.filter(r.rm_army.af_bands, fn b -> b.ab_side == 0)
+      let by_ = fn (x, z) -> List.any(mine, fn b -> hypot(b.ab_mx -. x, b.ab_mz -. z) < 50.0)
+      let add = List.fold_left(gone, t, fn (a, g) -> match g do (_, _, x, z, _, side) -> if side == 0 do { a with to_ours: a.to_ours + 1 } else if by_(x, z) do { a with to_theirs: a.to_theirs + 1 } else a end end end)
+      let more = List.fold_left(shows, add, fn (a, s) -> match FrM.shown(s) do
+        (6, 1, x, z, _, _, _) -> match broke_at(r, x, z) do side -> if side == 0 do { a with to_broke: a.to_broke + 1 } else if side > 0 && by_(x, z) do { a with to_beat: a.to_beat + 1 } else a end end end
+        _ -> a
+      end)
+      { more with to_still: if busy do 0.0 else more.to_still +. FrM.tick() end, to_long: if busy do more.to_long +. more.to_still +. FrM.tick() else more.to_long end }
+    end
+  end
+  doc "What is told of the player's last fight, for some seconds after it: how it went, and the count. Nothing of a scuffle."
+  fn told(f : FrFray) : List(String) do
+    let t = f.fr_toll
+    if !t.to_on || t.to_still < 10.0 || t.to_still > 22.0 || t.to_ours + t.to_theirs < 8 do Nil
+    else
+      let of_ = fn (n, one_, many_) -> int_to_string(n) ++ " " ++ (if n == 1 do one_ else many_ end)
+      let long = float_to_int(t.to_long)
+      let head_ = if t.to_theirs > t.to_ours * 2 && t.to_beat >= t.to_broke do "A great victory" else if t.to_beat > t.to_broke || t.to_beat == t.to_broke && t.to_theirs > t.to_ours do "The field is yours" else if t.to_ours > t.to_theirs * 2 do "A bitter defeat" else if t.to_broke > t.to_beat do "You were driven off" else "Neither side won" end end end end
+      [head_, "You lost " ++ of_(t.to_ours, "soldier", "soldiers") ++ ", and " ++ of_(t.to_broke, "regiment", "regiments") ++ " broke",
+       "They lost " ++ of_(t.to_theirs, "soldier", "soldiers") ++ ", and " ++ of_(t.to_beat, "regiment", "regiments") ++ " broke",
+       "It took " ++ (if long >= 60 do of_(long / 60, "minute", "minutes") ++ " and " else "" end) ++ of_(long % 60, "second", "seconds")]
+    end
+  end
+  pfn broke_at(r : Leviathan.Realm.Realm, x : Float, z : Float) : Int do
+    List.fold_left(r.rm_army.af_bands, (-1, 30.0), fn (m, b) -> match (m, hypot(b.ab_mx -. x, b.ab_mz -. z)) do ((_, d), e) -> if FrA.broken(b) && e < d do (b.ab_side, e) else m end end) |> Tuple.first
+  end
+
+  doc "[dt] seconds on."
+  fn passed(f : FrFray, dt : Float) : FrFray do
+    { fr_falls: List.filter_map(f.fr_falls, fn b -> if b.fl_t +. dt > lies() do None else Some({ b with fl_t: b.fl_t +. dt }) end),
+      fr_things: List.filter_map(f.fr_things, fn t -> if t.fi_left <= dt do None else Some({ t with fi_left: t.fi_left -. dt }) end),
+      fr_hops: Map.fold(f.fr_hops, Map.empty(), fn (m, k, t) -> if t +. dt > 0.7 do m else Map.insert(m, k, t +. dt, lt) end), fr_toll: f.fr_toll }
+  end
+
+  doc "How high a soldier is off the ground and how far he leans back, in radians, if a charge has thrown him."
+  fn thrown(f : FrFray, id : Int) : (Float, Float) do
+    match Map.get(f.fr_hops, id, lt) do
+      None -> (0.0, 0.0)
+      Some(t) -> match Math.sin(3.1415927 *. Math.min_float(1.0, t /. 0.7)) do q -> (0.9 *. q, 0.75 *. q) end
+    end
+  end
+  doc "Where one who has fallen is now: (x, height over the ground, z, how far he leans back). He goes over in half a second, lies, and sinks away at the end."
+  fn lying(b : FrFall) : (Float, Float, Float, Float) do
+    let q = Math.min_float(1.0, b.fl_t /. (0.45 +. 0.15 *. b.fl_up))
+    let up = b.fl_up *. 4.0 *. q *. (1.0 -. q)
+    let sunk = Math.max_float(0.0, b.fl_t -. (lies() -. 1.5)) *. 0.5
+    (b.fl_x +. b.fl_dx *. q, up +. 0.18 *. q -. sunk, b.fl_z +. b.fl_dz *. q, 1.5 *. q *. q)
+  end
+
+  -- ── What is drawn ────────────────────────────────────────────────────────
+  pfn cloth(side : Int, k : Float) : (Float, Float, Float, Float) do match FrR.colour(side) do (a, b, c) -> (a *. k, b *. k, c *. k, 1.0) end end
+  pfn up(g : StrataLand.Ground.LdGround, x : Float, z : Float) : Float do Math.max_float(FrG.y_at(g, x, z), FrG.sea_y(g)) end
+  -- a flat patch that follows the ground at its corners
+  pfn flat(g : StrataLand.Ground.LdGround, x : Float, z : Float, yaw : Float, a : Float, b : Float, lift : Float, c : (Float, Float, Float, Float)) : Strata.Overlay.Item do
+    let at = fn (p, q) ->
+      let px = x +. p *. Math.cos(yaw) +. q *. Math.sin(yaw)
+      let pz = z -. p *. Math.sin(yaw) +. q *. Math.cos(yaw)
+      (px, up(g, px, pz) +. lift, pz)
+    FrO.quad([at(0.0 -. a, 0.0 -. b), at(a, 0.0 -. b), at(a, b), at(0.0 -. a, b)], c, false)
+  end
+  pfn drawn(g : StrataLand.Ground.LdGround, t : FrThing) : List(Strata.Overlay.Item) do
+    let x = t.fi_x
+    let z = t.fi_z
+    let y = up(g, x, z)
+    let s = Math.sin(t.fi_yaw)
+    let c = Math.cos(t.fi_yaw)
+    -- it fades over its last seconds
+    let a = Math.min_float(1.0, t.fi_left *. 0.12)
+    let k = t.fi_what
+    if k == 0 do [FrO.line((x +. s *. 0.25, y -. 0.1, z +. c *. 0.25), (x -. s *. 0.45, y +. 0.75, z -. c *. 0.45), 0.055, (0.42, 0.3, 0.16, a), false), FrO.line((x -. s *. 0.34, y +. 0.58, z -. c *. 0.34), (x -. s *. 0.45, y +. 0.75, z -. c *. 0.45), 0.13, (0.9, 0.88, 0.8, a), false)]
+    else if k == 1 do
+      let hue = match cloth(t.fi_side, 0.55) do (p, q, v, _) -> (p, q, v, a) end
+      [flat(g, x, z, t.fi_yaw, t.fi_wide, t.fi_wide *. 1.25, 0.1, (0.2, 0.13, 0.07, a)), flat(g, x, z, t.fi_yaw, t.fi_wide *. 0.8, t.fi_wide, 0.13, hue), flat(g, x, z, t.fi_yaw, 0.12, 0.12, 0.16, (0.6, 0.58, 0.5, a))]
+    else if k == 2 do
+      let hue = match cloth(t.fi_side, 0.8) do (p, q, v, _) -> (p, q, v, a) end
+      [FrO.line((x -. s *. 2.0, y +. 0.12, z -. c *. 2.0), (x +. s *. 2.0, y +. 0.3, z +. c *. 2.0), 0.1, (0.25, 0.16, 0.08, a), false), flat(g, x +. s *. 1.2 +. c *. 0.7, z +. c *. 1.2 -. s *. 0.7, t.fi_yaw, 0.75, 0.8, 0.14, hue)]
+    else if k == 5 do [FrO.line((x -. s *. 1.1, y +. 0.08, z -. c *. 1.1), (x +. s *. 1.1, y +. 0.1, z +. c *. 1.1), 0.07, (0.36, 0.25, 0.13, a), false)]
+    else
+      let hue = if k == 4 do (0.03, 0.025, 0.02, 0.62 *. a) else (0.16, 0.11, 0.06, 0.5 *. a) end
+      [flat(g, x, z, t.fi_yaw, t.fi_wide, t.fi_wide *. 0.6, 0.06, hue), flat(g, x, z, t.fi_yaw, t.fi_wide *. 0.6, t.fi_wide, 0.07, hue)] end end end end
+  end
+  -- a tall standard in the front rank, its cloth streaming, for each regiment that still stands
+  pfn standard(r : Leviathan.Realm.Realm, b : StrataArmy.Field.ArBand, u : StrataArmy.Field.ArUnit, part : Float) : List(Strata.Overlay.Item) do
+    let x = u.au_was_x +. (u.au_x -. u.au_was_x) *. part
+    let z = u.au_was_z +. (u.au_z -. u.au_was_z) *. part
+    let y = up(r.rm_land, x, z)
+    let tall = if FrR.mounted(b.ab_kind) do 5.4 else 4.6 end
+    let t = r.rm_time +. part *. FrM.tick()
+    let way = b.ab_yaw +. 1.9 +. 0.25 *. Math.sin(t *. 1.3 +. int_to_float(b.ab_id))
+    let at = fn (out, h) -> match 0.16 *. out *. Math.sin(t *. 5.0 -. out *. 3.0 +. int_to_float(b.ab_id)) do w -> (x +. Math.sin(way) *. out +. Math.cos(way) *. w, y +. h, z +. Math.cos(way) *. out -. Math.sin(way) *. w) end
+    let hue = cloth(b.ab_side, 0.95)
+    let dark = cloth(b.ab_side, 0.5)
+    let strip = fn (i, c) -> match int_to_float(i) *. 0.5 do o -> FrO.quad([at(o, tall -. 1.15 +. 0.12 *. o), at(o +. 0.5, tall -. 1.15 +. 0.12 *. (o +. 0.5)), at(o +. 0.5, tall -. 0.1 -. 0.12 *. (o +. 0.5)), at(o, tall -. 0.1 -. 0.12 *. o)], c, false) end
+    [FrO.line((x, y +. 0.6, z), (x, y +. tall +. 0.25, z), 0.09, (0.3, 0.2, 0.1, 1.0), false), FrO.line((x, y +. tall +. 0.2, z), (x, y +. tall +. 0.55, z), 0.2, (0.95, 0.75, 0.3, 1.0), false), strip(0, hue), strip(1, dark), strip(2, hue)]
+  end
+  doc "What lies about, and the standards, [part] of the way through the step, within [far] metres of (x, z)."
+  fn items(f : FrFray, r : Leviathan.Realm.Realm, part : Float, x : Float, z : Float, far : Float) : List(Strata.Overlay.Item) do
+    let near = fn (a, b) -> Math.abs(a -. x) < far && Math.abs(b -. z) < far
+    let bearers = carried(r.rm_army.af_bands, r.rm_army.af_units)
+    List.append(List.flat_map(f.fr_things, fn t -> if near(t.fi_x, t.fi_z) do drawn(r.rm_land, t) else Nil end),
+      List.flat_map(bearers, fn p -> match p do (b, u) -> if near(u.au_x, u.au_z) do standard(r, b, u, part) else Nil end end))
+  end
+  -- the one who carries it: whoever is in the middle of the front rank. The men come in the order of their regiments
+  pfn carried(bands : List(StrataArmy.Field.ArBand), us : List(StrataArmy.Field.ArUnit)) : List((StrataArmy.Field.ArBand, StrataArmy.Field.ArUnit)) do
+    let who = List.fold_left(us, Map.empty(), fn (m, u) -> match Map.get(m, u.au_band, lt) do
+      None -> Map.insert(m, u.au_band, u, lt)
+      Some(o) -> if u.au_slot == 3 || u.au_slot < o.au_slot && o.au_slot != 3 do Map.insert(m, u.au_band, u, lt) else m end
+    end)
+    List.filter_map(bands, fn b -> if b.ab_mood == 3 || b.ab_men < 5 && b.ab_kind != 16 || FrR.wheeled(b.ab_kind) do None else Option.map(Map.get(who, b.ab_id, lt), fn u -> (b, u)) end)
+  end
+end

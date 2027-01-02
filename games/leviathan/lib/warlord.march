@@ -98,43 +98,54 @@ mod Leviathan.Warlord do
       None -> Option.map(List.find(r.rm_minds, fn c -> c.cr_side != g && !WaC.down(c) && near_(c.cr_x, c.cr_z) && c.cr_deed >= 7 && c.cr_deed <= 9), fn c -> (c.cr_x, c.cr_z))
     end
   end
-  doc "What the god has its regiments do now: home first; then whoever meets an enemy fights or goes home; then out, when there are enough, at the weakest village in reach. [keen] is how soon it thinks there are enough."
+  doc "What the god has its regiments do now: those near an enemy at home or met in the open see to it; the others, when there are enough, go at the weakest village in reach. [keen] is how soon it thinks there are enough."
   fn lead(r : Leviathan.Realm.Realm, g : Int, nature : Int, keen : Float) : Leviathan.Realm.Realm do
-    let mine = List.filter(WaA.bands_of(r.rm_army, g), fn b -> !WaA.broken(b))
-    if List.is_empty(mine) do r
-    else match engaged(r, g, nature, mine) do
-      Some(r1) -> r1
-      None ->
-        let free = List.filter(mine, fn b -> WaA.idle(b))
-        -- the longer the war, the less it takes to set out: nobody sits behind walls for ever
-        let late = Math.max_float(0.0, (r.rm_time -. 900.0) /. 600.0)
-        let most = WaM.room(r, g) *. 0.7
-        let enough = Math.min_float(most, (if nature == 0 do 7.0 else 10.0 end) +. int_to_float(r.rm_tick / 3000) *. 1.5) /. (keen *. (1.0 +. 0.5 *. late))
-        if total(free) *. 2.0 < total(mine) || total(mine) < enough do r
-        else match prey(r, g, mine, r.rm_time > 480.0 /. keen, 1.25 +. late) do
-          Some(t) -> assault(r, g, free, t)
-          None -> r
-        end end
-    end end
+    match engaged(joined(r, g), g, nature) do (r1, used) ->
+      let rest = List.filter(standing(r1, g), fn b -> !List.member(used, b.ab_id))
+      let free = List.filter(rest, fn b -> WaA.idle(b))
+      -- the longer the war, the less it takes to set out: nobody sits behind walls for ever
+      let late = Math.max_float(0.0, (r1.rm_time -. 900.0) /. 600.0)
+      let most = WaM.room(r1, g) *. 0.6
+      let enough = Math.min_float(most, (if nature == 0 do 7.0 else 10.0 end) +. int_to_float(r1.rm_tick / 3000) *. 1.5) /. (keen *. (1.0 +. 0.15 *. late))
+      if total(free) *. 2.0 < total(rest) || total(free) < enough do r1
+      else match prey(r1, g, rest, r1.rm_time > 480.0 /. keen, 0.9 +. 0.2 *. Math.min_float(3.0, late)) do
+        Some(t) -> assault(r1, g, free, t)
+        None -> r1
+      end end
+    end
   end
+  pfn standing(r : Leviathan.Realm.Realm, g : Int) : List(StrataArmy.Field.ArBand) do List.filter(WaA.bands_of(r.rm_army, g), fn b -> !WaA.broken(b)) end
   doc "The battles of god [g] seen to, in between: nothing when it has none."
   fn battle(r : Leviathan.Realm.Realm, g : Int, nature : Int) : Leviathan.Realm.Realm do
-    let mine = List.filter(WaA.bands_of(r.rm_army, g), fn b -> !WaA.broken(b))
-    if !List.any(mine, fn b -> b.ab_near < 95.0) do r else Option.unwrap_or(engaged(r, g, nature, mine), r) end
+    if !List.any(standing(r, g), fn b -> b.ab_near < 95.0) do r else Tuple.first(engaged(r, g, nature)) end
   end
-  pfn engaged(r : Leviathan.Realm.Realm, g : Int, nature : Int, mine : List(StrataArmy.Field.ArBand)) : Option(Leviathan.Realm.Realm) do
-    match threat(r, g) do
-      Some((x, z)) -> Some(defend(r, g, nature, mine, x, z))
-      None ->
-        let homes = WaM.towns_of(r, g)
-        met(r, g, nature, List.filter(mine, fn b -> !List.any(homes, fn t -> hypot(b.ab_mx -. t.tw_x, b.ab_mz -. t.tw_z) < 55.0)))
+  -- what is left of two regiments of a kind, with nothing to do and near each other, makes one
+  pfn joined(r : Leviathan.Realm.Realm, g : Int) : Leviathan.Realm.Realm do
+    let small = List.filter(standing(r, g), fn b -> WaA.idle(b) && b.ab_near > 60.0 && b.ab_men * 2 <= (WaA.kind_of(r.rm_army, b.ab_kind)).ak_body)
+    let pair = List.filter_map(small, fn b -> Option.map(List.find(small, fn o -> o.ab_id > b.ab_id && o.ab_kind == b.ab_kind && o.ab_breed == b.ab_breed && hypot(o.ab_mx -. b.ab_mx, o.ab_mz -. b.ab_mz) < 60.0), fn o -> [b.ab_id, o.ab_id]))
+    match pair do
+      Cons(two, _) -> { r with rm_army: WaA.merge(r.rm_army, two) }
+      Nil -> r
     end
+  end
+  -- the realm with its battles seen to, and the regiments in them
+  pfn engaged(r : Leviathan.Realm.Realm, g : Int, nature : Int) : (Leviathan.Realm.Realm, List(Int)) do
+    let mine = standing(r, g)
+    let (r1, used) = match threat(r, g) do
+      None -> (r, Nil)
+      Some((x, z)) ->
+        let close = near(mine, x, z, 110.0)
+        let us = if might(close) < might(near(foes(r, g), x, z, 75.0)) *. 1.2 do near(mine, x, z, 220.0) else close end
+        (defend(r, g, nature, us, x, z), ids(us))
+    end
+    let homes = WaM.towns_of(r1, g)
+    let out = List.filter(mine, fn b -> !List.member(used, b.ab_id) && !List.any(homes, fn t -> hypot(b.ab_mx -. t.tw_x, b.ab_mz -. t.tw_z) < 55.0))
+    match met(r1, g, nature, out) do (r2, more) -> (r2, List.append(more, used)) end
   end
 
   -- at its own gates: out to meet them, or, when they are far too many, round the store
-  pfn defend(r : Leviathan.Realm.Realm, g : Int, nature : Int, mine : List(StrataArmy.Field.ArBand), x : Float, z : Float) : Leviathan.Realm.Realm do
+  pfn defend(r : Leviathan.Realm.Realm, g : Int, nature : Int, us : List(StrataArmy.Field.ArBand), x : Float, z : Float) : Leviathan.Realm.Realm do
     let them = near(foes(r, g), x, z, 75.0)
-    let us = near(mine, x, z, 170.0)
     if List.is_empty(us) do r
     else if List.is_empty(them) do
       let fresh = List.filter(us, fn b -> !WaA.fighting(b) && !(WaA.busy(b) && post_off(b, x, z) < 25.0))
@@ -145,23 +156,27 @@ mod Leviathan.Warlord do
     end
     else fight(r, g, nature, us, them) end end end
   end
-  -- an enemy army met in the open: None when nobody is met
-  pfn met(r : Leviathan.Realm.Realm, g : Int, nature : Int, out : List(StrataArmy.Field.ArBand)) : Option(Leviathan.Realm.Realm) do
-    match out do
-      Nil -> None
-      _ -> match middle(out) do (x, z) ->
-        let us = near(out, x, z, 75.0)
-        let them = near(foes(r, g), x, z, 92.0)
-        let dread = match giant(r, g, x, z, 40.0) do
-          Some(c) -> 2.0 +. 8.0 *. c.cr_size
-          None -> 0.0
+  -- an enemy army met in the open, by the regiment nearest to one and those about it; and who they are
+  pfn met(r : Leviathan.Realm.Realm, g : Int, nature : Int, out : List(StrataArmy.Field.ArBand)) : (Leviathan.Realm.Realm, List(Int)) do
+    match List.fold_left(out, None, fn (m, b) -> match m do
+      None -> Some(b)
+      Some(o) -> if b.ab_near < o.ab_near do Some(b) else m end
+    end) do
+      None -> (r, Nil)
+      Some(first) ->
+        let us = near(out, first.ab_mx, first.ab_mz, 75.0)
+        match middle(us) do (x, z) ->
+          let them = near(foes(r, g), x, z, 92.0)
+          let dread = match giant(r, g, x, z, 40.0) do
+            Some(c) -> 2.0 +. 8.0 *. c.cr_size
+            None -> 0.0
+          end
+          let nerve = List.fold_left(us, 0.0, fn (s, b) -> s +. b.ab_nerve) /. Math.max_float(1.0, int_to_float(List.length(us)))
+          if List.is_empty(them) && dread == 0.0 do (r, Nil)
+          else if (might(them) +. dread > might(us) *. 1.9) || nerve < 45.0 && might(them) +. dread > might(us) do (withdrawn(r, g, us, x, z), ids(us))
+          else if List.is_empty(them) do (r, Nil)
+          else (fight(r, g, nature, us, them), ids(us)) end end end
         end
-        let nerve = List.fold_left(us, 0.0, fn (s, b) -> s +. b.ab_nerve) /. Math.max_float(1.0, int_to_float(List.length(us)))
-        if List.is_empty(them) && dread == 0.0 do None
-        else if (might(them) +. dread > might(us) *. 1.9) || nerve < 45.0 && might(them) +. dread > might(us) do Some(withdrawn(r, g, out, x, z))
-        else if List.is_empty(them) do None
-        else Some(fight(r, g, nature, us, them)) end end end
-      end
     end
   end
   pfn home(r : Leviathan.Realm.Realm, g : Int, x : Float, z : Float) : Option(StrataTowns.TwTown) do
@@ -212,9 +227,13 @@ mod Leviathan.Warlord do
     match us do
       Nil -> None
       Cons(u, _) ->
+        -- the longer the war, the more the strongest dares, and those with one or two villages left are finished off
+        let many = fn side -> if side < 0 do 9 else List.length(WaM.towns_of(r, side)) end
+        let own = many(g)
+        let dare = bold +. (if r.rm_time > 900.0 && List.all(r.rm_gods, fn o -> many(o.go_id) <= own) do 0.5 else 0.0 end)
         let scored = List.filter_map(r.rm_towns.ts_towns, fn t ->
           let guards = total(List.filter(near(r.rm_army.af_bands, t.tw_x, t.tw_z, 60.0), fn o -> o.ab_side == t.tw_side && o.ab_side != g))
-          if t.tw_side == g || t.tw_side == 0 && !war || guards > total(us) *. bold do None else Some((t, hypot(u.ab_mx -. t.tw_x, u.ab_mz -. t.tw_z) +. guards *. 14.0 +. (if t.tw_side < 0 do 30.0 else 0.0 end))) end)
+          if t.tw_side == g || t.tw_side == 0 && !war || guards > total(us) *. dare do None else Some((t, hypot(u.ab_mx -. t.tw_x, u.ab_mz -. t.tw_z) +. guards *. 14.0 +. (if t.tw_side < 0 do 30.0 else if r.rm_time > 900.0 && many(t.tw_side) <= 2 do -60.0 else 0.0 end end))) end)
         Option.map(List.fold_left(scored, None, fn (b, s) -> match (b, s) do
           (None, _) -> Some(s)
           (Some((_, d)), (_, e)) -> if e < d do Some(s) else b end
