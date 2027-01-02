@@ -31,13 +31,17 @@ mod Leviathan.Scene do
   type ScLook = { lk_place : StrataTowns.TwPlace, lk_as : (Int, Int, Int) }
   type ScFx = { fx_p : Strata.Particles.Particles, fx_dust : Int, fx_earth : Int, fx_fire : Int, fx_smoke : Int, fx_light : Int, fx_chips : Int, fx_blood : Int, fx_water : Int, fx_petal : Int, fx_rain : Int, fx_mist : Int, fx_snow : Int, fx_mote : Int, fx_clod : Int, fx_haze : Int, fx_white : Int }
   type Scene = { sc_anim : Strata.Anim.Anim, sc_rigs : Map(Int, ScRig), sc_figs : Map(Int, ScFig), sc_actors : List(ScActor), sc_looks : Map(Int, ScLook), sc_land : StrataLand.Ground.LdGround,
-                 sc_shapes : List(Strata.Template.Template), sc_fx : ScFx, sc_edits : List((Int, Int, Int, Int)), sc_falls : List((Float, Float, Float)), sc_leaps : List((Float, Float, Float, Float, Float)), sc_shake : Float, sc_fray : Leviathan.Fray.FrFray }
+                 sc_shapes : List(Strata.Template.Template), sc_fx : ScFx, sc_edits : List((Int, Int, Int, Int)), sc_falls : List((Float, Float, Float)), sc_leaps : List((Float, Float, Float, Float, Float)), sc_shake : Float, sc_fray : Leviathan.Fray.FrFray, sc_about : List(Leviathan.Garden.GaThing) }
 
   pfn lt(a : Int) do fn b -> a < b end
 
-  doc "A scene with nothing in it yet, for a land and the shapes of what grows on it."
-  fn scene(land : StrataLand.Ground.LdGround, shapes_ : List(Strata.Template.Template), seed : Int) : Scene do
-    { sc_anim: ScA.open(3000), sc_rigs: Map.empty(), sc_figs: Map.empty(), sc_actors: Nil, sc_looks: Map.empty(), sc_land: land, sc_shapes: shapes_, sc_fx: effects(seed), sc_edits: Nil, sc_falls: Nil, sc_leaps: Nil, sc_shake: 0.0, sc_fray: ScY.quiet() }
+  doc "What stands about a realm's land at the start: clear of its villages' middles and its seats of power."
+  fn about(r : Leviathan.Realm.Realm) : List(Leviathan.Garden.GaThing) do
+    Leviathan.Garden.things(r.rm_land, r.rm_nodes, List.append(List.map(r.rm_towns.ts_towns, fn t -> (t.tw_x, t.tw_z, 24.0)), List.map(r.rm_seats, fn s -> (s.se_x, s.se_z, 18.0))))
+  end
+  doc "A scene with nothing in it yet, for a land, the shapes of what grows on it and the things that stand about it."
+  fn scene(land : StrataLand.Ground.LdGround, shapes_ : List(Strata.Template.Template), about : List(Leviathan.Garden.GaThing), seed : Int) : Scene do
+    { sc_anim: ScA.open(3000), sc_rigs: Map.empty(), sc_figs: Map.empty(), sc_actors: Nil, sc_looks: Map.empty(), sc_land: land, sc_shapes: shapes_, sc_fx: effects(seed), sc_edits: Nil, sc_falls: Nil, sc_leaps: Nil, sc_shake: 0.0, sc_fray: ScY.quiet(), sc_about: about }
   end
 
   -- ── Effects ──────────────────────────────────────────────────────────────
@@ -163,16 +167,40 @@ mod Leviathan.Scene do
     end)
     let land = List.flat_map(shows, fn w -> match ScM.shown_land(w) do
       Nil -> Nil
-      cs -> ScG.cells(r.rm_land, cs, fn k -> ScL.surface(k), 2, 1, ScL.sea_block())
+      cs -> ScG.cells(r.rm_land, cs, fn (k, x, y, z) -> ScL.ground(r.rm_land.gd_seed, r.rm_land, k, x, y, z), 2, 1, ScL.sea_block())
     end)
     let come = List.flat_map(shows, fn w -> match ScM.shown_node(w) do
       Some((n, true)) -> ScL.node_cells(s.sc_shapes, r.rm_land, n, true)
       _ -> Nil
     end)
-    let s1 = List.fold_left(shows, { s with sc_land: r.rm_land }, fn (a, w) -> match ScM.shown(w) do (what, k, x, z, rad, sc_to, _) -> if what == 2 do burst(a, k, x, z, rad) else if what == 6 do turned(a, k, x, z, rad) else if what == 3 && k == 120 do { a with sc_leaps: Cons((x, z, rad, sc_to, 0.45), a.sc_leaps) } else a end end end end)
+    let bare = disturbed(s, List.flat_map(shows, fn w -> ScM.shown_land(w)))
+    let s1 = List.fold_left(shows, { s with sc_land: r.rm_land, sc_about: Tuple.first(bare) }, fn (a, w) -> match ScM.shown(w) do (what, k, x, z, rad, sc_to, _) -> if what == 2 do burst(a, k, x, z, rad) else if what == 6 do turned(a, k, x, z, rad) else if what == 3 && k == 120 do { a with sc_leaps: Cons((x, z, rad, sc_to, 0.45), a.sc_leaps) } else a end end end end)
     let now_ = actors(r)
-    let s2 = { s1 with sc_fray: ScY.stepped(s1.sc_fray, r, shows, fallen(s1.sc_actors, r)), sc_edits: List.append(s1.sc_edits, List.append(gone, List.append(land, come))), sc_actors: now_ }
+    let s2 = { s1 with sc_fray: ScY.stepped(s1.sc_fray, r, shows, fallen(s1.sc_actors, r)), sc_edits: List.append(s1.sc_edits, List.append(Tuple.second(bare), List.append(gone, List.append(land, come)))), sc_actors: now_ }
     weathered(rested(motes(buildings(dusty(s2, r, shows), r, 5), r), r), r)
+  end
+
+  -- where the ground is changed, what stood about on it goes, and the small plants
+  pfn disturbed(s : Scene, cs : List(StrataLand.Ground.LdChange)) : (List(Leviathan.Garden.GaThing), List((Int, Int, Int, Int))) do
+    if List.is_empty(cs) do (s.sc_about, Nil)
+    else
+      let cols = List.map(cs, fn c -> match ScG.change(c) do (x, z, _, _) -> (x, z) end)
+      let box = List.fold_left(cols, (100000, 100000, -100000, -100000), fn (b, c) -> match (b, c) do ((x0, z0, x1, z1), (x, z)) -> (Math.min_int(x0, x), Math.min_int(z0, z), Math.max_int(x1, x), Math.max_int(z1, z)) end)
+      -- a building's own blocks stand where its plants stood
+      let built = Map.fold(s.sc_looks, Nil, fn (a, _, l) -> match (ScL.footprint(l.lk_place, s.sc_land), box) do ((x, z, w, d), (x0, z0, x1, z1)) -> if x > x1 || z > z1 || x + w <= x0 || z + d <= z0 do a else Cons((x, z, x + w, z + d), a) end end)
+      let open_ = List.filter(cols, fn c -> !List.any(built, fn b -> match (b, c) do ((x0, z0, x1, z1), (x, z)) -> x >= x0 && z >= z0 && x < x1 && z < z1 end))
+      match box do (x0, z0, x1, z1) -> match Leviathan.Garden.parted(s.sc_about, x0, z0, x1, z1) do (far, near) ->
+        let hit = List.partition(near, fn t -> !List.any(cols, fn c -> match c do (x, z) -> List.is_empty(Tuple.first(Leviathan.Garden.parted([t], x, z, x, z))) end))
+        (List.append(far, Tuple.first(hit)), List.append(taken(s, Tuple.second(hit)), Leviathan.Garden.mown(s.sc_land, open_)))
+      end end
+    end
+  end
+  pfn taken(s : Scene, ts : List(Leviathan.Garden.GaThing)) : List((Int, Int, Int, Int)) do List.flat_map(ts, fn t -> ScL.template_cells(t.ga_t, s.sc_land, t.ga_x, t.ga_y, t.ga_z, false)) end
+  -- what stood about where something is now to be built
+  pfn cleared(s : Scene, p : StrataTowns.TwPlace) : Scene do
+    match ScL.footprint(p, s.sc_land) do (x0, z0, w, d) -> match Leviathan.Garden.parted(s.sc_about, x0, z0, x0 + w - 1, z0 + d - 1) do (far, near) ->
+      { s with sc_about: far, sc_edits: List.append(s.sc_edits, List.append(taken(s, near), Leviathan.Garden.mown(s.sc_land, List.map(List.range(0, w * d), fn i -> (x0 + i % w, z0 + i / w))))) }
+    end end
   end
 
   -- the look each building should have; at most [most] are brought up to date, the rest next time
@@ -198,11 +226,11 @@ mod Leviathan.Scene do
     let there = List.fold_left(all_, Map.empty(), fn (m, p) -> Map.insert(m, p.tp_id, true, lt))
     let lost = Map.fold(s.sc_looks, Nil, fn (a, k, v) -> if Map.contains_key(there, k, lt) do a else Cons(v, a) end)
     let s1 = List.fold_left(lost, s, fn (a, l) -> { a with sc_edits: List.append(a.sc_edits, ScL.place_cells(l.lk_place, a.sc_land, l.lk_as, (0, 0, 0))), sc_looks: Map.remove(a.sc_looks, l.lk_place.tp_id, lt) })
-    match List.fold_left(all_, (s1, most), fn (acc, p) -> match acc do (a, left) ->
+    match List.fold_left(all_, (s1, most), fn (acc, p) -> match acc do (a0, left) ->
       if left <= 0 do acc
       else
         let now_ = wanted(r, sides, p)
-        let held = Map.get(a.sc_looks, p.tp_id, lt)
+        let held = Map.get(a0.sc_looks, p.tp_id, lt)
         let was = match held do
           Some(l) -> l.lk_as
           None -> (0, -9, 0)
@@ -212,6 +240,7 @@ mod Leviathan.Scene do
           Some(l) -> l.lk_place.tp_rot != p.tp_rot || l.lk_place.tp_y != p.tp_y || Math.abs(l.lk_place.tp_w -. p.tp_w) +. Math.abs(l.lk_place.tp_d -. p.tp_d) > 0.1
           None -> false
         end
+        let a = if turned || Option.is_none(held) do cleared(a0, p) else a0 end
         if turned do match held do
           Some(l) -> ({ a with sc_edits: List.append(a.sc_edits, List.append(above(a.sc_land, ScL.place_cells(l.lk_place, a.sc_land, was, (0, 0, 0))), ScL.place_cells(p, a.sc_land, (0, 0, 0), now_))), sc_looks: Map.insert(a.sc_looks, p.tp_id, { lk_place: p, lk_as: now_ }, lt) }, left - 1)
           None -> acc
